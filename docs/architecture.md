@@ -94,8 +94,9 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - controlled graph update actions
 - structured lookup
 - writer-safe context brief rendering
+- main timeline context through `Timeline`, `TimePoint`, and `TimeSpan`
 
-`graph_seed.py` contains the hand-curated CH-001 graph seed. It is deterministic seed data, not an automatic extractor.
+`graph_seed.py` contains the hand-curated CH-001 graph seed, including the primary `TL-MAIN` timeline. It is deterministic seed data, not an automatic extractor.
 
 ### Tests
 
@@ -115,6 +116,7 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - project-scoped reset
 - unsupported action rejection
 - CH-001 seed coverage
+- main timeline node, relationship, and context behavior
 - context brief rendering
 - optional live Neo4j smoke testing behind `RUN_NEO4J_LIVE=1`
 
@@ -161,10 +163,11 @@ The current graph contract is:
 2. Import deterministic CH-001 seed data with `import_graph_seed(...)`.
 3. Before writing or planning from factual memory, call `get_graph_context(...)`.
 4. Use `lookup_graph(...)` for bounded structured search.
-5. Use `update_graph(...)` for explicit state, event, belief, info-gap, and ledger-reference updates.
+5. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
 After chapter finalization, graph updates are applied from reviewed `graph_actions`; if Neo4j is unavailable, the graph step remains pending and can be retried without reapplying ledgers.
+Manual `/chapter_done` drafts may include main timeline `graph_actions`; the host does not automatically extract timeline data when a file changes.
 
 ## Storage Model
 
@@ -210,6 +213,7 @@ Neo4j graph nodes use:
 The first implemented graph layers are:
 
 - text: `Novel`, `Volume`, `Chapter`, `Scene`
+- timeline: `Timeline`, `TimePoint`, `TimeSpan`
 - event: `Event`
 - entity: `Character`, `Faction`, `Location`, `Item`, `Concept`, `WorldRule`
 - state: `State`
@@ -256,6 +260,19 @@ Behavior:
 - avoids partial application on hard validation failure
 - returns `ok`, `applied`, `created_ids`, `warnings`, and `errors`
 
+### `validate_ledger_updates` (host preflight)
+
+Inputs:
+
+- `chapter_id`
+- `actions`
+
+Behavior:
+
+- runs the same action-shape and domain validation as `update_ledgers`
+- plans IDs and warning output without writing ledger files
+- returns `ok`, `planned`, `created_ids`, `warnings`, and `errors`
+
 ## Public Graph Tool Surface
 
 ### `init_graph_schema`
@@ -278,7 +295,7 @@ Inputs:
 
 Behavior:
 
-- returns Markdown grouped by chapter context, current states, cognition locks, causal threads, and ledger mappings
+- returns Markdown grouped by timeline, chapter context, current states, cognition locks, causal threads, and ledger mappings
 - does not return raw Cypher or the full graph
 
 ### `lookup_graph`
@@ -296,6 +313,16 @@ Applies controlled graph actions:
 - `record_info_gap`
 - `link_ledger_ref`
 
+Timeline updates use the existing `upsert_node` and `upsert_relationship` actions with `Timeline`, `TimePoint`, `TimeSpan`, and supported timeline relationship types.
+
+### `validate_graph_actions` (host preflight)
+
+Behavior:
+
+- validates controlled graph action types and required fields
+- does not open a Neo4j session or write graph data
+- returns `ok`, `planned`, and `errors`
+
 ## Current Boundaries
 
 The repository includes broader design documents for:
@@ -303,8 +330,9 @@ The repository includes broader design documents for:
 - a four-agent matrix
 - richer novel-planning systems
 - automatic graph extraction
+- Evidence nodes and Evidence enforcement
 
-The implemented graph slice is the controlled Neo4j core plus CH-001 seed. Automatic chapter extraction and background graph agents are not implemented yet.
+The implemented graph slice is the controlled Neo4j core plus CH-001 seed and a main timeline layer. Automatic chapter extraction, Evidence nodes, and background graph agents are not implemented yet.
 
 ## Working Rule Of Thumb
 

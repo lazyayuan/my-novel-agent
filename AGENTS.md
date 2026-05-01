@@ -2,7 +2,7 @@
 
 ## Project Summary
 
-This repository is a Python 3.9+ novel-agent prototype centered on a single runnable REPL in `s_full.py`, a dedicated ledger domain module in `novel_ledgers.py`, a Neo4j graph domain module in `novel_graph.py`, and a Markdown-driven prompt plus lead-hook runtime.
+This repository is a Python 3.9+ novel-agent prototype centered on a single runnable REPL in `s_full.py`, a dedicated ledger domain module in `novel_ledgers.py`, a Neo4j graph domain module in `novel_graph.py`, and a Markdown-driven prompt, lead-hook runtime, and chapter finalization gate runtime.
 
 The current implemented product slice is the "three-ledger loop":
 
@@ -16,6 +16,7 @@ The second implemented slice is the Neo4j graph core:
 - controlled graph update actions
 - structured graph lookup
 - writer-safe graph context briefs
+- main timeline anchors
 - hand-curated CH-001 graph seed
 
 The third implemented slice is the prompt and hook runtime:
@@ -61,10 +62,10 @@ The codebase uses:
   - Owns ledger storage rules, Markdown/YAML parsing, validation, dry-run validation, ID generation, warnings, brief rendering, and update application.
   - Keep ledger business logic here, not in `s_full.py`.
 - `novel_graph.py`
-  - Owns Neo4j connection/config, schema initialization, project-scoped reset, controlled graph updates, action preflight, structured lookup, and context brief rendering.
+  - Owns Neo4j connection/config, schema initialization, project-scoped reset, controlled graph updates, action preflight, structured lookup, main timeline support, and context brief rendering.
   - Keep graph business logic here, not in `s_full.py`.
 - `graph_seed.py`
-  - Hand-curated CH-001 graph seed data.
+  - Hand-curated CH-001 graph seed data, including the primary `TL-MAIN` timeline.
   - This is deterministic seed data, not an automatic extractor.
 - `prompts/`
   - Committed prompt definitions for lead, teammate, and subagent roles plus reusable prompt sections.
@@ -89,6 +90,8 @@ The codebase uses:
   - Source of truth for the implemented ledger change: proposal, design, spec, and tasks.
 - `openspec/changes/add-neo4j-graph-core/`
   - Source of truth for the implemented graph core change.
+- `openspec/changes/add-main-timeline-layer/`
+  - Source of truth for the implemented main timeline layer.
 - `openspec/changes/add-prompt-hook-runtime/`
   - Source of truth for Markdown prompt runtime and lead hook runtime behavior.
 - `openspec/changes/add-chapter-finalization-gate/`
@@ -185,7 +188,8 @@ When changing graph behavior, preserve these invariants unless the spec is inten
 - Supported graph mutations must go through `update_graph(...)` controlled actions.
 - Use `validate_graph_actions(...)` for non-mutating graph action preflight before reviewed application.
 - `get_graph_context(...)` is the writer/planner read path for factual memory and cognition locks.
-- CH-001 seed data belongs in `graph_seed.py`; automatic extraction is not implemented yet.
+- Timeline v1 is main timeline only: `Timeline`, `TimePoint`, `TimeSpan`, and relationships such as `HAS_TIMEPOINT` / `AT_TIME`.
+- CH-001 seed data belongs in `graph_seed.py`; automatic extraction and Evidence nodes are not implemented yet.
 
 ## Chapter Finalization Rules
 
@@ -267,6 +271,11 @@ For behavior changes, read the matching OpenSpec artifacts before editing code:
 - `openspec/changes/add-neo4j-graph-core/design.md`
 - `openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md`
 - `openspec/changes/add-neo4j-graph-core/tasks.md`
+- `openspec/changes/add-main-timeline-layer/proposal.md`
+- `openspec/changes/add-main-timeline-layer/design.md`
+- `openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md`
+- `openspec/changes/add-main-timeline-layer/specs/chapter-finalization/spec.md`
+- `openspec/changes/add-main-timeline-layer/tasks.md`
 - `openspec/changes/add-prompt-hook-runtime/proposal.md`
 - `openspec/changes/add-prompt-hook-runtime/design.md`
 - `openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md`

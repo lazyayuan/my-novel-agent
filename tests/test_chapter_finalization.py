@@ -49,6 +49,34 @@ class ChapterFinalizationTests(unittest.TestCase):
             },
         }
 
+    def timeline_graph_actions(self):
+        return [
+            {
+                "op": "upsert_node",
+                "node": {
+                    "kind": "TimePoint",
+                    "id": "TP-002-01",
+                    "label": "CH-002 opening",
+                    "chapter_id": "CH-002",
+                    "global_order": 2010,
+                    "local_order": 1,
+                    "certainty": "estimated",
+                },
+            },
+            {
+                "op": "upsert_relationship",
+                "from_id": "TL-MAIN",
+                "to_id": "TP-002-01",
+                "type": "HAS_TIMEPOINT",
+            },
+            {
+                "op": "upsert_relationship",
+                "from_id": "EVT-002-01",
+                "to_id": "TP-002-01",
+                "type": "AT_TIME",
+            },
+        ]
+
     def test_ch001_is_legacy_baseline(self):
         self.write_chapter(1)
 
@@ -84,6 +112,20 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertTrue(plan["validation"]["graph"]["ok"])
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         self.assertEqual("CH-002", saved["chapter_id"])
+
+    def test_draft_chapter_accepts_timeline_graph_actions(self):
+        self.write_chapter(2)
+
+        plan = self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(graph_actions=[self.graph_action(), *self.timeline_graph_actions()]),
+        )
+
+        self.assertEqual("draft", plan["status"])
+        self.assertTrue(plan["validation"]["graph"]["ok"])
+        self.assertIn("upsert_node:TP-002-01", plan["validation"]["graph"]["planned"])
+        self.assertIn("upsert_relationship:TL-MAIN->TP-002-01", plan["validation"]["graph"]["planned"])
 
     def test_apply_refuses_stale_draft_when_chapter_file_changed(self):
         chapter_path = self.write_chapter(2)

@@ -94,7 +94,7 @@ Chapter finalization smoke test:
 4. Run `/finalize_apply CH-002`
 5. Run `/chapter_status` and confirm `CH-002` is finalized or graph-pending
 
-If Neo4j is unavailable, ledger updates may still apply and graph status becomes `pending`. Retry with `/finalize_retry_graph CH-002`.
+The review draft may include main timeline graph actions such as `TimePoint` nodes and `AT_TIME` relationships. If Neo4j is unavailable, ledger updates may still apply and graph status becomes `pending`. Retry with `/finalize_retry_graph CH-002`.
 
 Graph smoke test:
 
@@ -103,7 +103,7 @@ Graph smoke test:
 3. Ask the agent to run `init_graph_schema` with `reset_project=true`
 4. Ask the agent to run `import_graph_seed` with `reset_project=true`
 5. Ask for `get_graph_context` for `CH-001`
-6. Confirm the brief includes events, current states, cognition locks, causal threads, and LedgerRef mappings
+6. Confirm the brief includes timeline, events, current states, cognition locks, causal threads, and LedgerRef mappings
 
 Optional automated live smoke test:
 
@@ -122,7 +122,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 
 - The graph module does not store Neo4j credentials in code.
 - Project reset deletes only `GraphNode` nodes with the configured `project_id`.
-- CH-001 graph data is seeded from `graph_seed.py`; later chapters use reviewed finalization JSON before graph actions are applied.
+- CH-001 graph data is seeded from `graph_seed.py`, including the primary `TL-MAIN` timeline; later chapters use reviewed finalization JSON before graph actions are applied.
 - The REPL intentionally exposes structured graph tools, not raw Cypher mutation tools.
 
 ## Chapter Finalization Notes
@@ -130,6 +130,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - `CH-001` is treated as a legacy baseline because this repo already has curated CH-001 ledgers and graph seed data.
 - If a non-baseline chapter file exists but has no complete finalization, next-chapter requests are blocked before the model loop runs.
 - If a finalization draft exists but the chapter file changed, rerun `/chapter_done` before `/finalize_apply`.
+- `/chapter_done` is still manual; the host does not automatically run chapter extraction when files change.
 - `planning/finalizations/*.json` is reviewable project workflow data. It can be edited before apply; the host always revalidates it.
 
 ## Troubleshooting

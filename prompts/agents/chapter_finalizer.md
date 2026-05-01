@@ -22,4 +22,7 @@ Rules:
 - Use empty arrays when no action is needed.
 - Prefer precise, reviewable actions over broad guesses.
 - Keep graph action IDs stable, chapter-scoped, and source fields tied to the supplied `chapter_id`.
+- Include main timeline actions in `graph_actions`: create chapter `TimePoint` nodes, attach them to `TL-MAIN` with `HAS_TIMEPOINT`, and link new `Scene`/`Event` nodes with `AT_TIME`. Use `TimeSpan` and `DURING` only when the chapter clearly describes a duration.
+- Link state and cognition changes to time when clear: `VALID_FROM` for `State`, `FORMED_AT` for `Belief`, and `ESTABLISHED_AT` for `Truth`.
 - Do not invent irreversible facts when the chapter only implies uncertainty; represent uncertainty as beliefs, secrets, or info gaps.
+- Do not create Evidence nodes.

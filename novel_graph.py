@@ -16,6 +16,9 @@ NODE_KINDS = {
     "Volume",
     "Chapter",
     "Scene",
+    "Timeline",
+    "TimePoint",
+    "TimeSpan",
     "Event",
     "Character",
     "Faction",
@@ -39,13 +42,19 @@ RELATIONSHIP_TYPES = {
     "HAS_VOLUME",
     "HAS_CHAPTER",
     "HAS_SCENE",
+    "HAS_TIMELINE",
+    "HAS_TIMEPOINT",
     "HAS_EVENT",
+    "AT_TIME",
+    "DURING",
     "INVOLVES",
     "OCCURS_AT",
     "MENTIONS",
     "USES_RULE",
     "ESTABLISHES",
     "CHANGES",
+    "VALID_FROM",
+    "VALID_TO",
     "OF_CHARACTER",
     "OF_ITEM",
     "OF_FACTION",
@@ -55,6 +64,8 @@ RELATIONSHIP_TYPES = {
     "OF_SUBJECT",
     "REPLACES",
     "BELIEVES",
+    "FORMED_AT",
+    "INVALIDATED_AT",
     "ABOUT",
     "SOURCE_EVENT",
     "CONTRADICTS",
@@ -64,6 +75,7 @@ RELATIONSHIP_TYPES = {
     "KNOWN_BY",
     "HIDDEN_FROM",
     "HAS_TRUTH",
+    "ESTABLISHED_AT",
     "HAS_BELIEF",
     "VISIBLE_TO",
     "VISIBLE_TO_READER",
@@ -154,6 +166,8 @@ class NovelGraphStore:
             "CREATE INDEX graph_node_project_kind IF NOT EXISTS FOR (n:GraphNode) ON (n.project_id, n.kind)",
             "CREATE INDEX graph_node_project_id IF NOT EXISTS FOR (n:GraphNode) ON (n.project_id, n.id)",
             "CREATE INDEX graph_event_chapter IF NOT EXISTS FOR (n:Event) ON (n.project_id, n.chapter_id)",
+            "CREATE INDEX graph_timepoint_chapter IF NOT EXISTS FOR (n:TimePoint) ON (n.project_id, n.chapter_id)",
+            "CREATE INDEX graph_timepoint_global_order IF NOT EXISTS FOR (n:TimePoint) ON (n.project_id, n.global_order)",
             "CREATE INDEX graph_state_current IF NOT EXISTS FOR (n:State) ON (n.project_id, n.is_current)",
             "CREATE INDEX graph_belief_active IF NOT EXISTS FOR (n:Belief) ON (n.project_id, n.is_active)",
         ]
@@ -412,6 +426,7 @@ class NovelGraphStore:
             "ledger_rels": ["CREATES_LEDGER", "PAYS_OFF_LEDGER", "INTENSIFIES_LEDGER"],
         }
         sections = [
+            ("Timeline", self._timeline_rows(params)),
             ("Chapter Context", self._chapter_context_rows(params)),
             ("Current States", self._current_state_rows(params)),
             ("Cognition Locks", self._cognition_rows(params)),
@@ -422,6 +437,36 @@ class NovelGraphStore:
 
     def uid(self, node_id: str) -> str:
         return f"{self.project_id}:{node_id}"
+
+    def _timeline_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: timeline
+            MATCH (tp:GraphNode:TimePoint {project_id: $project_id})
+            WHERE tp.chapter_id = $chapter_id
+              AND ($scene_id IS NULL OR tp.scene_id = $scene_id)
+            OPTIONAL MATCH (item:GraphNode)-[:AT_TIME]->(tp)
+            WHERE item.project_id = $project_id
+              AND item.kind IN ["Scene", "Event"]
+            WITH tp,
+                 collect(distinct {
+                     id: item.id,
+                     kind: item.kind,
+                     title: coalesce(item.title, item.name, item.summary),
+                     order: item.order
+                 }) AS linked_items
+            RETURN tp.id AS timepoint_id,
+                   tp.label AS label,
+                   tp.global_order AS global_order,
+                   tp.local_order AS local_order,
+                   tp.calendar_text AS calendar_text,
+                   tp.certainty AS certainty,
+                   linked_items AS linked_items
+            ORDER BY tp.global_order, tp.local_order, tp.id
+            LIMIT $max_events
+            """,
+            params,
+        )
 
     def _chapter_context_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
         return self._run(
@@ -609,6 +654,20 @@ def render_context_brief(chapter_id: str, sections: Sequence[Tuple[str, List[Dic
 
 
 def _row_summary(section: str, row: Dict[str, Any]) -> str:
+    if section == "Timeline":
+        point = _format_pair(row.get("timepoint_id"), row.get("label") or row.get("calendar_text"))
+        order_parts = [
+            f"global={row.get('global_order')}" if row.get("global_order") is not None else "",
+            f"local={row.get('local_order')}" if row.get("local_order") is not None else "",
+        ]
+        order = ", ".join(part for part in order_parts if part)
+        linked = _format_linked_items(row.get("linked_items") or [])
+        suffix = f" | {order}" if order else ""
+        if row.get("certainty"):
+            suffix += f" | certainty={row.get('certainty')}"
+        if linked:
+            suffix += f" | {linked}"
+        return f"{point}{suffix}"
     if section == "Chapter Context":
         scene = _format_pair(row.get("scene_id"), row.get("scene_title"))
         event = _format_pair(row.get("event_id"), row.get("event_title"))
@@ -635,6 +694,25 @@ def _format_pair(identifier: Any, title: Any) -> str:
     if identifier and title:
         return f"{identifier}｜{title}"
     return str(identifier or title or "-")
+
+
+def _format_linked_items(items: Sequence[Any]) -> str:
+    formatted = []
+    dict_items = [item for item in items if isinstance(item, dict) and item.get("id")]
+    dict_items.sort(
+        key=lambda item: (
+            item.get("order") is None,
+            item.get("order") or 0,
+            str(item.get("kind") or ""),
+            str(item.get("id") or ""),
+        )
+    )
+    for item in dict_items:
+        title = item.get("title")
+        kind = item.get("kind")
+        label = _format_pair(item.get("id"), title)
+        formatted.append(f"{kind}:{label}" if kind else label)
+    return "; ".join(formatted)
 
 
 def _node_props(project_id: str, node_id: str, kind: str, node: Dict[str, Any]) -> Dict[str, Any]:

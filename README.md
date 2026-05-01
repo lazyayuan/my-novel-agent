@@ -1,6 +1,6 @@
 # My Novel Agent
 
-A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, a first Neo4j cognitive-graph foundation, and a Markdown-driven prompt plus lead-hook runtime.
+A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, a first Neo4j cognitive-graph foundation, a Markdown-driven prompt plus lead-hook runtime, and a host-enforced chapter finalization gate.
 
 ## Current Scope
 
@@ -15,14 +15,15 @@ The codebase currently implements:
 - committed prompt definitions under `prompts/agents/` and `prompts/sections/`
 - a hand-curated CH-001 graph seed in `graph_seed.py`
 - the three-ledger workflow for `desire`, `cost`, and `info_gap`
-- structured graph tools for schema setup, seed import, lookup, controlled updates, and writer-safe context briefs
+- structured graph tools for schema setup, seed import, lookup, controlled updates, main timeline anchors, and writer-safe context briefs
 - OpenSpec artifacts for the implemented change in `openspec/changes/add-three-ledger-loop/`
 - OpenSpec artifacts for the graph core in `openspec/changes/add-neo4j-graph-core/`
+- OpenSpec artifacts for the main timeline layer in `openspec/changes/add-main-timeline-layer/`
 - OpenSpec artifacts for the prompt/hook runtime in `openspec/changes/add-prompt-hook-runtime/`
 - OpenSpec artifacts for chapter finalization in `openspec/changes/add-chapter-finalization-gate/`
 - automated prompt, hook, ledger, graph, and finalization tests in `tests/`
 
-Unreviewed automatic chapter-to-graph extraction is still future work. New chapter completion uses a review JSON before the host applies ledger or graph actions.
+Unreviewed automatic chapter-to-graph extraction is still future work. New chapter completion uses a review JSON before the host applies ledger or graph actions, and manual `/chapter_done` drafts may include main timeline graph actions.
 
 ## Repository Layout
 
@@ -32,8 +33,8 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `chapter_finalization.py` - explicit chapter completion drafts, review/apply, stale detection, and next-chapter guard
 - `prompts/` - committed system prompt content for lead, teammate, and subagent roles
 - `.hooks.example.json` - example local hook configuration template
-- `novel_ledgers.py` - ledger parsing, validation, rendering, ID generation, and updates
-- `novel_graph.py` - Neo4j graph schema, project reset, structured writes, lookup, and context rendering
+- `novel_ledgers.py` - ledger parsing, validation, dry-run validation, rendering, ID generation, and updates
+- `novel_graph.py` - Neo4j graph schema, project reset, action preflight, structured writes, lookup, and context rendering
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
 - `tests/test_prompt_runtime.py` - prompt assembly and reload regression tests
 - `tests/test_hook_runtime.py` - hook trust, matcher, and result-contract regression tests
@@ -133,9 +134,9 @@ Each ledger type is further split into `active/`, `locked/`, and `archived/`. Th
 
 ## Graph Storage
 
-Neo4j graph nodes use a shared `GraphNode` label plus a domain label such as `Character` or `Event`. Every node is scoped by `project_id` and `uid="{project_id}:{id}"`, so reset operations only delete the current project namespace.
+Neo4j graph nodes use a shared `GraphNode` label plus a domain label such as `Character`, `Event`, or `TimePoint`. Every node is scoped by `project_id` and `uid="{project_id}:{id}"`, so reset operations only delete the current project namespace.
 
-The first graph seed covers CH-001 and the current ledger set. Use `import_graph_seed(reset_project=True)` from the REPL when you want to rebuild this project's graph data.
+The first graph seed covers CH-001, the current ledger set, and the primary `TL-MAIN` timeline with chapter time points. Use `import_graph_seed(reset_project=True)` from the REPL when you want to rebuild this project's graph data.
 
 ## Chapter Finalization
 
@@ -145,7 +146,7 @@ After a chapter file is ready, run:
 /chapter_done CH-002 chapters/chapter_2.md
 ```
 
-The host writes a review draft to `planning/finalizations/CH-002.json`. Review or edit that JSON, then run:
+The host writes a review draft to `planning/finalizations/CH-002.json`. The draft may include timeline `graph_actions` such as `TimePoint` nodes and `AT_TIME` links. Review or edit that JSON, then run:
 
 ```powershell
 /finalize_apply CH-002
@@ -160,6 +161,7 @@ If the chapter file changes after the draft is generated, apply is refused until
 - [openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md](openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md)
 - [openspec/changes/add-three-ledger-loop/specs/novel-ledgers/spec.md](openspec/changes/add-three-ledger-loop/specs/novel-ledgers/spec.md)
 - [openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md](openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md)
+- [openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md](openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md)
 - [openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md](openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md)
 
 ## Design References

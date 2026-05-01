@@ -53,6 +53,8 @@ class NovelGraphTests(unittest.TestCase):
         self.assertEqual("project_namespace", reset_result["reset"])
         self.assertIn("CREATE CONSTRAINT graph_node_uid", cyphers)
         self.assertIn("CREATE INDEX graph_event_chapter", cyphers)
+        self.assertIn("CREATE INDEX graph_timepoint_chapter", cyphers)
+        self.assertIn("CREATE INDEX graph_timepoint_global_order", cyphers)
         self.assertIn("MATCH (n:GraphNode {project_id: $project_id}) DETACH DELETE n", cyphers)
         self.assertTrue(any(params.get("project_id") == "test-project" for _, params in store.driver.calls if isinstance(params, dict)))
 
@@ -91,6 +93,25 @@ class NovelGraphTests(unittest.TestCase):
         self.assertEqual(["upsert_node:EVT-002-01"], result["planned"])
         self.assertEqual([], store.driver.calls)
 
+    def test_timeline_node_kinds_and_relationships_are_supported(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [
+                {"op": "upsert_node", "node": {"kind": "Timeline", "id": "TL-MAIN"}},
+                {"op": "upsert_node", "node": {"kind": "TimePoint", "id": "TP-002-01"}},
+                {"op": "upsert_node", "node": {"kind": "TimeSpan", "id": "TS-002-01"}},
+                {"op": "upsert_relationship", "from_id": "TL-MAIN", "to_id": "TP-002-01", "type": "HAS_TIMEPOINT"},
+                {"op": "upsert_relationship", "from_id": "EVT-002-01", "to_id": "TP-002-01", "type": "AT_TIME"},
+                {"op": "upsert_relationship", "from_id": "STATE-002-01", "to_id": "TP-002-01", "type": "VALID_FROM"},
+                {"op": "upsert_relationship", "from_id": "BELIEF-002-01", "to_id": "TP-002-01", "type": "FORMED_AT"},
+                {"op": "upsert_relationship", "from_id": "TRUTH-002-01", "to_id": "TP-002-01", "type": "ESTABLISHED_AT"},
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([], store.driver.calls)
+
     def test_validate_graph_actions_rejects_invalid_actions_without_writes(self):
         store = self.make_store()
 
@@ -110,11 +131,11 @@ class NovelGraphTests(unittest.TestCase):
         rel_types = {action["type"] for action in actions if action["op"] == "upsert_relationship"}
         rel_types.update(action["relationship"] for action in actions if action["op"] == "link_ledger_ref")
 
-        for expected in ("Novel", "Chapter", "Scene", "Event", "Character", "Location", "Concept"):
+        for expected in ("Novel", "Chapter", "Scene", "Timeline", "TimePoint", "Event", "Character", "Location", "Concept"):
             self.assertIn(expected, node_kinds)
         for expected in ("State", "Truth", "Belief", "Secret", "InfoGap", "LedgerRef"):
             self.assertIn(expected, node_kinds)
-        for expected in ("HAS_SCENE", "HAS_EVENT", "INVOLVES", "CREATES_LEDGER"):
+        for expected in ("HAS_TIMELINE", "HAS_TIMEPOINT", "HAS_SCENE", "HAS_EVENT", "AT_TIME", "INVOLVES", "CREATES_LEDGER"):
             self.assertIn(expected, rel_types)
         self.assertGreaterEqual(sum(1 for action in actions if action["op"] == "link_ledger_ref"), 9)
 
@@ -128,10 +149,27 @@ class NovelGraphTests(unittest.TestCase):
         cyphers = "\n".join(cypher for cypher, _ in store.driver.calls if cypher != "SESSION")
         self.assertIn("DETACH DELETE", cyphers)
         self.assertIn("MERGE (n:GraphNode:Character", cyphers)
+        self.assertIn("MERGE (n:GraphNode:Timeline", cyphers)
         self.assertIn("MERGE (a)-[r:CREATES_LEDGER]->(b)", cyphers)
 
     def test_context_brief_renders_clean_writer_sections(self):
         responses = [
+            (
+                "graph_context: timeline",
+                [
+                    {
+                        "timepoint_id": "TP-001-02",
+                        "label": "CH-001 午休",
+                        "global_order": 1020,
+                        "local_order": 2,
+                        "certainty": "estimated",
+                        "linked_items": [
+                            {"id": "SCN-001-02", "kind": "Scene", "title": "晚晴咖啡重逢"},
+                            {"id": "EVT-001-02", "kind": "Event", "title": "林暮晨在晚晴咖啡重逢苏晚晴"},
+                        ],
+                    }
+                ],
+            ),
             (
                 "graph_context: chapter_events",
                 [
@@ -198,6 +236,8 @@ class NovelGraphTests(unittest.TestCase):
         brief = store.get_graph_context("CH-001", character_ids=["char_lin_muchen"])
 
         self.assertIn("# Graph Context Brief: CH-001", brief)
+        self.assertIn("## Timeline", brief)
+        self.assertIn("TP-001-02", brief)
         self.assertIn("## Chapter Context", brief)
         self.assertIn("## Cognition Locks", brief)
         self.assertIn("林暮晨", brief)
