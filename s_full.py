@@ -33,13 +33,14 @@ NOT a teaching session -- this is the "put it all together" reference.
     |  Plan gate (s10): submit -> approve/reject                        |
     +------------------------------------------------------------------+
 
-    REPL commands: /compact /tasks /team /inbox
+    REPL commands: /compact /tasks /team /inbox /chapter_status /chapter_done /finalize_apply /finalize_retry_graph /finalize_skip
 """
 
 import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -47,11 +48,15 @@ from pathlib import Path
 from queue import Queue
 
 from anthropic import Anthropic
+from chapter_finalization import ChapterFinalizationError
+from chapter_finalization import ChapterFinalizationManager
 from dotenv import load_dotenv
 from graph_seed import CHAPTER_1_GRAPH_SEED
+from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
 from novel_graph import NovelGraphStore
+from prompt_runtime import PromptRuntime
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -73,6 +78,20 @@ IDLE_TIMEOUT = 60
 
 VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
                    "shutdown_response", "plan_approval_response"}
+
+PROMPTS = None
+HOOKS = None
+FINALIZATION = None
+
+
+def safe_print_text(text: str):
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "utf-8"
+        data = str(text).encode(encoding, errors="replace")
+        sys.stdout.buffer.write(data + b"\n")
+        sys.stdout.flush()
 
 
 # === SECTION: base_tools ===
@@ -200,6 +219,67 @@ def run_update_graph(actions: list) -> str:
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
 
+def apply_graph_actions(actions: list) -> dict:
+    def work(store: NovelGraphStore):
+        store.init_schema()
+        return store.update_graph(actions or [])
+
+    return with_graph_store(work)
+
+
+def extract_response_text(response) -> str:
+    parts = []
+    for block in getattr(response, "content", []) or []:
+        text = getattr(block, "text", None)
+        if text is not None:
+            parts.append(str(text))
+        elif isinstance(block, dict) and block.get("type") == "text":
+            parts.append(str(block.get("text", "")))
+    return "\n".join(part for part in parts if part).strip()
+
+
+def run_chapter_finalizer(finalizer_input: dict) -> str:
+    system_prompt = PROMPTS.build(
+        "chapter_finalizer",
+        agent_name="chapter_finalizer",
+        agent_role="chapter_finalizer",
+        team_name=TEAM.config.get("team_name", "default"),
+    )
+    user_payload = json.dumps(finalizer_input, ensure_ascii=False, indent=2)
+    response = client.messages.create(
+        model=MODEL,
+        system=system_prompt,
+        messages=[
+            {
+                "role": "user",
+                "content": "Return only the chapter finalization JSON object for this payload:\n\n" + user_payload,
+            }
+        ],
+        max_tokens=8000,
+    )
+    return extract_response_text(response)
+
+
+def summarize_finalization_result(result: dict) -> str:
+    plan = result.get("plan", result)
+    chapter_id = plan.get("chapter_id", "?")
+    status = plan.get("status", "?")
+    ledger_status = plan.get("ledger_status", "?")
+    graph_status = plan.get("graph_status", "?")
+    lines = [
+        f"{chapter_id} finalization status: {status}",
+        f"ledger={ledger_status}, graph={graph_status}",
+    ]
+    errors = result.get("errors") or plan.get("errors") or []
+    if errors:
+        lines.append("Errors:")
+        lines.extend(f"- {error}" for error in errors)
+    if plan.get("warnings"):
+        lines.append("Warnings:")
+        lines.extend(f"- {warning}" for warning in plan["warnings"][-5:])
+    return "\n".join(lines)
+
+
 # === SECTION: todos (s03) ===
 class TodoManager:
     def __init__(self):
@@ -261,7 +341,20 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
     for _ in range(30):
-        resp = client.messages.create(model=MODEL, messages=sub_msgs, tools=sub_tools, max_tokens=8000)
+        prompt_name = "subagent_explore" if agent_type == "Explore" else "subagent_general"
+        system_prompt = PROMPTS.build(
+            prompt_name,
+            agent_name=f"subagent-{agent_type.lower()}",
+            agent_role=agent_type,
+            team_name=TEAM.config.get("team_name", "default"),
+        )
+        resp = client.messages.create(
+            model=MODEL,
+            system=system_prompt,
+            messages=sub_msgs,
+            tools=sub_tools,
+            max_tokens=8000,
+        )
         sub_msgs.append({"role": "assistant", "content": resp.content})
         if resp.stop_reason != "tool_use":
             break
@@ -297,6 +390,12 @@ class SkillLoader:
     def descriptions(self) -> str:
         if not self.skills: return "(no skills)"
         return "\n".join(f"  - {n}: {s['meta'].get('description', '-')}" for n, s in self.skills.items())
+
+    def metadata(self) -> list:
+        return [
+            {"name": name, "description": skill["meta"].get("description", "-")}
+            for name, skill in self.skills.items()
+        ]
 
     def load(self, name: str) -> str:
         s = self.skills.get(name)
@@ -526,8 +625,6 @@ class TeammateManager:
 
     def _loop(self, name: str, role: str, prompt: str):
         team_name = self.config["team_name"]
-        sys_prompt = (f"You are '{name}', role: {role}, team: {team_name}, at {WORKDIR}. "
-                      f"Use idle when done with current work. You may auto-claim tasks.")
         messages = [{"role": "user", "content": prompt}]
         tools = [
             {"name": "bash", "description": "Run command.", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
@@ -548,6 +645,12 @@ class TeammateManager:
                         return
                     messages.append({"role": "user", "content": json.dumps(msg)})
                 try:
+                    sys_prompt = PROMPTS.build(
+                        "teammate",
+                        agent_name=name,
+                        agent_role=role,
+                        team_name=team_name,
+                    )
                     response = client.messages.create(
                         model=MODEL, system=sys_prompt, messages=messages,
                         tools=tools, max_tokens=8000)
@@ -634,17 +737,6 @@ TASK_MGR = TaskManager()
 BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
-
-# === SECTION: system_prompt ===
-SYSTEM = f"""You are a coding agent at {WORKDIR}. Use tools to solve tasks.
-You are operating as a novel agent. Before planning a chapter, call get_ledger_brief.
-Use update_ledgers for ledger mutations. Do not rewrite ledgers/ directly with write_file or edit_file when ledger tools apply.
-Treat ledger brief output as planning context and ledger update output as the source of truth for state changes.
-Use Neo4j graph tools for factual memory, cognition locks, state, event, and ledger-reference context.
-Do not run raw Cypher through shell for graph mutations; use init_graph_schema, import_graph_seed, get_graph_context, lookup_graph, and update_graph.
-Prefer task_create/task_update/task_list for multi-step work. Use TodoWrite for short checklists.
-Use task for subagent delegation. Use load_skill for specialized knowledge.
-Skills: {SKILLS.descriptions()}"""
 
 
 # === SECTION: shutdown_protocol (s10) ===
@@ -761,6 +853,15 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
 
+PROMPTS = PromptRuntime(
+    workdir=WORKDIR,
+    model=MODEL,
+    tools_provider=lambda: TOOLS,
+    skills_provider=SKILLS.metadata,
+)
+HOOKS = HookManager(workdir=WORKDIR)
+FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
+
 
 # === SECTION: agent_loop ===
 def agent_loop(messages: list):
@@ -781,8 +882,14 @@ def agent_loop(messages: list):
         if inbox:
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2)}</inbox>"})
         # LLM call
+        system_prompt = PROMPTS.build(
+            "lead",
+            agent_name="lead",
+            agent_role="lead",
+            team_name=TEAM.config.get("team_name", "default"),
+        )
         response = client.messages.create(
-            model=MODEL, system=SYSTEM, messages=messages,
+            model=MODEL, system=system_prompt, messages=messages,
             tools=TOOLS, max_tokens=8000,
         )
         messages.append({"role": "assistant", "content": response.content})
@@ -794,13 +901,36 @@ def agent_loop(messages: list):
         manual_compress = False
         for block in response.content:
             if block.type == "tool_use":
+                tool_input = dict(block.input or {})
+                hook_context = {
+                    "agent_name": "lead",
+                    "agent_kind": "lead",
+                    "tool_name": block.name,
+                    "tool_input": tool_input,
+                }
+                pre_result = HOOKS.run_hooks("PreToolUse", hook_context)
+                hook_notes = [f"[Hook message]: {msg}" for msg in pre_result.get("messages", [])]
+                if pre_result.get("blocked"):
+                    reason = pre_result.get("block_reason", "Blocked by hook")
+                    blocked_output = f"Tool blocked by PreToolUse hook: {reason}"
+                    if hook_notes:
+                        blocked_output = blocked_output + "\n" + "\n".join(hook_notes)
+                    results.append(
+                        {"type": "tool_result", "tool_use_id": block.id, "content": blocked_output}
+                    )
+                    continue
                 if block.name == "compress":
                     manual_compress = True
                 handler = TOOL_HANDLERS.get(block.name)
                 try:
-                    output = handler(**block.input) if handler else f"Unknown tool: {block.name}"
+                    output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
                 except Exception as e:
                     output = f"Error: {e}"
+                hook_context["tool_output"] = output
+                post_result = HOOKS.run_hooks("PostToolUse", hook_context)
+                hook_notes.extend(f"[Hook note]: {msg}" for msg in post_result.get("messages", []))
+                if hook_notes:
+                    output = str(output) + "\n" + "\n".join(hook_notes)
                 print(f"> {block.name}:")
                 print(str(output)[:200])
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
@@ -820,6 +950,7 @@ def agent_loop(messages: list):
 
 # === SECTION: repl ===
 if __name__ == "__main__":
+    HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
     history = []
     while True:
         try:
@@ -842,12 +973,76 @@ if __name__ == "__main__":
         if query.strip() == "/inbox":
             print(json.dumps(BUS.read_inbox("lead"), indent=2))
             continue
+        if query.strip() == "/chapter_status":
+            safe_print_text(FINALIZATION.render_status())
+            continue
+        if query.strip().startswith("/chapter_done"):
+            parts = query.strip().split(maxsplit=2)
+            if len(parts) != 3:
+                print("Usage: /chapter_done CH-### chapters/chapter_N.md")
+                continue
+            try:
+                plan = FINALIZATION.draft_chapter(
+                    parts[1],
+                    parts[2],
+                    finalizer=run_chapter_finalizer,
+                    graph_context_provider=lambda chapter_id: run_get_graph_context(chapter_id),
+                )
+                safe_print_text(
+                    f"Draft saved: planning/finalizations/{plan['chapter_id']}.json\n"
+                    f"status={plan['status']} ledger_ok={plan['validation']['ledger']['ok']} "
+                    f"graph_ok={plan['validation']['graph']['ok']}\n"
+                    f"Review the JSON, then run /finalize_apply {plan['chapter_id']}."
+                )
+            except ChapterFinalizationError as e:
+                safe_print_text(f"Finalization error: {e}")
+            except Exception as e:
+                safe_print_text(f"Finalization error: {e}")
+            continue
+        if query.strip().startswith("/finalize_apply"):
+            parts = query.strip().split(maxsplit=1)
+            if len(parts) != 2:
+                print("Usage: /finalize_apply CH-###")
+                continue
+            result = FINALIZATION.apply_chapter(
+                parts[1],
+                ledger_apply=lambda chapter_id, actions: apply_ledger_updates(LEDGER_ROOT, chapter_id, actions),
+                graph_apply=apply_graph_actions,
+            )
+            safe_print_text(summarize_finalization_result(result))
+            continue
+        if query.strip().startswith("/finalize_retry_graph"):
+            parts = query.strip().split(maxsplit=1)
+            if len(parts) != 2:
+                print("Usage: /finalize_retry_graph CH-###")
+                continue
+            result = FINALIZATION.retry_graph(parts[1], graph_apply=apply_graph_actions)
+            safe_print_text(summarize_finalization_result(result))
+            continue
+        if query.strip().startswith("/finalize_skip"):
+            parts = query.strip().split(maxsplit=2)
+            if len(parts) != 3:
+                print("Usage: /finalize_skip CH-### <reason>")
+                continue
+            try:
+                plan = FINALIZATION.skip_chapter(parts[1], parts[2])
+                safe_print_text(f"{plan['chapter_id']} finalization skipped: {plan['skip_reason']}")
+            except ChapterFinalizationError as e:
+                safe_print_text(f"Finalization error: {e}")
+            continue
+        guard_message = FINALIZATION.guard_query(query)
+        if guard_message:
+            safe_print_text(guard_message)
+            continue
+        graph_pending_notice = FINALIZATION.graph_pending_notice(query)
+        if graph_pending_notice:
+            safe_print_text(graph_pending_notice)
         history.append({"role": "user", "content": query})
         agent_loop(history)
         response_content = history[-1]["content"]
         if isinstance(response_content, list):
             for block in response_content:
                 if hasattr(block, "text"):
-                    print(block.text)
+                    safe_print_text(block.text)
         print()
 

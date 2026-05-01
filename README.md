@@ -1,6 +1,6 @@
 # My Novel Agent
 
-A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, and a first Neo4j cognitive-graph foundation.
+A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, a first Neo4j cognitive-graph foundation, and a Markdown-driven prompt plus lead-hook runtime.
 
 ## Current Scope
 
@@ -9,27 +9,44 @@ The codebase currently implements:
 - a single entrypoint REPL in `s_full.py`
 - a dedicated ledger domain module in `novel_ledgers.py`
 - a dedicated Neo4j graph module in `novel_graph.py`
+- a Markdown-driven prompt runtime in `prompt_runtime.py`
+- a lead-loop hook runtime in `hook_runtime.py`
+- a host-enforced chapter finalization gate in `chapter_finalization.py`
+- committed prompt definitions under `prompts/agents/` and `prompts/sections/`
 - a hand-curated CH-001 graph seed in `graph_seed.py`
 - the three-ledger workflow for `desire`, `cost`, and `info_gap`
 - structured graph tools for schema setup, seed import, lookup, controlled updates, and writer-safe context briefs
 - OpenSpec artifacts for the implemented change in `openspec/changes/add-three-ledger-loop/`
 - OpenSpec artifacts for the graph core in `openspec/changes/add-neo4j-graph-core/`
-- automated ledger and graph tests in `tests/`
+- OpenSpec artifacts for the prompt/hook runtime in `openspec/changes/add-prompt-hook-runtime/`
+- OpenSpec artifacts for chapter finalization in `openspec/changes/add-chapter-finalization-gate/`
+- automated prompt, hook, ledger, graph, and finalization tests in `tests/`
 
-Automatic chapter-to-graph extraction is still future work. The current graph layer uses explicit tools and a deterministic CH-001 seed.
+Unreviewed automatic chapter-to-graph extraction is still future work. New chapter completion uses a review JSON before the host applies ledger or graph actions.
 
 ## Repository Layout
 
 - `s_full.py` - main REPL, tool wiring, prompt, task/team helpers
+- `prompt_runtime.py` - prompt assembly from `prompts/agents/*.md` and `prompts/sections/*.md`
+- `hook_runtime.py` - local hook execution for lead-loop `SessionStart`, `PreToolUse`, and `PostToolUse`
+- `chapter_finalization.py` - explicit chapter completion drafts, review/apply, stale detection, and next-chapter guard
+- `prompts/` - committed system prompt content for lead, teammate, and subagent roles
+- `.hooks.example.json` - example local hook configuration template
 - `novel_ledgers.py` - ledger parsing, validation, rendering, ID generation, and updates
 - `novel_graph.py` - Neo4j graph schema, project reset, structured writes, lookup, and context rendering
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
+- `tests/test_prompt_runtime.py` - prompt assembly and reload regression tests
+- `tests/test_hook_runtime.py` - hook trust, matcher, and result-contract regression tests
 - `tests/test_novel_ledgers.py` - regression tests for ledger behavior
 - `tests/test_novel_graph.py` - regression tests for graph behavior
+- `tests/test_chapter_finalization.py` - regression tests for chapter finalization status and apply flow
 - `docs/architecture.md` - current implemented architecture
 - `docs/runbook.md` - setup, smoke tests, and troubleshooting
 - `design/` - longer-term product and architecture notes
 - `openspec/` - change artifacts and specs
+
+Prompt content is committed under `prompts/`.
+Local hook config is read from `.hooks.json` only when `.hooks.trusted` exists.
 
 ## Setup
 
@@ -67,12 +84,31 @@ Built-in REPL helpers:
 - `/tasks`
 - `/team`
 - `/inbox`
+- `/chapter_status`
+- `/chapter_done CH-### chapters/chapter_N.md`
+- `/finalize_apply CH-###`
+- `/finalize_retry_graph CH-###`
+- `/finalize_skip CH-### <reason>`
+
+## Prompt And Hook Runtime
+
+- Lead, teammate, and subagent system prompts are assembled from Markdown files under:
+  - `prompts/agents/*.md`
+  - `prompts/sections/*.md`
+- Prompt files are re-read on each model call, so prompt edits take effect without restart.
+- Hook execution is local and disabled by default.
+  - Create `.hooks.json` from `.hooks.example.json`
+  - Create `.hooks.trusted` to enable hook execution in this workspace
+  - Supported lead-loop events: `SessionStart`, `PreToolUse`, `PostToolUse`
 
 ## Test
 
 ```powershell
+python -m unittest tests.test_prompt_runtime -v
+python -m unittest tests.test_hook_runtime -v
 python -m unittest tests.test_novel_ledgers -v
 python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_chapter_finalization -v
 ```
 
 Optional live Neo4j smoke test:
@@ -101,12 +137,30 @@ Neo4j graph nodes use a shared `GraphNode` label plus a domain label such as `Ch
 
 The first graph seed covers CH-001 and the current ledger set. Use `import_graph_seed(reset_project=True)` from the REPL when you want to rebuild this project's graph data.
 
+## Chapter Finalization
+
+After a chapter file is ready, run:
+
+```powershell
+/chapter_done CH-002 chapters/chapter_2.md
+```
+
+The host writes a review draft to `planning/finalizations/CH-002.json`. Review or edit that JSON, then run:
+
+```powershell
+/finalize_apply CH-002
+```
+
+If the chapter file changes after the draft is generated, apply is refused until `/chapter_done` is run again. If Neo4j is unavailable after ledger updates succeed, graph status becomes `pending` and can be retried with `/finalize_retry_graph CH-002`. `CH-001` is treated as the current legacy seeded baseline.
+
 ## Docs
 
 - [docs/architecture.md](docs/architecture.md)
 - [docs/runbook.md](docs/runbook.md)
+- [openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md](openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md)
 - [openspec/changes/add-three-ledger-loop/specs/novel-ledgers/spec.md](openspec/changes/add-three-ledger-loop/specs/novel-ledgers/spec.md)
 - [openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md](openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md)
+- [openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md](openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md)
 
 ## Design References
 

@@ -1,0 +1,166 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from chapter_finalization import ChapterFinalizationManager
+
+
+def finalizer_payload(summary="Chapter summary", ledger_actions=None, graph_actions=None):
+    return {
+        "summary": summary,
+        "ledger_actions": ledger_actions if ledger_actions is not None else [],
+        "graph_actions": graph_actions if graph_actions is not None else [],
+        "warnings": [],
+    }
+
+
+class ChapterFinalizationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.ledger_root = self.root / "ledgers"
+        (self.root / "chapters").mkdir(parents=True)
+        self.manager = ChapterFinalizationManager(self.root, self.ledger_root, project_id="test-project")
+
+    def write_chapter(self, number: int, text: str = "chapter text") -> Path:
+        path = self.root / "chapters" / f"chapter_{number}.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def ledger_add_action(self):
+        return {
+            "op": "add",
+            "ledger": "desire",
+            "title": "New Desire",
+            "graph_refs": ["event:evt_002_001"],
+            "note": "A new pull is created.",
+        }
+
+    def graph_action(self):
+        return {
+            "op": "upsert_node",
+            "node": {
+                "kind": "Event",
+                "id": "EVT-002-01",
+                "title": "A new event",
+                "chapter_id": "CH-002",
+            },
+        }
+
+    def test_ch001_is_legacy_baseline(self):
+        self.write_chapter(1)
+
+        rows = self.manager.chapter_status_rows()
+
+        self.assertEqual("legacy_baseline", rows[0]["status"])
+        self.assertIsNone(self.manager.first_unfinished_chapter())
+
+    def test_guard_blocks_next_chapter_when_previous_chapter_needs_finalization(self):
+        self.write_chapter(2)
+
+        message = self.manager.guard_query("继续写下一章")
+
+        self.assertIn("CH-002 is not finalized", message)
+        self.assertIn("/chapter_done CH-002 chapters/chapter_2.md", message)
+
+    def test_draft_chapter_writes_review_json_with_validation(self):
+        self.write_chapter(2)
+
+        plan = self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(
+                ledger_actions=[self.ledger_add_action()],
+                graph_actions=[self.graph_action()],
+            ),
+        )
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        self.assertTrue(draft_path.exists())
+        self.assertEqual("draft", plan["status"])
+        self.assertTrue(plan["validation"]["ledger"]["ok"])
+        self.assertTrue(plan["validation"]["graph"]["ok"])
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        self.assertEqual("CH-002", saved["chapter_id"])
+
+    def test_apply_refuses_stale_draft_when_chapter_file_changed(self):
+        chapter_path = self.write_chapter(2)
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
+        )
+        chapter_path.write_text("changed chapter text", encoding="utf-8")
+
+        result = self.manager.apply_chapter("CH-002")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual("stale", result["plan"]["status"])
+        self.assertEqual([], list(self.ledger_root.rglob("*.md")))
+
+    def test_apply_updates_ledgers_and_graph(self):
+        self.write_chapter(2)
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(
+                ledger_actions=[self.ledger_add_action()],
+                graph_actions=[self.graph_action()],
+            ),
+        )
+
+        result = self.manager.apply_chapter(
+            "CH-002",
+            graph_apply=lambda actions: {"ok": True, "applied": ["upsert_node:EVT-002-01"], "errors": []},
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("finalized", result["plan"]["status"])
+        self.assertEqual("applied", result["plan"]["ledger_status"])
+        self.assertEqual("applied", result["plan"]["graph_status"])
+        self.assertTrue(list(self.ledger_root.rglob("DES-001.md")))
+
+    def test_graph_failure_leaves_pending_and_retry_can_finalize(self):
+        self.write_chapter(2)
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(
+                ledger_actions=[self.ledger_add_action()],
+                graph_actions=[self.graph_action()],
+            ),
+        )
+
+        result = self.manager.apply_chapter(
+            "CH-002",
+            graph_apply=lambda actions: (_ for _ in ()).throw(RuntimeError("neo4j unavailable")),
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("graph_pending", result["plan"]["status"])
+        self.assertEqual("applied", result["plan"]["ledger_status"])
+        self.assertEqual("pending", result["plan"]["graph_status"])
+        self.assertIsNone(self.manager.guard_query("继续写下一章"))
+        self.assertIn("Graph update pending", self.manager.graph_pending_notice("继续写下一章"))
+
+        retry = self.manager.retry_graph(
+            "CH-002",
+            graph_apply=lambda actions: {"ok": True, "applied": ["upsert_node:EVT-002-01"], "errors": []},
+        )
+
+        self.assertTrue(retry["ok"], retry)
+        self.assertEqual("finalized", retry["plan"]["status"])
+
+    def test_skip_chapter_counts_as_complete(self):
+        self.write_chapter(2)
+
+        plan = self.manager.skip_chapter("CH-002", "manual seed already applied")
+
+        self.assertEqual("skipped", plan["status"])
+        self.assertIsNone(self.manager.guard_query("继续写下一章"))
+
+
+if __name__ == "__main__":
+    unittest.main()

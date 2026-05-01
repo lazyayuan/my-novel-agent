@@ -248,8 +248,14 @@ def ledger_title(ledger_type: str) -> str:
     return {"desire": "Desire", "cost": "Cost", "info_gap": "Info Gap"}[ledger_type]
 
 
-def list_ledgers(root: Path, ledger_types: Optional[Iterable[str]] = None, states: Optional[Iterable[str]] = None) -> List[LedgerRecord]:
-    ensure_ledger_dirs(root)
+def list_ledgers(
+    root: Path,
+    ledger_types: Optional[Iterable[str]] = None,
+    states: Optional[Iterable[str]] = None,
+    create_dirs: bool = True,
+) -> List[LedgerRecord]:
+    if create_dirs:
+        ensure_ledger_dirs(root)
     selected_types = normalize_ledger_types(ledger_types)
     selected_states = list(states) if states is not None else list(LEDGER_STATES)
     records: List[LedgerRecord] = []
@@ -257,7 +263,10 @@ def list_ledgers(root: Path, ledger_types: Optional[Iterable[str]] = None, state
         for status in selected_states:
             if status not in LEDGER_STATES:
                 raise ValueError(f"Unknown ledger state: {status}")
-            for path in sorted((root / ledger_type / status).glob("*.md")):
+            status_dir = root / ledger_type / status
+            if not status_dir.exists():
+                continue
+            for path in sorted(status_dir.glob("*.md")):
                 records.append(load_ledger(path))
     return records
 
@@ -340,9 +349,9 @@ def get_ledger_brief(
     return "\n".join(lines).strip()
 
 
-def next_ledger_id(root: Path, ledger_type: str) -> str:
+def next_ledger_id(root: Path, ledger_type: str, create_dirs: bool = True) -> str:
     highest = 0
-    for record in list_ledgers(root, ledger_types=[ledger_type]):
+    for record in list_ledgers(root, ledger_types=[ledger_type], create_dirs=create_dirs):
         try:
             highest = max(highest, int(record.ledger_id.split("-", 1)[1]))
         except (IndexError, ValueError):
@@ -455,80 +464,121 @@ def collect_domain_warnings(actions: List[Dict[str, Any]]) -> List[str]:
     return warnings
 
 
+def _plan_ledger_updates(root: Path, chapter_id: str, actions: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], LedgerRecord, str]]:
+    parse_chapter_id(chapter_id)
+    if not isinstance(actions, list):
+        raise ValueError("actions must be a list")
+
+    planned: List[Tuple[Dict[str, Any], LedgerRecord, str]] = []
+    reserved: Dict[str, int] = {}
+    for index, action in enumerate(actions):
+        validate_action(action, index)
+        op = action["op"]
+        if op == "add":
+            validate_add_action(action, index)
+            ledger_type = action["ledger"]
+            next_id = next_ledger_id(root, ledger_type, create_dirs=False)
+            if ledger_type in reserved:
+                next_number = reserved[ledger_type] + 1
+                next_id = f"{TYPE_TO_PREFIX[ledger_type]}-{next_number:03d}"
+                reserved[ledger_type] = next_number
+            else:
+                reserved[ledger_type] = int(next_id.split("-", 1)[1])
+            record = LedgerRecord(
+                path=ledger_path(root, ledger_type, "active", next_id),
+                ledger_type=ledger_type,
+                status="active",
+                front_matter={
+                    "id": next_id,
+                    "created_chapter": chapter_id,
+                    "last_touched_chapter": chapter_id,
+                    "graph_refs": list(action["graph_refs"]),
+                    "linked": dict(action.get("linked") or {}),
+                    "exposure_policy": merge_exposure_policy(action.get("exposure_policy")),
+                },
+                title=str(action["title"]),
+                note=str(action["note"]),
+                usage=[str(item) for item in action.get("usage") or []],
+                taboo=[str(item) for item in action.get("taboo") or []],
+                records=[make_history_entry(chapter_id, action, next_id)],
+            )
+            planned.append((action, record, next_id))
+            continue
+
+        ledger_type = validate_non_add_action(action, index)
+        existing = locate_ledger(root, action["id"])
+        if not existing:
+            raise ValueError(f"Action {index} references missing ledger: {action['id']}")
+        if existing.ledger_type != ledger_type:
+            raise ValueError(f"Action {index} ledger type does not match stored ledger: {action['id']}")
+        record = LedgerRecord(
+            path=existing.path,
+            ledger_type=existing.ledger_type,
+            status=existing.status,
+            front_matter=copy.deepcopy(existing.front_matter),
+            title=existing.title,
+            note=existing.note,
+            usage=list(existing.usage),
+            taboo=list(existing.taboo),
+            records=list(existing.records),
+        )
+        apply_optional_updates(record, action)
+        record.front_matter["last_touched_chapter"] = chapter_id
+        record.records.append(make_history_entry(chapter_id, action, existing.ledger_id))
+        if op == "archive":
+            record.status = "archived"
+            record.path = ledger_path(root, record.ledger_type, "archived", record.ledger_id)
+        elif op == "lock":
+            record.status = "locked"
+            record.path = ledger_path(root, record.ledger_type, "locked", record.ledger_id)
+        elif op == "unlock":
+            record.status = "active"
+            record.path = ledger_path(root, record.ledger_type, "active", record.ledger_id)
+        planned.append((action, record, record.ledger_id))
+    return planned
+
+
+def _records_after_plan(root: Path, planned: List[Tuple[Dict[str, Any], LedgerRecord, str]]) -> List[LedgerRecord]:
+    records_by_id = {
+        record.ledger_id: record
+        for record in list_ledgers(root, states=["active", "locked", "archived"], create_dirs=False)
+    }
+    for _, record, ledger_id in planned:
+        records_by_id[ledger_id] = record
+    return list(records_by_id.values())
+
+
+def _summarize_plan(
+    root: Path,
+    chapter_id: str,
+    actions: List[Dict[str, Any]],
+    planned: List[Tuple[Dict[str, Any], LedgerRecord, str]],
+) -> Dict[str, Any]:
+    result = {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []}
+    for action, _, ledger_id in planned:
+        result["planned"].append(f"{action['op']}:{ledger_id}")
+        if action["op"] == "add":
+            result["created_ids"][str(len(result["created_ids"]))] = ledger_id
+    current_records = _records_after_plan(root, planned)
+    result["warnings"].extend(collect_fuse_warnings(current_records, chapter_id))
+    result["warnings"].extend(collect_domain_warnings(actions))
+    return result
+
+
+def validate_ledger_updates(root: Path, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Validate and preview ledger updates without writing ledger files."""
+    try:
+        planned = _plan_ledger_updates(root, chapter_id, actions)
+        return _summarize_plan(root, chapter_id, actions, planned)
+    except Exception as exc:
+        return {"ok": False, "planned": [], "created_ids": {}, "warnings": [], "errors": [str(exc)]}
+
+
 def update_ledgers(root: Path, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
     ensure_ledger_dirs(root)
     result = {"ok": False, "applied": [], "created_ids": {}, "warnings": [], "errors": []}
     try:
-        parse_chapter_id(chapter_id)
-        if not isinstance(actions, list):
-            raise ValueError("actions must be a list")
-
-        planned: List[Tuple[Dict[str, Any], LedgerRecord, str]] = []
-        reserved: Dict[str, int] = {}
-        for index, action in enumerate(actions):
-            validate_action(action, index)
-            op = action["op"]
-            if op == "add":
-                validate_add_action(action, index)
-                ledger_type = action["ledger"]
-                next_id = next_ledger_id(root, ledger_type)
-                if ledger_type in reserved:
-                    next_number = reserved[ledger_type] + 1
-                    next_id = f"{TYPE_TO_PREFIX[ledger_type]}-{next_number:03d}"
-                    reserved[ledger_type] = next_number
-                else:
-                    reserved[ledger_type] = int(next_id.split("-", 1)[1])
-                record = LedgerRecord(
-                    path=ledger_path(root, ledger_type, "active", next_id),
-                    ledger_type=ledger_type,
-                    status="active",
-                    front_matter={
-                        "id": next_id,
-                        "created_chapter": chapter_id,
-                        "last_touched_chapter": chapter_id,
-                        "graph_refs": list(action["graph_refs"]),
-                        "linked": dict(action.get("linked") or {}),
-                        "exposure_policy": merge_exposure_policy(action.get("exposure_policy")),
-                    },
-                    title=str(action["title"]),
-                    note=str(action["note"]),
-                    usage=[str(item) for item in action.get("usage") or []],
-                    taboo=[str(item) for item in action.get("taboo") or []],
-                    records=[make_history_entry(chapter_id, action, next_id)],
-                )
-                planned.append((action, record, next_id))
-                continue
-
-            ledger_type = validate_non_add_action(action, index)
-            existing = locate_ledger(root, action["id"])
-            if not existing:
-                raise ValueError(f"Action {index} references missing ledger: {action['id']}")
-            if existing.ledger_type != ledger_type:
-                raise ValueError(f"Action {index} ledger type does not match stored ledger: {action['id']}")
-            record = LedgerRecord(
-                path=existing.path,
-                ledger_type=existing.ledger_type,
-                status=existing.status,
-                front_matter=copy.deepcopy(existing.front_matter),
-                title=existing.title,
-                note=existing.note,
-                usage=list(existing.usage),
-                taboo=list(existing.taboo),
-                records=list(existing.records),
-            )
-            apply_optional_updates(record, action)
-            record.front_matter["last_touched_chapter"] = chapter_id
-            record.records.append(make_history_entry(chapter_id, action, existing.ledger_id))
-            if op == "archive":
-                record.status = "archived"
-                record.path = ledger_path(root, record.ledger_type, "archived", record.ledger_id)
-            elif op == "lock":
-                record.status = "locked"
-                record.path = ledger_path(root, record.ledger_type, "locked", record.ledger_id)
-            elif op == "unlock":
-                record.status = "active"
-                record.path = ledger_path(root, record.ledger_type, "active", record.ledger_id)
-            planned.append((action, record, record.ledger_id))
+        planned = _plan_ledger_updates(root, chapter_id, actions)
 
         temp_root = root / ".tmp_ledger_apply"
         if temp_root.exists():
@@ -553,7 +603,7 @@ def update_ledgers(root: Path, chapter_id: str, actions: List[Dict[str, Any]]) -
             if action["op"] == "add":
                 result["created_ids"][str(len(result["created_ids"]))] = ledger_id
 
-        current_records = list_ledgers(root, states=["active", "locked", "archived"])
+        current_records = _records_after_plan(root, planned)
         result["warnings"].extend(collect_fuse_warnings(current_records, chapter_id))
         result["warnings"].extend(collect_domain_warnings(actions))
         result["ok"] = True
@@ -561,4 +611,3 @@ def update_ledgers(root: Path, chapter_id: str, actions: List[Dict[str, Any]]) -
     except Exception as exc:
         result["errors"].append(str(exc))
         return result
-

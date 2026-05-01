@@ -175,15 +175,31 @@ class NovelGraphStore:
             self.reset_project(confirm_project_id=self.project_id)
         return self.update_graph(seed.get("actions", []))
 
+    def validate_graph_actions(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Validate graph update actions without opening a Neo4j session."""
+        result = {"ok": False, "planned": [], "errors": []}
+        try:
+            if not isinstance(actions, (list, tuple)):
+                raise ValueError("actions must be a list")
+            planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
+            result["planned"] = [self._describe_action(action) for action in planned]
+            result["ok"] = True
+        except Exception as exc:
+            result["errors"].append(str(exc))
+        return result
+
     def update_graph(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         result = {"ok": True, "applied": [], "errors": []}
         try:
+            validation = self.validate_graph_actions(actions)
+            if not validation["ok"]:
+                raise ValueError(validation["errors"][0])
             planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
             for action in planned:
                 op = action["op"]
                 if op == "upsert_node":
                     self.upsert_node(action["node"])
-                    result["applied"].append(f"upsert_node:{action['node']['id']}")
+                    result["applied"].append(self._describe_action(action))
                 elif op == "upsert_relationship":
                     self.upsert_relationship(
                         action["from_id"],
@@ -191,19 +207,19 @@ class NovelGraphStore:
                         action["type"],
                         action.get("properties", {}),
                     )
-                    result["applied"].append(f"upsert_relationship:{action['from_id']}->{action['to_id']}")
+                    result["applied"].append(self._describe_action(action))
                 elif op == "replace_current_state":
                     self.replace_current_state(action)
-                    result["applied"].append(f"replace_current_state:{action['state']['id']}")
+                    result["applied"].append(self._describe_action(action))
                 elif op == "record_belief":
                     self.record_belief(action)
-                    result["applied"].append(f"record_belief:{action['belief']['id']}")
+                    result["applied"].append(self._describe_action(action))
                 elif op == "record_info_gap":
                     self.record_info_gap(action)
-                    result["applied"].append(f"record_info_gap:{action['info_gap']['id']}")
+                    result["applied"].append(self._describe_action(action))
                 elif op == "link_ledger_ref":
                     self.link_ledger_ref(action)
-                    result["applied"].append(f"link_ledger_ref:{action['ledger']['id']}")
+                    result["applied"].append(self._describe_action(action))
         except Exception as exc:
             result["ok"] = False
             result["applied"] = []
@@ -559,6 +575,22 @@ class NovelGraphStore:
             if action.get("relationship"):
                 _require_relationship(action["relationship"])
         return dict(action)
+
+    def _describe_action(self, action: Dict[str, Any]) -> str:
+        op = action["op"]
+        if op == "upsert_node":
+            return f"upsert_node:{action['node']['id']}"
+        if op == "upsert_relationship":
+            return f"upsert_relationship:{action['from_id']}->{action['to_id']}"
+        if op == "replace_current_state":
+            return f"replace_current_state:{action['state']['id']}"
+        if op == "record_belief":
+            return f"record_belief:{action['belief']['id']}"
+        if op == "record_info_gap":
+            return f"record_info_gap:{action['info_gap']['id']}"
+        if op == "link_ledger_ref":
+            return f"link_ledger_ref:{action['ledger']['id']}"
+        return str(op)
 
 
 def render_context_brief(chapter_id: str, sections: Sequence[Tuple[str, List[Dict[str, Any]]]]) -> str:

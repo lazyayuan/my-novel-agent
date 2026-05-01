@@ -1,0 +1,21 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "python -c \"print('session started')\""
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "bash",
+        "command": "python -c \"import sys; sys.stderr.write('bash is blocked by local policy'); raise SystemExit(1)\""
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "command": "python -c \"import json; print(json.dumps({'additionalContext': 'post hook ran'}))\""
+      }
+    ]
+  }
+}

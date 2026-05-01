@@ -34,16 +34,46 @@ Why root matters:
 
 - `s_full.py` uses `Path.cwd()` for workspace-relative paths
 - ledger data is created under `./ledgers/`
+- chapter finalization reviews are created under `./planning/finalizations/`
 - task, team, and transcript directories are created under the current repo
 - graph seed data is imported into Neo4j under the configured `NEO4J_PROJECT_ID`
+
+## Prompt Runtime
+
+System prompts are assembled from:
+
+- `prompts/agents/*.md`
+- `prompts/sections/*.md`
+
+The prompt runtime re-reads these files on each model call. Prompt edits do not require restarting `s_full.py`.
+
+## Hook Runtime
+
+Hooks are local and disabled by default.
+
+1. Copy `.hooks.example.json` to `.hooks.json` and edit commands for your workspace.
+2. Create `.hooks.trusted` in the repo root to enable hook execution.
+3. Start `python s_full.py`.
+
+Supported lead-loop hook events:
+
+- `SessionStart`
+- `PreToolUse`
+- `PostToolUse`
+
+Without `.hooks.trusted`, no hook commands are executed even if `.hooks.json` exists.
+This first implementation applies hooks only to the lead REPL loop, not teammates or subagents.
 
 ## Smoke Tests
 
 Run the regression suite:
 
 ```powershell
+python -m unittest tests.test_prompt_runtime -v
+python -m unittest tests.test_hook_runtime -v
 python -m unittest tests.test_novel_ledgers -v
 python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_chapter_finalization -v
 ```
 
 Quick manual smoke test:
@@ -55,6 +85,16 @@ Quick manual smoke test:
 5. Lock or archive one ledger and confirm the brief behavior
 
 These steps match the manual acceptance checklist in `openspec/changes/add-three-ledger-loop/tasks.md`.
+
+Chapter finalization smoke test:
+
+1. Create or finish a chapter file such as `chapters/chapter_2.md`
+2. Run `/chapter_done CH-002 chapters/chapter_2.md`
+3. Review `planning/finalizations/CH-002.json`
+4. Run `/finalize_apply CH-002`
+5. Run `/chapter_status` and confirm `CH-002` is finalized or graph-pending
+
+If Neo4j is unavailable, ledger updates may still apply and graph status becomes `pending`. Retry with `/finalize_retry_graph CH-002`.
 
 Graph smoke test:
 
@@ -82,8 +122,15 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 
 - The graph module does not store Neo4j credentials in code.
 - Project reset deletes only `GraphNode` nodes with the configured `project_id`.
-- CH-001 graph data is seeded from `graph_seed.py`; automatic extraction is not implemented yet.
+- CH-001 graph data is seeded from `graph_seed.py`; later chapters use reviewed finalization JSON before graph actions are applied.
 - The REPL intentionally exposes structured graph tools, not raw Cypher mutation tools.
+
+## Chapter Finalization Notes
+
+- `CH-001` is treated as a legacy baseline because this repo already has curated CH-001 ledgers and graph seed data.
+- If a non-baseline chapter file exists but has no complete finalization, next-chapter requests are blocked before the model loop runs.
+- If a finalization draft exists but the chapter file changed, rerun `/chapter_done` before `/finalize_apply`.
+- `planning/finalizations/*.json` is reviewable project workflow data. It can be edited before apply; the host always revalidates it.
 
 ## Troubleshooting
 
@@ -94,6 +141,18 @@ Set `MODEL_ID` in `.env` or in the shell before starting the REPL.
 ### The agent writes files in the wrong place
 
 Make sure you launched `python s_full.py` from the repository root. The program uses the current working directory as its workspace root.
+
+### Prompt edit did not show up
+
+Confirm you edited files under `prompts/agents/` or `prompts/sections/`, not archived examples in other directories.
+
+### Hook did not run
+
+Check all of the following:
+
+- `.hooks.json` exists in the repo root
+- `.hooks.trusted` exists in the repo root
+- the hook event and matcher in `.hooks.json` match the tool call
 
 ### Ledger updates fail validation
 
@@ -115,3 +174,7 @@ Confirm `NEO4J_PROJECT_ID` matches the namespace used when data was imported. Re
 ### A story-state change was made by editing ledger files directly
 
 Prefer `update_ledgers(...)` for mutations so validation, history updates, warnings, and file moves all stay consistent.
+
+### Next chapter request is blocked
+
+Run `/chapter_status`. If a chapter shows `needs_finalization` or `stale`, run `/chapter_done CH-### <path>`, review the JSON, then run `/finalize_apply CH-###`. If a chapter should not update state, use `/finalize_skip CH-### <reason>`.

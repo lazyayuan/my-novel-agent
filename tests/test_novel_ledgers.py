@@ -5,6 +5,7 @@ from pathlib import Path
 from novel_ledgers import get_ledger_brief
 from novel_ledgers import locate_ledger
 from novel_ledgers import update_ledgers
+from novel_ledgers import validate_ledger_updates
 
 
 class NovelLedgerTests(unittest.TestCase):
@@ -127,6 +128,31 @@ class NovelLedgerTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("missing required field: note", result["errors"][0])
         self.assertEqual([], list(self.root.rglob("*.md")))
+
+    def test_validate_ledger_updates_previews_without_writing_files(self):
+        result = validate_ledger_updates(
+            self.root,
+            "CH-001",
+            [{"op": "add", "ledger": "desire", "title": "Preview", "graph_refs": ["event:preview"], "note": "preview only"}],
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(["add:DES-001"], result["planned"])
+        self.assertEqual({"0": "DES-001"}, result["created_ids"])
+        self.assertEqual([], list(self.root.rglob("*.md")))
+
+    def test_validate_ledger_updates_matches_update_validation_errors(self):
+        actions = [
+            {"op": "add", "ledger": "desire", "title": "Valid", "graph_refs": ["desire:valid"], "note": "seed"},
+            {"op": "add", "ledger": "desire", "title": "Invalid", "graph_refs": ["desire:invalid"]},
+        ]
+
+        preview = validate_ledger_updates(self.root, "CH-001", actions)
+        result = update_ledgers(self.root, "CH-001", actions)
+
+        self.assertFalse(preview["ok"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(preview["errors"], result["errors"])
 
     def test_brief_includes_threshold_and_idle_warnings(self):
         for index in range(8):

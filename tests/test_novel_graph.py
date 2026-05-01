@@ -80,6 +80,26 @@ class NovelGraphTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("Unsupported graph node kind", result["errors"][0])
 
+    def test_validate_graph_actions_preflights_without_writes(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [{"op": "upsert_node", "node": {"kind": "Event", "id": "EVT-002-01"}}]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(["upsert_node:EVT-002-01"], result["planned"])
+        self.assertEqual([], store.driver.calls)
+
+    def test_validate_graph_actions_rejects_invalid_actions_without_writes(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions([{"op": "raw_cypher", "cypher": "MATCH (n) DELETE n"}])
+
+        self.assertFalse(result["ok"])
+        self.assertIn("unsupported op", result["errors"][0])
+        self.assertEqual([], store.driver.calls)
+
     def test_seed_covers_core_layers_and_ledger_mapping(self):
         actions = CHAPTER_1_GRAPH_SEED["actions"]
         node_kinds = {action["node"]["kind"] for action in actions if action["op"] == "upsert_node"}

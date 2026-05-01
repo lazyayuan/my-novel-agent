@@ -2,7 +2,7 @@
 
 ## What Is Implemented
 
-This project is currently a single-process Python novel-agent prototype with one runnable REPL, a ledger domain module, and a Neo4j graph domain module.
+This project is currently a single-process Python novel-agent prototype with one runnable REPL, a ledger domain module, a Neo4j graph domain module, a Markdown prompt runtime, a lead-loop hook runtime, and a host-enforced chapter finalization gate.
 
 ### Runtime Entry Point
 
@@ -10,12 +10,59 @@ This project is currently a single-process Python novel-agent prototype with one
 
 - loading environment variables from `.env`
 - creating the Anthropic client
-- defining the system prompt
+- building system prompts through the prompt runtime
 - registering tool schemas and tool handlers
 - running the REPL loop
 - handling task, background, inbox, and teammate support utilities
+- executing lead-loop hooks around tool calls
+- enforcing explicit chapter finalization commands before later chapter work
 
 `s_full.py` uses `Path.cwd()` as the workspace root, so it should be run from the repository root.
+
+### Prompt Runtime
+
+`prompt_runtime.py` assembles system prompts from Markdown files:
+
+- `prompts/agents/*.md` for agent definitions and front matter
+- `prompts/sections/*.md` for reusable prompt sections
+
+Agent front matter declares:
+
+- ordered `sections` for static prompt assembly
+- ordered `dynamic` sections for runtime content (`tools`, `skills`, `runtime_context`)
+
+The runtime inserts `=== DYNAMIC_BOUNDARY ===` between static and dynamic content and re-reads prompt files on each model call.
+
+### Hook Runtime
+
+`hook_runtime.py` provides lead-loop extension points:
+
+- `SessionStart`
+- `PreToolUse`
+- `PostToolUse`
+
+Hook config is loaded from `.hooks.json`, but hook commands run only when `.hooks.trusted` exists in the workspace root.
+The first implementation scopes hook execution to the lead agent loop. Teammate and subagent loops still run without hooks.
+
+Exit code contract:
+
+- `0` continue
+- `1` block tool call
+- `2` inject hook message
+
+`PreToolUse` hooks can update tool input through JSON stdout (`updatedInput`), and both `PreToolUse`/`PostToolUse` can inject additional context.
+
+### Chapter Finalization
+
+`chapter_finalization.py` owns the host-side chapter completion state machine:
+
+- `/chapter_done CH-### chapters/chapter_N.md` creates a review JSON under `planning/finalizations/`
+- `/finalize_apply CH-###` reloads the JSON, verifies the chapter hash, revalidates actions, then applies ledger and graph updates
+- `/finalize_retry_graph CH-###` retries graph actions after Neo4j failures
+- `/finalize_skip CH-### <reason>` records an explicit skip
+- `/chapter_status` shows finalized, stale, pending, skipped, and legacy-baseline chapters
+
+The short-lived `chapter_finalizer` prompt generates candidate JSON only. It does not mutate ledgers or Neo4j directly. `CH-001` is treated as a legacy baseline because its ledgers and graph seed are already hand-curated in this repository.
 
 ### Ledger Domain Module
 
@@ -29,6 +76,7 @@ This project is currently a single-process Python novel-agent prototype with one
 - ID generation
 - warning generation
 - brief rendering
+- dry-run update validation
 - atomic update application
 
 Keep story-ledger business logic here rather than growing it inside `s_full.py`.
@@ -42,6 +90,7 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - project-scoped reset using `project_id`
 - GraphNode namespacing and `uid` generation
 - supported node and relationship validation
+- graph action preflight validation
 - controlled graph update actions
 - structured lookup
 - writer-safe context brief rendering
@@ -69,6 +118,29 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - context brief rendering
 - optional live Neo4j smoke testing behind `RUN_NEO4J_LIVE=1`
 
+`tests/test_prompt_runtime.py` covers:
+
+- ordered static section assembly
+- dynamic tool, skill, and runtime sections
+- placeholder substitution and unknown placeholder failures
+- missing agent or section failures and invalid front matter
+- prompt file reload behavior
+
+`tests/test_hook_runtime.py` covers:
+
+- disabled-by-default trust gating
+- matcher filtering
+- exit codes `0`, `1`, and `2`
+- JSON stdout for `updatedInput` and `additionalContext`
+- timeout handling
+
+`tests/test_chapter_finalization.py` covers:
+
+- CH-001 legacy baseline behavior
+- forgotten finalization guard behavior
+- review draft generation and stale hash detection
+- apply, graph-pending, graph retry, and skip flows
+
 ## Three-Ledger Workflow
 
 The current agent contract is:
@@ -76,9 +148,10 @@ The current agent contract is:
 1. Before chapter planning, call `get_ledger_brief(...)`.
 2. Use the brief as planning context.
 3. Do not mutate ledger files directly during writing.
-4. After chapter work, call `update_ledgers(...)` for all ledger state changes.
+4. After chapter work, generate a review draft with `/chapter_done`.
+5. Apply reviewed changes with `/finalize_apply`, which calls `update_ledgers(...)`.
 
-This workflow is enforced socially through prompt/tool design and structurally through the dedicated ledger APIs.
+This workflow is enforced by prompt/tool design, dedicated ledger APIs, and the chapter finalization guard.
 
 ## Neo4j Graph Workflow
 
@@ -91,6 +164,7 @@ The current graph contract is:
 5. Use `update_graph(...)` for explicit state, event, belief, info-gap, and ledger-reference updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
+After chapter finalization, graph updates are applied from reviewed `graph_actions`; if Neo4j is unavailable, the graph step remains pending and can be retried without reapplying ledgers.
 
 ## Storage Model
 
