@@ -1,0 +1,671 @@
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:
+    from neo4j import GraphDatabase
+except ImportError:  # pragma: no cover - exercised only when dependency is absent.
+    GraphDatabase = None
+
+
+NODE_KINDS = {
+    "Novel",
+    "Volume",
+    "Chapter",
+    "Scene",
+    "Event",
+    "Character",
+    "Faction",
+    "Location",
+    "Item",
+    "Concept",
+    "WorldRule",
+    "State",
+    "Truth",
+    "Belief",
+    "Secret",
+    "InfoGap",
+    "LedgerRef",
+    "Hook",
+    "Payoff",
+}
+
+ENTITY_KINDS = {"Character", "Faction", "Location", "Item", "Concept", "WorldRule"}
+
+RELATIONSHIP_TYPES = {
+    "HAS_VOLUME",
+    "HAS_CHAPTER",
+    "HAS_SCENE",
+    "HAS_EVENT",
+    "INVOLVES",
+    "OCCURS_AT",
+    "MENTIONS",
+    "USES_RULE",
+    "ESTABLISHES",
+    "CHANGES",
+    "OF_CHARACTER",
+    "OF_ITEM",
+    "OF_FACTION",
+    "OF_LOCATION",
+    "OF_CONCEPT",
+    "OF_WORLD_RULE",
+    "OF_SUBJECT",
+    "REPLACES",
+    "BELIEVES",
+    "ABOUT",
+    "SOURCE_EVENT",
+    "CONTRADICTS",
+    "MATCHES",
+    "KNOWS_TRUTH",
+    "DOES_NOT_KNOW",
+    "KNOWN_BY",
+    "HIDDEN_FROM",
+    "HAS_TRUTH",
+    "HAS_BELIEF",
+    "VISIBLE_TO",
+    "VISIBLE_TO_READER",
+    "CREATED_BY",
+    "USED_BY",
+    "REVEALED_BY",
+    "REFS_LEDGER",
+    "DIRECT_CAUSE",
+    "ENABLES",
+    "MOTIVATES",
+    "ESCALATES",
+    "PREVENTS",
+    "MISLEADS",
+    "REVEALS",
+    "CREATES_LEDGER",
+    "PAYS_OFF_LEDGER",
+    "INTENSIFIES_LEDGER",
+    "MEMBER_OF",
+    "KNOWS",
+    "ALLY_OF",
+    "ENEMY_OF",
+    "OWES",
+    "PROTECTS",
+    "SUSPECTS",
+}
+
+ACTION_TYPES = {
+    "upsert_node",
+    "upsert_relationship",
+    "replace_current_state",
+    "record_belief",
+    "record_info_gap",
+    "link_ledger_ref",
+}
+
+FACTUAL_KINDS = NODE_KINDS - {"Hook", "Payoff", "LedgerRef"}
+PROVENANCE_DEFAULTS = {
+    "source_chapter": None,
+    "source_scene": None,
+    "source_quote": None,
+    "confidence": None,
+}
+
+
+@dataclass
+class GraphConfig:
+    uri: str = "bolt://39.105.23.68:7687"
+    username: str = "neo4j"
+    password: Optional[str] = None
+    database: Optional[str] = None
+    project_id: str = "my-novel-agent"
+
+    @classmethod
+    def from_env(cls) -> "GraphConfig":
+        return cls(
+            uri=os.getenv("NEO4J_URI", "bolt://39.105.23.68:7687"),
+            username=os.getenv("NEO4J_USERNAME", "neo4j"),
+            password=os.getenv("NEO4J_PASSWORD"),
+            database=os.getenv("NEO4J_DATABASE") or None,
+            project_id=os.getenv("NEO4J_PROJECT_ID", "my-novel-agent"),
+        )
+
+
+class NovelGraphStore:
+    def __init__(self, driver: Any, project_id: str = "my-novel-agent", database: Optional[str] = None):
+        self.driver = driver
+        self.project_id = project_id
+        self.database = database
+
+    @classmethod
+    def from_env(cls) -> "NovelGraphStore":
+        if GraphDatabase is None:
+            raise RuntimeError("Missing dependency: install the 'neo4j' package before using graph tools.")
+        config = GraphConfig.from_env()
+        if not config.password:
+            raise RuntimeError("NEO4J_PASSWORD is required for graph tools.")
+        driver = GraphDatabase.driver(config.uri, auth=(config.username, config.password))
+        return cls(driver=driver, project_id=config.project_id, database=config.database)
+
+    def close(self) -> None:
+        close = getattr(self.driver, "close", None)
+        if callable(close):
+            close()
+
+    def init_schema(self) -> Dict[str, Any]:
+        statements = [
+            "CREATE CONSTRAINT graph_node_uid IF NOT EXISTS FOR (n:GraphNode) REQUIRE n.uid IS UNIQUE",
+            "CREATE INDEX graph_node_project_kind IF NOT EXISTS FOR (n:GraphNode) ON (n.project_id, n.kind)",
+            "CREATE INDEX graph_node_project_id IF NOT EXISTS FOR (n:GraphNode) ON (n.project_id, n.id)",
+            "CREATE INDEX graph_event_chapter IF NOT EXISTS FOR (n:Event) ON (n.project_id, n.chapter_id)",
+            "CREATE INDEX graph_state_current IF NOT EXISTS FOR (n:State) ON (n.project_id, n.is_current)",
+            "CREATE INDEX graph_belief_active IF NOT EXISTS FOR (n:Belief) ON (n.project_id, n.is_active)",
+        ]
+        for statement in statements:
+            self._run(statement, {})
+        return {"ok": True, "applied": len(statements), "project_id": self.project_id}
+
+    def reset_project(self, confirm_project_id: Optional[str] = None) -> Dict[str, Any]:
+        if confirm_project_id and confirm_project_id != self.project_id:
+            raise ValueError("confirm_project_id does not match configured project_id")
+        self._run(
+            "MATCH (n:GraphNode {project_id: $project_id}) DETACH DELETE n",
+            {"project_id": self.project_id},
+        )
+        return {"ok": True, "project_id": self.project_id, "reset": "project_namespace"}
+
+    def import_seed(self, seed: Dict[str, Any], reset_project: bool = False) -> Dict[str, Any]:
+        if reset_project:
+            self.reset_project(confirm_project_id=self.project_id)
+        return self.update_graph(seed.get("actions", []))
+
+    def update_graph(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        result = {"ok": True, "applied": [], "errors": []}
+        try:
+            planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
+            for action in planned:
+                op = action["op"]
+                if op == "upsert_node":
+                    self.upsert_node(action["node"])
+                    result["applied"].append(f"upsert_node:{action['node']['id']}")
+                elif op == "upsert_relationship":
+                    self.upsert_relationship(
+                        action["from_id"],
+                        action["to_id"],
+                        action["type"],
+                        action.get("properties", {}),
+                    )
+                    result["applied"].append(f"upsert_relationship:{action['from_id']}->{action['to_id']}")
+                elif op == "replace_current_state":
+                    self.replace_current_state(action)
+                    result["applied"].append(f"replace_current_state:{action['state']['id']}")
+                elif op == "record_belief":
+                    self.record_belief(action)
+                    result["applied"].append(f"record_belief:{action['belief']['id']}")
+                elif op == "record_info_gap":
+                    self.record_info_gap(action)
+                    result["applied"].append(f"record_info_gap:{action['info_gap']['id']}")
+                elif op == "link_ledger_ref":
+                    self.link_ledger_ref(action)
+                    result["applied"].append(f"link_ledger_ref:{action['ledger']['id']}")
+        except Exception as exc:
+            result["ok"] = False
+            result["applied"] = []
+            result["errors"].append(str(exc))
+        return result
+
+    def upsert_node(self, node: Dict[str, Any]) -> None:
+        kind = _require_kind(node.get("kind"))
+        node_id = _require_text(node.get("id"), "node.id")
+        props = _node_props(self.project_id, node_id, kind, node)
+        label = _label(kind)
+        self._run(
+            f"""
+            MERGE (n:GraphNode:{label} {{uid: $uid}})
+            ON CREATE SET n.created_at = datetime()
+            SET n += $props,
+                n.updated_at = datetime()
+            RETURN n.uid AS uid
+            """,
+            {"uid": props["uid"], "props": props},
+        )
+
+    def upsert_relationship(
+        self, from_id: str, to_id: str, rel_type: str, properties: Optional[Dict[str, Any]] = None
+    ) -> None:
+        rel_type = _require_relationship(rel_type)
+        props = dict(properties or {})
+        props["project_id"] = self.project_id
+        self._run(
+            f"""
+            MATCH (a:GraphNode {{uid: $from_uid}})
+            MATCH (b:GraphNode {{uid: $to_uid}})
+            MERGE (a)-[r:{rel_type}]->(b)
+            SET r += $props,
+                r.updated_at = datetime()
+            RETURN type(r) AS type
+            """,
+            {"from_uid": self.uid(from_id), "to_uid": self.uid(to_id), "props": props},
+        )
+
+    def replace_current_state(self, action: Dict[str, Any]) -> None:
+        state = dict(action["state"])
+        state["kind"] = "State"
+        subject_id = _require_text(action.get("subject_id") or state.get("subject_id"), "subject_id")
+        subject_kind = str(action.get("subject_kind") or "Subject")
+        state_type = _require_text(state.get("type"), "state.type")
+        valid_from_chapter = state.get("valid_from_chapter")
+        valid_from_event = state.get("valid_from_event")
+        state["subject_id"] = subject_id
+        state["is_current"] = True
+
+        self._run(
+            """
+            MATCH (s:GraphNode:State {project_id: $project_id, subject_id: $subject_id, type: $state_type, is_current: true})
+            SET s.is_current = false,
+                s.valid_to_chapter = $valid_from_chapter,
+                s.valid_to_event = $valid_from_event,
+                s.updated_at = datetime()
+            RETURN count(s) AS closed
+            """,
+            {
+                "project_id": self.project_id,
+                "subject_id": subject_id,
+                "state_type": state_type,
+                "valid_from_chapter": valid_from_chapter,
+                "valid_from_event": valid_from_event,
+            },
+        )
+        self.upsert_node(state)
+        self.upsert_relationship(state["id"], subject_id, _state_subject_relationship(subject_kind))
+        if valid_from_event:
+            self.upsert_relationship(valid_from_event, state["id"], "ESTABLISHES")
+
+    def record_belief(self, action: Dict[str, Any]) -> None:
+        belief = dict(action["belief"])
+        belief["kind"] = "Belief"
+        holder_id = _require_text(action.get("holder_id") or belief.get("holder_id"), "holder_id")
+        belief["holder_id"] = holder_id
+        belief.setdefault("is_active", True)
+        self.upsert_node(belief)
+        self.upsert_relationship(holder_id, belief["id"], "BELIEVES")
+        source_event_id = action.get("source_event_id") or belief.get("source_event_id")
+        if source_event_id:
+            self.upsert_relationship(belief["id"], source_event_id, "SOURCE_EVENT")
+        for about_id in action.get("about_ids", []):
+            self.upsert_relationship(belief["id"], about_id, "ABOUT")
+        if action.get("contradicts_truth_id"):
+            self.upsert_relationship(belief["id"], action["contradicts_truth_id"], "CONTRADICTS")
+        if action.get("matches_truth_id"):
+            self.upsert_relationship(belief["id"], action["matches_truth_id"], "MATCHES")
+
+    def record_info_gap(self, action: Dict[str, Any]) -> None:
+        info_gap = dict(action["info_gap"])
+        info_gap["kind"] = "InfoGap"
+        self.upsert_node(info_gap)
+        gap_id = info_gap["id"]
+        for truth_id in action.get("truth_ids", []):
+            self.upsert_relationship(gap_id, truth_id, "HAS_TRUTH")
+        for belief_id in action.get("belief_ids", []):
+            self.upsert_relationship(gap_id, belief_id, "HAS_BELIEF")
+        for character_id in action.get("visible_to", []):
+            self.upsert_relationship(gap_id, character_id, "VISIBLE_TO")
+        for character_id in action.get("hidden_from", []):
+            self.upsert_relationship(gap_id, character_id, "HIDDEN_FROM")
+        if action.get("reader_visible"):
+            self.upsert_relationship(gap_id, action["reader_visible"], "VISIBLE_TO_READER")
+        if action.get("created_by"):
+            self.upsert_relationship(gap_id, action["created_by"], "CREATED_BY")
+        for event_id in action.get("used_by", []):
+            self.upsert_relationship(gap_id, event_id, "USED_BY")
+        for event_id in action.get("revealed_by", []):
+            self.upsert_relationship(gap_id, event_id, "REVEALED_BY")
+        if action.get("ledger_id"):
+            self.upsert_relationship(gap_id, action["ledger_id"], "REFS_LEDGER")
+
+    def link_ledger_ref(self, action: Dict[str, Any]) -> None:
+        ledger = dict(action["ledger"])
+        ledger["kind"] = "LedgerRef"
+        self.upsert_node(ledger)
+        if action.get("event_id"):
+            relationship = action.get("relationship", "CREATES_LEDGER")
+            self.upsert_relationship(action["event_id"], ledger["id"], relationship)
+
+    def lookup_graph(self, query: Dict[str, Any]) -> Dict[str, Any]:
+        kind = query.get("kind")
+        if kind:
+            _require_kind(kind)
+        ids = query.get("ids") or []
+        name_contains = query.get("name_contains")
+        chapter_id = query.get("chapter_id")
+        limit = int(query.get("limit") or 25)
+        if limit < 1 or limit > 100:
+            raise ValueError("lookup_graph limit must be between 1 and 100")
+
+        filters = ["n.project_id = $project_id"]
+        params: Dict[str, Any] = {"project_id": self.project_id, "limit": limit}
+        if kind:
+            filters.append("n.kind = $kind")
+            params["kind"] = kind
+        if ids:
+            filters.append("n.id IN $ids")
+            params["ids"] = list(ids)
+        if name_contains:
+            filters.append(
+                "toLower(coalesce(n.name, n.title, n.summary, n.value, '')) CONTAINS toLower($name_contains)"
+            )
+            params["name_contains"] = str(name_contains)
+        if chapter_id:
+            filters.append("(n.chapter_id = $chapter_id OR n.id = $chapter_id OR n.source_chapter = $chapter_id)")
+            params["chapter_id"] = chapter_id
+
+        rows = self._run(
+            f"""
+            MATCH (n:GraphNode)
+            WHERE {' AND '.join(filters)}
+            RETURN n
+            ORDER BY n.kind, n.id
+            LIMIT $limit
+            """,
+            params,
+        )
+        return {"ok": True, "items": rows}
+
+    def get_graph_context(
+        self,
+        chapter_id: str,
+        scene_id: Optional[str] = None,
+        character_ids: Optional[Iterable[str]] = None,
+        ledger_ids: Optional[Iterable[str]] = None,
+        max_events: int = 10,
+    ) -> str:
+        params = {
+            "project_id": self.project_id,
+            "chapter_uid": self.uid(chapter_id),
+            "chapter_id": chapter_id,
+            "scene_id": scene_id,
+            "character_ids": list(character_ids or []),
+            "ledger_ids": list(ledger_ids or []),
+            "max_events": int(max_events),
+            "state_subject_rels": [
+                "OF_CHARACTER",
+                "OF_ITEM",
+                "OF_FACTION",
+                "OF_LOCATION",
+                "OF_CONCEPT",
+                "OF_WORLD_RULE",
+                "OF_SUBJECT",
+            ],
+            "causal_rels": ["DIRECT_CAUSE", "ENABLES", "MOTIVATES", "ESCALATES", "PREVENTS", "MISLEADS", "REVEALS"],
+            "ledger_rels": ["CREATES_LEDGER", "PAYS_OFF_LEDGER", "INTENSIFIES_LEDGER"],
+        }
+        sections = [
+            ("Chapter Context", self._chapter_context_rows(params)),
+            ("Current States", self._current_state_rows(params)),
+            ("Cognition Locks", self._cognition_rows(params)),
+            ("Causal Threads", self._causal_rows(params)),
+            ("Ledger Mapping", self._ledger_rows(params)),
+        ]
+        return render_context_brief(chapter_id, sections)
+
+    def uid(self, node_id: str) -> str:
+        return f"{self.project_id}:{node_id}"
+
+    def _chapter_context_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: chapter_events
+            MATCH (ch:GraphNode:Chapter {uid: $chapter_uid})-[:HAS_SCENE]->(sc:GraphNode:Scene)
+            OPTIONAL MATCH (sc)-[:HAS_EVENT]->(ev:GraphNode:Event)
+            WHERE $scene_id IS NULL OR sc.id = $scene_id
+            RETURN sc.id AS scene_id,
+                   sc.title AS scene_title,
+                   sc.summary AS scene_summary,
+                   ev.id AS event_id,
+                   ev.title AS event_title,
+                   ev.summary AS event_summary,
+                   ev.order AS event_order
+            ORDER BY sc.order, ev.order
+            LIMIT $max_events
+            """,
+            params,
+        )
+
+    def _current_state_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: current_states
+            MATCH (:GraphNode:Chapter {uid: $chapter_uid})-[:HAS_SCENE]->(:GraphNode:Scene)-[:HAS_EVENT]->(:GraphNode:Event)-[:INVOLVES]->(event_character:GraphNode:Character)
+            WITH collect(distinct event_character.id) AS event_character_ids
+            MATCH (state:GraphNode:State {project_id: $project_id, is_current: true})-[rel]->(subject:GraphNode)
+            WHERE type(rel) IN $state_subject_rels
+              AND subject.id IN CASE WHEN size($character_ids) > 0 THEN $character_ids ELSE event_character_ids END
+            RETURN subject.id AS subject_id,
+                   subject.name AS subject_name,
+                   labels(subject) AS subject_labels,
+                   state.id AS state_id,
+                   state.type AS state_type,
+                   state.value AS value,
+                   state.summary AS summary
+            ORDER BY subject.id, state.type
+            """,
+            params,
+        )
+
+    def _cognition_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: cognition_locks
+            MATCH (:GraphNode:Chapter {uid: $chapter_uid})-[:HAS_SCENE]->(:GraphNode:Scene)-[:HAS_EVENT]->(:GraphNode:Event)-[:INVOLVES]->(event_character:GraphNode:Character)
+            WITH collect(distinct event_character.id) AS event_character_ids
+            MATCH (holder:GraphNode:Character {project_id: $project_id})-[:BELIEVES]->(belief:GraphNode:Belief {is_active: true})
+            WHERE holder.id IN CASE WHEN size($character_ids) > 0 THEN $character_ids ELSE event_character_ids END
+            OPTIONAL MATCH (belief)-[contradiction_rel]->(contradiction:GraphNode:Truth)
+            WHERE type(contradiction_rel) = "CONTRADICTS"
+            OPTIONAL MATCH (belief)-[matched_rel]->(matched:GraphNode:Truth)
+            WHERE type(matched_rel) = "MATCHES"
+            RETURN holder.id AS holder_id,
+                   holder.name AS holder_name,
+                   belief.id AS belief_id,
+                   belief.summary AS belief_summary,
+                   belief.confidence AS confidence,
+                   contradiction.summary AS contradicts_truth,
+                   matched.summary AS matches_truth
+            ORDER BY holder.id, belief.id
+            """,
+            params,
+        )
+
+    def _causal_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: causal_threads
+            MATCH (source:GraphNode:Event {project_id: $project_id})-[rel]->(target:GraphNode)
+            WHERE type(rel) IN $causal_rels
+              AND (source.chapter_id = $chapter_id OR target.chapter_id = $chapter_id OR target.source_chapter = $chapter_id)
+            RETURN source.id AS source_id,
+                   source.title AS source_title,
+                   type(rel) AS relationship,
+                   target.id AS target_id,
+                   target.title AS target_title,
+                   target.summary AS target_summary
+            ORDER BY source.order, relationship, target.id
+            LIMIT $max_events
+            """,
+            params,
+        )
+
+    def _ledger_rows(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return self._run(
+            """
+            // graph_context: ledger_mapping
+            MATCH (event:GraphNode:Event {project_id: $project_id})-[rel]->(ledger:GraphNode:LedgerRef)
+            WHERE type(rel) IN $ledger_rels
+              AND event.chapter_id = $chapter_id
+              AND (size($ledger_ids) = 0 OR ledger.id IN $ledger_ids)
+            RETURN event.id AS event_id,
+                   event.title AS event_title,
+                   type(rel) AS relationship,
+                   ledger.id AS ledger_id,
+                   ledger.ledger_type AS ledger_type,
+                   ledger.title AS ledger_title,
+                   ledger.status AS ledger_status
+            ORDER BY event.order, ledger.id
+            """,
+            params,
+        )
+
+    def _run(self, cypher: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        session_kwargs = {"database": self.database} if self.database else {}
+        with self.driver.session(**session_kwargs) as session:
+            result = session.run(cypher, params)
+            return [_json_safe_record(record) for record in result]
+
+    def _normalize_action(self, action: Dict[str, Any], index: int) -> Dict[str, Any]:
+        if not isinstance(action, dict):
+            raise ValueError(f"Action {index} must be an object")
+        op = action.get("op")
+        if op not in ACTION_TYPES:
+            raise ValueError(f"Action {index} has unsupported op: {op}")
+        if op == "upsert_node":
+            node = action.get("node")
+            if not isinstance(node, dict):
+                raise ValueError(f"Action {index} upsert_node requires node")
+            _require_kind(node.get("kind"))
+            _require_text(node.get("id"), f"Action {index} node.id")
+        if op == "upsert_relationship":
+            _require_text(action.get("from_id"), f"Action {index} from_id")
+            _require_text(action.get("to_id"), f"Action {index} to_id")
+            _require_relationship(action.get("type"))
+        if op == "replace_current_state":
+            state = action.get("state")
+            if not isinstance(state, dict):
+                raise ValueError(f"Action {index} replace_current_state requires state")
+            _require_text(state.get("id"), f"Action {index} state.id")
+            _require_text(state.get("type"), f"Action {index} state.type")
+            _require_text(action.get("subject_id") or state.get("subject_id"), f"Action {index} subject_id")
+        if op == "record_belief":
+            belief = action.get("belief")
+            if not isinstance(belief, dict):
+                raise ValueError(f"Action {index} record_belief requires belief")
+            _require_text(belief.get("id"), f"Action {index} belief.id")
+            _require_text(action.get("holder_id") or belief.get("holder_id"), f"Action {index} holder_id")
+        if op == "record_info_gap":
+            info_gap = action.get("info_gap")
+            if not isinstance(info_gap, dict):
+                raise ValueError(f"Action {index} record_info_gap requires info_gap")
+            _require_text(info_gap.get("id"), f"Action {index} info_gap.id")
+        if op == "link_ledger_ref":
+            ledger = action.get("ledger")
+            if not isinstance(ledger, dict):
+                raise ValueError(f"Action {index} link_ledger_ref requires ledger")
+            _require_text(ledger.get("id"), f"Action {index} ledger.id")
+            if action.get("relationship"):
+                _require_relationship(action["relationship"])
+        return dict(action)
+
+
+def render_context_brief(chapter_id: str, sections: Sequence[Tuple[str, List[Dict[str, Any]]]]) -> str:
+    lines = [f"# Graph Context Brief: {chapter_id}", ""]
+    for title, rows in sections:
+        lines.append(f"## {title}")
+        if not rows:
+            lines.append("- No graph data found.")
+            lines.append("")
+            continue
+        for row in rows:
+            lines.append(f"- {_row_summary(title, row)}")
+        lines.append("")
+    lines.append("Writer rule: obey cognition locks; do not write a character knowing truths absent from their beliefs or known truths.")
+    return "\n".join(lines).strip()
+
+
+def _row_summary(section: str, row: Dict[str, Any]) -> str:
+    if section == "Chapter Context":
+        scene = _format_pair(row.get("scene_id"), row.get("scene_title"))
+        event = _format_pair(row.get("event_id"), row.get("event_title"))
+        return f"{scene} -> {event}: {row.get('event_summary') or row.get('scene_summary') or '-'}"
+    if section == "Current States":
+        subject = _format_pair(row.get("subject_id"), row.get("subject_name"))
+        return f"{subject} | {row.get('state_type')}: {row.get('value') or row.get('summary') or '-'}"
+    if section == "Cognition Locks":
+        holder = _format_pair(row.get("holder_id"), row.get("holder_name"))
+        truth = row.get("contradicts_truth") or row.get("matches_truth") or "no linked truth"
+        return f"{holder} believes {row.get('belief_summary') or row.get('belief_id')} | truth link: {truth}"
+    if section == "Causal Threads":
+        source = _format_pair(row.get("source_id"), row.get("source_title"))
+        target = _format_pair(row.get("target_id"), row.get("target_title") or row.get("target_summary"))
+        return f"{source} -[{row.get('relationship')}]-> {target}"
+    if section == "Ledger Mapping":
+        event = _format_pair(row.get("event_id"), row.get("event_title"))
+        ledger = _format_pair(row.get("ledger_id"), row.get("ledger_title"))
+        return f"{event} -[{row.get('relationship')}]-> {ledger} ({row.get('ledger_type')}/{row.get('ledger_status')})"
+    return json.dumps(row, ensure_ascii=False, sort_keys=True)
+
+
+def _format_pair(identifier: Any, title: Any) -> str:
+    if identifier and title:
+        return f"{identifier}｜{title}"
+    return str(identifier or title or "-")
+
+
+def _node_props(project_id: str, node_id: str, kind: str, node: Dict[str, Any]) -> Dict[str, Any]:
+    props = {key: value for key, value in node.items() if key not in {"uid", "project_id"}}
+    props["id"] = node_id
+    props["kind"] = kind
+    props["project_id"] = project_id
+    props["uid"] = f"{project_id}:{node_id}"
+    if kind in FACTUAL_KINDS:
+        for key, value in PROVENANCE_DEFAULTS.items():
+            props.setdefault(key, value)
+    return props
+
+
+def _state_subject_relationship(subject_kind: str) -> str:
+    normalized = str(subject_kind).strip()
+    if normalized == "WorldRule":
+        return "OF_WORLD_RULE"
+    if normalized in {"Character", "Item", "Faction", "Location", "Concept"}:
+        return f"OF_{_snake_to_label(normalized).upper()}"
+    return "OF_SUBJECT"
+
+
+def _label(kind: str) -> str:
+    return _snake_to_label(_require_kind(kind))
+
+
+def _snake_to_label(value: str) -> str:
+    return "".join(ch for ch in value if ch.isalnum() or ch == "_")
+
+
+def _require_kind(kind: Any) -> str:
+    if kind not in NODE_KINDS:
+        raise ValueError(f"Unsupported graph node kind: {kind}")
+    return str(kind)
+
+
+def _require_relationship(rel_type: Any) -> str:
+    if rel_type not in RELATIONSHIP_TYPES:
+        raise ValueError(f"Unsupported graph relationship type: {rel_type}")
+    return str(rel_type)
+
+
+def _require_text(value: Any, field: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError(f"{field} is required")
+    return text
+
+
+def _json_safe_record(record: Any) -> Dict[str, Any]:
+    if hasattr(record, "data") and callable(record.data):
+        return _json_safe(record.data())
+    return _json_safe(dict(record))
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if hasattr(value, "items"):
+        return {str(key): _json_safe(item) for key, item in dict(value).items()}
+    return str(value)

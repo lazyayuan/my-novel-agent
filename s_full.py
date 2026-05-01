@@ -48,8 +48,10 @@ from queue import Queue
 
 from anthropic import Anthropic
 from dotenv import load_dotenv
+from graph_seed import CHAPTER_1_GRAPH_SEED
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
+from novel_graph import NovelGraphStore
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -86,15 +88,20 @@ def run_bash(command: str) -> str:
         return "Error: Dangerous command blocked"
     try:
         r = subprocess.run(command, shell=True, cwd=WORKDIR,
-                           capture_output=True, text=True, timeout=120)
-        out = (r.stdout + r.stderr).strip()
+                           capture_output=True, timeout=120)
+        out_bytes = r.stdout + r.stderr
+        try:
+            out = out_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            out = out_bytes.decode("mbcs", errors="replace")
+        out = out.strip()
         return out[:50000] if out else "(no output)"
     except subprocess.TimeoutExpired:
         return "Error: Timeout (120s)"
 
 def run_read(path: str, limit: int = None) -> str:
     try:
-        lines = safe_path(path).read_text().splitlines()
+        lines = safe_path(path).read_text(encoding="utf-8").splitlines()
         if limit and limit < len(lines):
             lines = lines[:limit] + [f"... ({len(lines) - limit} more)"]
         return "\n".join(lines)[:50000]
@@ -105,7 +112,7 @@ def run_write(path: str, content: str) -> str:
     try:
         fp = safe_path(path)
         fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_text(content)
+        fp.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} bytes to {path}"
     except Exception as e:
         return f"Error: {e}"
@@ -113,10 +120,10 @@ def run_write(path: str, content: str) -> str:
 def run_edit(path: str, old_text: str, new_text: str) -> str:
     try:
         fp = safe_path(path)
-        c = fp.read_text()
+        c = fp.read_text(encoding="utf-8")
         if old_text not in c:
             return f"Error: Text not found in {path}"
-        fp.write_text(c.replace(old_text, new_text, 1))
+        fp.write_text(c.replace(old_text, new_text, 1), encoding="utf-8")
         return f"Edited {path}"
     except Exception as e:
         return f"Error: {e}"
@@ -136,6 +143,61 @@ def run_get_ledger_brief(current_chapter: str, ledger_types: list = None,
 def run_update_ledgers(chapter_id: str, actions: list) -> str:
     result = apply_ledger_updates(LEDGER_ROOT, chapter_id=chapter_id, actions=actions)
     return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def with_graph_store(callback):
+    store = NovelGraphStore.from_env()
+    try:
+        return callback(store)
+    finally:
+        store.close()
+
+
+def run_init_graph_schema(reset_project: bool = False) -> str:
+    def work(store: NovelGraphStore):
+        result = store.init_schema()
+        if reset_project:
+            result["reset"] = store.reset_project(confirm_project_id=store.project_id)
+        return result
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_import_graph_seed(reset_project: bool = False) -> str:
+    def work(store: NovelGraphStore):
+        store.init_schema()
+        return store.import_seed(CHAPTER_1_GRAPH_SEED, reset_project=reset_project)
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_get_graph_context(current_chapter: str, scene_id: str = None,
+                          character_ids: list = None, ledger_ids: list = None,
+                          max_events: int = 10) -> str:
+    def work(store: NovelGraphStore):
+        return store.get_graph_context(
+            chapter_id=current_chapter,
+            scene_id=scene_id,
+            character_ids=character_ids,
+            ledger_ids=ledger_ids,
+            max_events=max_events,
+        )
+
+    return with_graph_store(work)
+
+
+def run_lookup_graph(query: dict) -> str:
+    def work(store: NovelGraphStore):
+        return store.lookup_graph(query or {})
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_update_graph(actions: list) -> str:
+    def work(store: NovelGraphStore):
+        return store.update_graph(actions or [])
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
 
 # === SECTION: todos (s03) ===
@@ -220,7 +282,7 @@ class SkillLoader:
         self.skills = {}
         if skills_dir.exists():
             for f in sorted(skills_dir.rglob("SKILL.md")):
-                text = f.read_text()
+                text = f.read_text(encoding="utf-8")
                 match = re.match(r"^---\n(.*?)\n---\n(.*)", text, re.DOTALL)
                 meta, body = {}, text
                 if match:
@@ -262,7 +324,7 @@ def microcompact(messages: list):
 def auto_compact(messages: list) -> list:
     TRANSCRIPT_DIR.mkdir(exist_ok=True)
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         for msg in messages:
             f.write(json.dumps(msg, default=str) + "\n")
     conv_text = json.dumps(messages, default=str)[-80000:]
@@ -289,10 +351,10 @@ class TaskManager:
     def _load(self, tid: int) -> dict:
         p = TASKS_DIR / f"task_{tid}.json"
         if not p.exists(): raise ValueError(f"Task {tid} not found")
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
 
     def _save(self, task: dict):
-        (TASKS_DIR / f"task_{task['id']}.json").write_text(json.dumps(task, indent=2))
+        (TASKS_DIR / f"task_{task['id']}.json").write_text(json.dumps(task, indent=2), encoding="utf-8")
 
     def create(self, subject: str, description: str = "") -> str:
         task = {"id": self._next_id(), "subject": subject, "description": description,
@@ -310,7 +372,7 @@ class TaskManager:
             task["status"] = status
             if status == "completed":
                 for f in TASKS_DIR.glob("task_*.json"):
-                    t = json.loads(f.read_text())
+                    t = json.loads(f.read_text(encoding='utf-8'))
                     if tid in t.get("blockedBy", []):
                         t["blockedBy"].remove(tid)
                         self._save(t)
@@ -325,7 +387,7 @@ class TaskManager:
         return json.dumps(task, indent=2)
 
     def list_all(self) -> str:
-        tasks = [json.loads(f.read_text()) for f in sorted(TASKS_DIR.glob("task_*.json"))]
+        tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
         if not tasks: return "No tasks."
         lines = []
         for t in tasks:
@@ -358,8 +420,13 @@ class BackgroundManager:
     def _exec(self, tid: str, command: str, timeout: int):
         try:
             r = subprocess.run(command, shell=True, cwd=WORKDIR,
-                               capture_output=True, text=True, timeout=timeout)
-            output = (r.stdout + r.stderr).strip()[:50000]
+                               capture_output=True, timeout=timeout)
+            out_bytes = r.stdout + r.stderr
+            try:
+                output = out_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                output = out_bytes.decode("mbcs", errors="replace")
+            output = output.strip()[:50000]
             self.tasks[tid].update({"status": "completed", "result": output or "(no output)"})
         except Exception as e:
             self.tasks[tid].update({"status": "error", "result": str(e)})
@@ -396,8 +463,8 @@ class MessageBus:
     def read_inbox(self, name: str) -> list:
         path = INBOX_DIR / f"{name}.jsonl"
         if not path.exists(): return []
-        msgs = [json.loads(l) for l in path.read_text().strip().splitlines() if l]
-        path.write_text("")
+        msgs = [json.loads(l) for l in path.read_text(encoding='utf-8').strip().splitlines() if l]
+        path.write_text("", encoding='utf-8')
         return msgs
 
     def broadcast(self, sender: str, content: str, names: list) -> str:
@@ -426,11 +493,11 @@ class TeammateManager:
 
     def _load(self) -> dict:
         if self.config_path.exists():
-            return json.loads(self.config_path.read_text())
+            return json.loads(self.config_path.read_text(encoding='utf-8'))
         return {"team_name": "default", "members": []}
 
     def _save(self):
-        self.config_path.write_text(json.dumps(self.config, indent=2))
+        self.config_path.write_text(json.dumps(self.config, indent=2), encoding='utf-8')
 
     def _find(self, name: str) -> dict:
         for m in self.config["members"]:
@@ -528,7 +595,7 @@ class TeammateManager:
                     break
                 unclaimed = []
                 for f in sorted(TASKS_DIR.glob("task_*.json")):
-                    t = json.loads(f.read_text())
+                    t = json.loads(f.read_text(encoding='utf-8'))
                     if t.get("status") == "pending" and not t.get("owner") and not t.get("blockedBy"):
                         unclaimed.append(t)
                 if unclaimed:
@@ -573,6 +640,8 @@ SYSTEM = f"""You are a coding agent at {WORKDIR}. Use tools to solve tasks.
 You are operating as a novel agent. Before planning a chapter, call get_ledger_brief.
 Use update_ledgers for ledger mutations. Do not rewrite ledgers/ directly with write_file or edit_file when ledger tools apply.
 Treat ledger brief output as planning context and ledger update output as the source of truth for state changes.
+Use Neo4j graph tools for factual memory, cognition locks, state, event, and ledger-reference context.
+Do not run raw Cypher through shell for graph mutations; use init_graph_schema, import_graph_seed, get_graph_context, lookup_graph, and update_graph.
 Prefer task_create/task_update/task_list for multi-step work. Use TodoWrite for short checklists.
 Use task for subagent delegation. Use load_skill for specialized knowledge.
 Skills: {SKILLS.descriptions()}"""
@@ -603,6 +672,11 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
+    "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
+    "import_graph_seed": lambda **kw: run_import_graph_seed(kw.get("reset_project", False)),
+    "get_graph_context": lambda **kw: run_get_graph_context(kw["current_chapter"], kw.get("scene_id"), kw.get("character_ids"), kw.get("ledger_ids"), kw.get("max_events", 10)),
+    "lookup_graph":     lambda **kw: run_lookup_graph(kw.get("query", {})),
+    "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
     "load_skill":       lambda **kw: SKILLS.load(kw["name"]),
@@ -637,6 +711,16 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "ledger_types": {"type": "array", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}}, "include_locked": {"type": "boolean"}, "max_items_per_type": {"type": "integer"}}, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "Apply validated novel ledger updates after chapter work.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
+    {"name": "init_graph_schema", "description": "Create Neo4j graph constraints and indexes; optionally reset only this project namespace.",
+     "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
+    {"name": "import_graph_seed", "description": "Import the hand-curated CH-001 graph seed into Neo4j; optionally reset only this project namespace first.",
+     "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
+    {"name": "get_graph_context", "description": "Get a clean graph context brief for chapter writing, including events, current states, cognition locks, causal threads, and ledger mappings.",
+     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "scene_id": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "ledger_ids": {"type": "array", "items": {"type": "string"}}, "max_events": {"type": "integer"}}, "required": ["current_chapter"]}},
+    {"name": "lookup_graph", "description": "Run a structured graph lookup by kind, ids, chapter, or text. This does not accept raw Cypher.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["Novel", "Volume", "Chapter", "Scene", "Event", "Character", "Faction", "Location", "Item", "Concept", "WorldRule", "State", "Truth", "Belief", "Secret", "InfoGap", "LedgerRef", "Hook", "Payoff"]}, "ids": {"type": "array", "items": {"type": "string"}}, "name_contains": {"type": "string"}, "chapter_id": {"type": "string"}, "limit": {"type": "integer"}}}}}},
+    {"name": "update_graph", "description": "Apply controlled graph update actions. Supported ops: upsert_node, upsert_relationship, replace_current_state, record_belief, record_info_gap, link_ledger_ref.",
+     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object"}}}, "required": ["actions"]}},
     {"name": "TodoWrite", "description": "Update task tracking list.",
      "input_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
     {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
@@ -766,3 +850,4 @@ if __name__ == "__main__":
                 if hasattr(block, "text"):
                     print(block.text)
         print()
+

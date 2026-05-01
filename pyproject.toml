@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
     "anthropic",
+    "neo4j",
     "python-dotenv",
     "PyYAML",
 ]
