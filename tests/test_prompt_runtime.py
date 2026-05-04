@@ -80,6 +80,34 @@ BODY
         self.assertIn("- ledger: Ledger helper", prompt)
         self.assertIn("Team: team-x", prompt)
 
+    def test_tools_provider_can_use_runtime_context(self):
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "plan_agent",
+            """---
+name: plan_agent
+sections: [core]
+dynamic: [tools]
+---
+BODY
+""",
+        )
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda ctx: [
+                {
+                    "name": f"{ctx.get('agent_name', 'unknown')}_tool",
+                    "description": "Context tool.",
+                    "input_schema": {"properties": {}},
+                }
+            ],
+            skills_provider=lambda: [],
+        )
+
+        prompt = runtime.build("plan_agent", agent_name="plan_agent")
+        self.assertIn("plan_agent_tool()", prompt)
+
     def test_unknown_placeholder_raises(self):
         self.write_section("core", "CORE {{unknown_token}}")
         self.write_agent(

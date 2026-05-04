@@ -36,7 +36,7 @@ class PromptRuntime:
         self,
         workdir: Path,
         model: str,
-        tools_provider: Callable[[], list],
+        tools_provider: Callable[..., list],
         skills_provider: Callable[[], list],
         prompts_dir: Path | None = None,
     ):
@@ -142,15 +142,18 @@ class PromptRuntime:
 
     def _build_dynamic_section(self, name: str, context: dict) -> str:
         if name == "tools":
-            return self._render_tools()
+            return self._render_tools(context)
         if name == "skills":
             return self._render_skills()
         if name == "runtime_context":
             return self._render_runtime_context(context)
         raise PromptRuntimeError(f"Unknown dynamic section: {name}")
 
-    def _render_tools(self) -> str:
-        tools = self._tools_provider() or []
+    def _render_tools(self, context: dict | None = None) -> str:
+        try:
+            tools = self._tools_provider(context or {}) or []
+        except TypeError:
+            tools = self._tools_provider() or []
         lines = ["# Available tools"]
         if not tools:
             lines.append("- (none)")

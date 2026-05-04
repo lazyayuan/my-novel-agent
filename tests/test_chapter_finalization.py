@@ -162,6 +162,26 @@ class ChapterFinalizationTests(unittest.TestCase):
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         self.assertEqual("CH-002", saved["chapter_id"])
 
+    def test_draft_chapter_does_not_apply_mutations(self):
+        self.write_chapter(2)
+        self.write_base_card("alice")
+        card_path = self.root / "characters" / "base" / "alice.md"
+        before_text = card_path.read_text(encoding="utf-8")
+
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(
+                ledger_actions=[self.ledger_add_action()],
+                card_actions=[self.card_update_action()],
+                graph_actions=[self.graph_action()],
+            ),
+        )
+
+        after_text = card_path.read_text(encoding="utf-8")
+        self.assertEqual(before_text, after_text)
+        self.assertEqual([], list(self.ledger_root.rglob("*.md")))
+
     def test_draft_chapter_accepts_timeline_graph_actions(self):
         self.write_chapter(2)
 

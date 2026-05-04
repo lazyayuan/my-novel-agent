@@ -62,6 +62,16 @@ from novel_outlines import get_outline_brief as build_outline_brief
 from novel_graph import NovelGraphStore
 from prompt_runtime import PromptRuntime
 from runtime_logging import RuntimeLogger
+from teammate_policy import can_auto_claim_task
+from teammate_policy import can_claim_task
+from teammate_policy import can_update_task
+from teammate_policy import can_write_path
+from teammate_policy import fixed_teammate_names
+from teammate_policy import fixed_teammate_prompt
+from teammate_policy import fixed_teammate_role
+from teammate_policy import fixed_teammate_tool_names
+from teammate_policy import fixed_teammate_write_roots
+from teammate_policy import is_fixed_teammate
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -369,6 +379,24 @@ def summarize_finalization_result(result: dict) -> str:
     return "\n".join(lines)
 
 
+def run_draft_chapter_finalization(chapter_id: str, chapter_path: str) -> str:
+    plan = FINALIZATION.draft_chapter(
+        chapter_id,
+        chapter_path,
+        finalizer=run_chapter_finalizer,
+        graph_context_provider=lambda cid: run_get_graph_context(cid),
+    )
+    summary = {
+        "ok": True,
+        "chapter_id": plan.get("chapter_id"),
+        "status": plan.get("status"),
+        "draft_path": f"planning/finalizations/{plan.get('chapter_id')}.json",
+        "validation": plan.get("validation", {}),
+        "warnings": plan.get("warnings", []),
+    }
+    return json.dumps(summary, ensure_ascii=False, indent=2)
+
+
 # === SECTION: todos (s03) ===
 class TodoManager:
     def __init__(self):
@@ -544,9 +572,13 @@ class TaskManager:
     def _save(self, task: dict):
         (TASKS_DIR / f"task_{task['id']}.json").write_text(json.dumps(task, indent=2), encoding="utf-8")
 
-    def create(self, subject: str, description: str = "") -> str:
+    def load_task(self, tid: int) -> dict:
+        return self._load(tid)
+
+    def create(self, subject: str, description: str = "", owner: str = None) -> str:
+        owner_name = str(owner or "").strip() or None
         task = {"id": self._next_id(), "subject": subject, "description": description,
-                "status": "pending", "owner": None, "blockedBy": []}
+                "status": "pending", "owner": owner_name, "blockedBy": []}
         self._save(task)
         return json.dumps(task, indent=2)
 
@@ -692,18 +724,50 @@ class TeammateManager:
             if m["name"] == name: return m
         return None
 
-    def spawn(self, name: str, role: str, prompt: str) -> str:
+    def _is_thread_running(self, name: str) -> bool:
+        thread = self.threads.get(name)
+        return bool(thread and thread.is_alive())
+
+    def _default_tool_names(self) -> list:
+        return ["bash", "read_file", "write_file", "edit_file", "send_message", "idle", "claim_task"]
+
+    def _tool_schemas_by_name(self, tool_names: list) -> list:
+        schema_map = {tool["name"]: tool for tool in TOOLS}
+        return [schema_map[name] for name in tool_names if name in schema_map]
+
+    def tools_for_agent(self, name: str) -> list:
+        if is_fixed_teammate(name):
+            return self._tool_schemas_by_name(fixed_teammate_tool_names(name))
         member = self._find(name)
         if member:
-            if member["status"] not in ("idle", "shutdown"):
-                return f"Error: '{name}' is currently {member['status']}"
+            return self._tool_schemas_by_name(self._default_tool_names())
+        return []
+
+    def _prompt_name_for(self, name: str) -> str:
+        if is_fixed_teammate(name):
+            return fixed_teammate_prompt(name) or "teammate"
+        return "teammate"
+
+    def _start_loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False) -> bool:
+        if self._is_thread_running(name):
+            return False
+        thread = threading.Thread(target=self._loop, args=(name, role, prompt, start_in_idle), daemon=True)
+        self.threads[name] = thread
+        thread.start()
+        return True
+
+    def spawn(self, name: str, role: str, prompt: str) -> str:
+        if self._is_thread_running(name):
+            return f"Error: '{name}' is currently running"
+        member = self._find(name)
+        if member:
             member["status"] = "working"
             member["role"] = role
         else:
             member = {"name": name, "role": role, "status": "working"}
             self.config["members"].append(member)
         self._save()
-        threading.Thread(target=self._loop, args=(name, role, prompt), daemon=True).start()
+        self._start_loop(name, role, prompt)
         return f"Spawned '{name}' (role: {role})"
 
     def _set_status(self, name: str, status: str):
@@ -712,69 +776,156 @@ class TeammateManager:
             member["status"] = status
             self._save()
 
-    def _loop(self, name: str, role: str, prompt: str):
+    def ensure_fixed_teammates(self) -> str:
+        reset_members = []
+        started = []
+        for name in fixed_teammate_names():
+            role = fixed_teammate_role(name) or "teammate"
+            member = self._find(name)
+            if member is None:
+                self.config["members"].append({"name": name, "role": role, "status": "idle"})
+            else:
+                member["role"] = role
+                if member.get("status") not in ("idle", "shutdown"):
+                    reset_members.append(name)
+                member["status"] = "idle"
+        self._save()
+
+        for name in fixed_teammate_names():
+            member = self._find(name)
+            role = member.get("role", fixed_teammate_role(name)) if member else fixed_teammate_role(name)
+            started_now = self._start_loop(
+                name,
+                role,
+                f"You are {name}. Work only on tasks owned by {name}.",
+                start_in_idle=True,
+            )
+            if started_now:
+                self._set_status(name, "idle")
+                started.append(name)
+
+        reset_txt = f" reset={','.join(reset_members)}" if reset_members else ""
+        started_txt = f" started={','.join(started)}" if started else " started=none"
+        return f"Fixed teammates ensured.{started_txt}{reset_txt}"
+
+    def _claim_task_for_member(self, name: str, task_id: int) -> str:
+        task = self.task_mgr.load_task(task_id)
+        if not can_claim_task(name, task):
+            owner = str(task.get("owner") or "").strip()
+            if owner and owner != name:
+                return f"Error: Task #{task_id} is owned by {owner}"
+            if is_fixed_teammate(name):
+                return f"Error: {name} may only claim pending tasks owned by {name}"
+            return f"Error: Task #{task_id} cannot be claimed"
+        return self.task_mgr.claim(task_id, name)
+
+    def _task_update_for_member(
+        self,
+        name: str,
+        task_id: int,
+        status: str = None,
+        add_blocked_by: list = None,
+        remove_blocked_by: list = None,
+    ) -> str:
+        task = self.task_mgr.load_task(task_id)
+        if not can_update_task(name, task):
+            return f"Error: {name} may only update tasks it owns"
+        if status == "deleted":
+            return f"Error: {name} may not delete tasks"
+        return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
+
+    def _write_file_for_member(self, name: str, path: str, content: str) -> str:
+        try:
+            target_path = safe_path(path)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        if not can_write_path(name, target_path, WORKDIR):
+            roots = fixed_teammate_write_roots(name)
+            if roots:
+                return f"Error: {name} may only write under: {', '.join(roots)}"
+            return f"Error: {name} does not have write_file permission"
+        return run_write(path, content)
+
+    def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
+        if tool_name == "send_message":
+            return self.bus.send(name, tool_input["to"], tool_input["content"])
+        if tool_name == "claim_task":
+            return self._claim_task_for_member(name, int(tool_input["task_id"]))
+        if tool_name == "task_update":
+            return self._task_update_for_member(
+                name,
+                int(tool_input["task_id"]),
+                tool_input.get("status"),
+                tool_input.get("add_blocked_by"),
+                tool_input.get("remove_blocked_by"),
+            )
+        if tool_name == "write_file":
+            return self._write_file_for_member(name, tool_input["path"], tool_input["content"])
+        handler = TOOL_HANDLERS.get(tool_name)
+        if not handler:
+            return f"Unknown tool: {tool_name}"
+        return str(handler(**tool_input))
+
+    def _find_auto_claim_task(self, name: str) -> dict:
+        for path in sorted(TASKS_DIR.glob("task_*.json")):
+            task = json.loads(path.read_text(encoding="utf-8"))
+            if can_auto_claim_task(name, task):
+                return task
+        return None
+
+    def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
         team_name = self.config["team_name"]
-        messages = [{"role": "user", "content": prompt}]
-        tools = [
-            {"name": "bash", "description": "Run command.", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-            {"name": "read_file", "description": "Read file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
-            {"name": "write_file", "description": "Write file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
-            {"name": "edit_file", "description": "Edit file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
-            {"name": "send_message", "description": "Send message.", "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "content": {"type": "string"}}, "required": ["to", "content"]}},
-            {"name": "idle", "description": "Signal no more work.", "input_schema": {"type": "object", "properties": {}}},
-            {"name": "claim_task", "description": "Claim task by ID.", "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
-        ]
+        prompt_name = self._prompt_name_for(name)
+        messages = [{"role": "user", "content": prompt or f"You are {name}. Continue your assigned work."}]
+        tools = self.tools_for_agent(name)
+        skip_work_once = start_in_idle
         while True:
             # -- WORK PHASE --
-            for _ in range(50):
-                inbox = self.bus.read_inbox(name)
-                for msg in inbox:
-                    if msg.get("type") == "shutdown_request":
+            if not skip_work_once:
+                for _ in range(50):
+                    inbox = self.bus.read_inbox(name)
+                    for msg in inbox:
+                        if msg.get("type") == "shutdown_request":
+                            self._set_status(name, "shutdown")
+                            return
+                        messages.append({"role": "user", "content": json.dumps(msg)})
+                    try:
+                        sys_prompt = PROMPTS.build(
+                            prompt_name,
+                            agent_name=name,
+                            agent_role=role,
+                            team_name=team_name,
+                        )
+                        response = client.messages.create(
+                            model=MODEL, system=sys_prompt, messages=messages,
+                            tools=tools, max_tokens=8000)
+                    except Exception:
                         self._set_status(name, "shutdown")
                         return
-                    messages.append({"role": "user", "content": json.dumps(msg)})
-                try:
-                    sys_prompt = PROMPTS.build(
-                        "teammate",
-                        agent_name=name,
-                        agent_role=role,
-                        team_name=team_name,
-                    )
-                    response = client.messages.create(
-                        model=MODEL, system=sys_prompt, messages=messages,
-                        tools=tools, max_tokens=8000)
-                except Exception:
-                    self._set_status(name, "shutdown")
-                    return
-                messages.append({"role": "assistant", "content": response.content})
-                if response.stop_reason != "tool_use":
-                    break
-                results = []
-                idle_requested = False
-                for block in response.content:
-                    if block.type == "tool_use":
-                        if block.name == "idle":
-                            idle_requested = True
-                            output = "Entering idle phase."
-                        elif block.name == "claim_task":
-                            output = self.task_mgr.claim(block.input["task_id"], name)
-                        elif block.name == "send_message":
-                            output = self.bus.send(name, block.input["to"], block.input["content"])
-                        else:
-                            dispatch = {"bash": lambda **kw: run_bash(kw["command"]),
-                                        "read_file": lambda **kw: run_read(kw["path"]),
-                                        "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
-                                        "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"])}
-                            output = dispatch.get(block.name, lambda **kw: "Unknown")(**block.input)
-                        print(f"  [{name}] {block.name}: {str(output)[:120]}")
-                        results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
-                messages.append({"role": "user", "content": results})
-                if idle_requested:
-                    break
+                    messages.append({"role": "assistant", "content": response.content})
+                    if response.stop_reason != "tool_use":
+                        break
+                    results = []
+                    idle_requested = False
+                    for block in response.content:
+                        if block.type == "tool_use":
+                            if block.name == "idle":
+                                idle_requested = True
+                                output = "Entering idle phase."
+                            else:
+                                output = self._dispatch_tool(name, block.name, dict(block.input or {}))
+                            print(f"  [{name}] {block.name}: {str(output)[:120]}")
+                            results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
+                    messages.append({"role": "user", "content": results})
+                    if idle_requested:
+                        break
+            else:
+                skip_work_once = False
             # -- IDLE PHASE: poll for messages and unclaimed tasks --
             self._set_status(name, "idle")
             resume = False
-            for _ in range(IDLE_TIMEOUT // max(POLL_INTERVAL, 1)):
+            idle_waited = 0
+            while True:
                 time.sleep(POLL_INTERVAL)
                 inbox = self.bus.read_inbox(name)
                 if inbox:
@@ -785,13 +936,8 @@ class TeammateManager:
                         messages.append({"role": "user", "content": json.dumps(msg)})
                     resume = True
                     break
-                unclaimed = []
-                for f in sorted(TASKS_DIR.glob("task_*.json")):
-                    t = json.loads(f.read_text(encoding='utf-8'))
-                    if t.get("status") == "pending" and not t.get("owner") and not t.get("blockedBy"):
-                        unclaimed.append(t)
-                if unclaimed:
-                    task = unclaimed[0]
+                task = self._find_auto_claim_task(name)
+                if task:
                     self.task_mgr.claim(task["id"], name)
                     # Identity re-injection for compressed contexts
                     if len(messages) <= 3:
@@ -803,7 +949,12 @@ class TeammateManager:
                     messages.append({"role": "assistant", "content": f"Claimed task #{task['id']}. Working on it."})
                     resume = True
                     break
+                idle_waited += POLL_INTERVAL
+                if not is_fixed_teammate(name) and idle_waited >= IDLE_TIMEOUT:
+                    break
             if not resume:
+                if is_fixed_teammate(name):
+                    continue
                 self._set_status(name, "shutdown")
                 return
             self._set_status(name, "working")
@@ -876,10 +1027,11 @@ TOOL_HANDLERS = {
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
-    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw.get("description", "")),
+    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw.get("description", ""), kw.get("owner")),
     "task_get":         lambda **kw: TASK_MGR.get(kw["task_id"]),
     "task_update":      lambda **kw: TASK_MGR.update(kw["task_id"], kw.get("status"), kw.get("add_blocked_by"), kw.get("remove_blocked_by")),
     "task_list":        lambda **kw: TASK_MGR.list_all(),
+    "draft_chapter_finalization": lambda **kw: run_draft_chapter_finalization(kw["chapter_id"], kw["chapter_path"]),
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message")),
@@ -933,13 +1085,15 @@ TOOLS = [
     {"name": "check_background", "description": "Check background task status.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}}}},
     {"name": "task_create", "description": "Create a persistent file task.",
-     "input_schema": {"type": "object", "properties": {"subject": {"type": "string"}, "description": {"type": "string"}}, "required": ["subject"]}},
+     "input_schema": {"type": "object", "properties": {"subject": {"type": "string"}, "description": {"type": "string"}, "owner": {"type": "string"}}, "required": ["subject"]}},
     {"name": "task_get", "description": "Get task details by ID.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
     {"name": "task_update", "description": "Update task status or dependencies.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "deleted"]}, "add_blocked_by": {"type": "array", "items": {"type": "integer"}}, "remove_blocked_by": {"type": "array", "items": {"type": "integer"}}}, "required": ["task_id"]}},
     {"name": "task_list", "description": "List all tasks.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "draft_chapter_finalization", "description": "Create or replace a chapter finalization review draft JSON without applying mutations.",
+     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "chapter_path": {"type": "string"}}, "required": ["chapter_id", "chapter_path"]}},
     {"name": "spawn_teammate", "description": "Spawn a persistent autonomous teammate.",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string"}, "role": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["name", "role", "prompt"]}},
     {"name": "list_teammates", "description": "List all teammates.",
@@ -960,10 +1114,18 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
 
+def tools_for_prompt(context: dict = None) -> list:
+    ctx = context or {}
+    agent_name = str(ctx.get("agent_name", "")).strip()
+    if is_fixed_teammate(agent_name):
+        return TEAM.tools_for_agent(agent_name)
+    return TOOLS
+
+
 PROMPTS = PromptRuntime(
     workdir=WORKDIR,
     model=MODEL,
-    tools_provider=lambda: TOOLS,
+    tools_provider=tools_for_prompt,
     skills_provider=SKILLS.metadata,
 )
 HOOKS = HookManager(workdir=WORKDIR)
@@ -1123,6 +1285,9 @@ def agent_loop(messages: list):
 
 # === SECTION: repl ===
 if __name__ == "__main__":
+    ensured = TEAM.ensure_fixed_teammates()
+    print(f"[team] {ensured}")
+    log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
     session_hook_result = HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
     log_event(
         "session_start",

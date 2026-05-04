@@ -15,6 +15,7 @@ The codebase currently implements:
 - a lead-loop hook runtime in `hook_runtime.py`
 - a local runtime debug logger in `runtime_logging.py`
 - a host-enforced chapter finalization gate in `chapter_finalization.py`
+- a fixed three-agent teammate pipeline (`plan_agent`, `writer_agent`, `finalize_agent`) with owned-task routing
 - committed prompt definitions under `prompts/agents/` and `prompts/sections/`
 - a hand-curated CH-001 graph seed in `graph_seed.py`
 - the three-ledger workflow for `desire`, `cost`, and `info_gap`
@@ -44,6 +45,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `novel_outlines.py` - canonical outline path resolution, fallback loading, validation, and brief assembly
 - `novel_graph.py` - Neo4j graph schema, project reset, action preflight, structured writes, lookup, and context rendering
 - `character_cards.py` - base-card parsing, runtime card assembly, dry-run validation, and reviewed updates
+- `teammate_policy.py` - fixed teammate roles, tool policy, ownership checks, and write path restrictions
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
 - `tests/test_prompt_runtime.py` - prompt assembly and reload regression tests
 - `tests/test_hook_runtime.py` - hook trust, matcher, and result-contract regression tests
@@ -53,6 +55,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `tests/test_novel_graph.py` - regression tests for graph behavior
 - `tests/test_character_cards.py` - regression tests for base cards, runtime cards, and reviewed updates
 - `tests/test_chapter_finalization.py` - regression tests for chapter finalization status and apply flow
+- `tests/test_teammate_policy.py` - fixed teammate role policy and ownership/write restriction tests
 - `docs/architecture.md` - current implemented architecture
 - `docs/runbook.md` - setup, smoke tests, and troubleshooting
 - `design/` - longer-term product and architecture notes
@@ -93,6 +96,12 @@ Start the REPL from the repository root:
 python s_full.py
 ```
 
+On startup, the runtime ensures fixed teammates are present and ready:
+
+- `plan_agent`
+- `writer_agent`
+- `finalize_agent`
+
 Built-in REPL helpers:
 
 - `/compact`
@@ -109,7 +118,7 @@ Runtime debug logs are written by default to `.logs/session_<timestamp>_<pid>.js
 
 ## Prompt And Hook Runtime
 
-- Lead, teammate, and subagent system prompts are assembled from Markdown files under:
+- Lead, fixed-teammate, generic teammate, and subagent system prompts are assembled from Markdown files under:
   - `prompts/agents/*.md`
   - `prompts/sections/*.md`
 - Prompt files are re-read on each model call, so prompt edits take effect without restart.
@@ -129,6 +138,7 @@ python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
+python -m unittest tests.test_teammate_policy -v
 ```
 
 Optional live Neo4j smoke test:

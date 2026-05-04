@@ -1,0 +1,71 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from teammate_policy import can_auto_claim_task
+from teammate_policy import can_claim_task
+from teammate_policy import can_update_task
+from teammate_policy import can_write_path
+from teammate_policy import fixed_teammate_tool_names
+
+
+class TeammatePolicyTests(unittest.TestCase):
+    def test_fixed_teammate_tools_exclude_bash(self):
+        plan_tools = fixed_teammate_tool_names("plan_agent")
+        writer_tools = fixed_teammate_tool_names("writer_agent")
+        finalize_tools = fixed_teammate_tool_names("finalize_agent")
+
+        self.assertNotIn("bash", plan_tools)
+        self.assertNotIn("bash", writer_tools)
+        self.assertNotIn("bash", finalize_tools)
+        self.assertIn("write_file", plan_tools)
+        self.assertIn("write_file", writer_tools)
+        self.assertNotIn("write_file", finalize_tools)
+        self.assertIn("draft_chapter_finalization", finalize_tools)
+
+    def test_owned_task_auto_claim_behavior(self):
+        writer_owned = {"status": "pending", "owner": "writer_agent", "blockedBy": []}
+        plan_owned = {"status": "pending", "owner": "plan_agent", "blockedBy": []}
+
+        self.assertTrue(can_auto_claim_task("writer_agent", writer_owned))
+        self.assertFalse(can_auto_claim_task("writer_agent", plan_owned))
+
+    def test_fixed_teammates_do_not_auto_claim_ownerless_tasks(self):
+        ownerless = {"status": "pending", "owner": None, "blockedBy": []}
+
+        self.assertFalse(can_auto_claim_task("plan_agent", ownerless))
+        self.assertFalse(can_auto_claim_task("writer_agent", ownerless))
+        self.assertFalse(can_auto_claim_task("finalize_agent", ownerless))
+
+    def test_owner_scoped_task_update(self):
+        finalize_owned = {"status": "in_progress", "owner": "finalize_agent", "blockedBy": []}
+
+        self.assertTrue(can_update_task("finalize_agent", finalize_owned))
+        self.assertFalse(can_update_task("writer_agent", finalize_owned))
+
+    def test_fixed_claim_permissions_are_owner_aware(self):
+        ownerless = {"status": "pending", "owner": None, "blockedBy": []}
+        plan_owned = {"status": "pending", "owner": "plan_agent", "blockedBy": []}
+
+        self.assertFalse(can_claim_task("writer_agent", ownerless))
+        self.assertTrue(can_claim_task("plan_agent", plan_owned))
+        self.assertFalse(can_claim_task("writer_agent", plan_owned))
+        self.assertTrue(can_claim_task("generic_teammate", ownerless))
+
+    def test_role_specific_write_path_restrictions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            plan_ok = (root / "planning" / "outlines" / "chapters" / "CH-002.md")
+            plan_bad = (root / "chapters" / "chapter_2.md")
+            writer_ok = (root / "chapters" / "chapter_2.md")
+            writer_bad = (root / "planning" / "outlines" / "chapters" / "CH-002.md")
+
+            self.assertTrue(can_write_path("plan_agent", plan_ok, root))
+            self.assertFalse(can_write_path("plan_agent", plan_bad, root))
+            self.assertTrue(can_write_path("writer_agent", writer_ok, root))
+            self.assertFalse(can_write_path("writer_agent", writer_bad, root))
+            self.assertFalse(can_write_path("finalize_agent", writer_ok, root))
+
+
+if __name__ == "__main__":
+    unittest.main()

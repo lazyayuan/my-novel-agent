@@ -32,6 +32,12 @@ Run from the repository root:
 python s_full.py
 ```
 
+Startup now ensures these fixed teammates are present:
+
+- `plan_agent`
+- `writer_agent`
+- `finalize_agent`
+
 Why root matters:
 
 - `s_full.py` uses `Path.cwd()` for workspace-relative paths
@@ -50,6 +56,28 @@ System prompts are assembled from:
 - `prompts/sections/*.md`
 
 The prompt runtime re-reads these files on each model call. Prompt edits do not require restarting `s_full.py`.
+
+Fixed teammate prompt files:
+
+- `prompts/agents/plan_agent.md`
+- `prompts/agents/writer_agent.md`
+- `prompts/agents/finalize_agent.md`
+
+## Fixed Three-Agent Workflow
+
+1. Lead creates an owned planning task (`owner=plan_agent`).
+2. `plan_agent` claims only its own owned task and writes chapter outline files under `planning/outlines/chapters/`.
+3. Lead creates an owned writing task (`owner=writer_agent`).
+4. `writer_agent` claims only its own owned task and writes chapter files under `chapters/`.
+5. Lead creates an owned finalization task (`owner=finalize_agent`).
+6. `finalize_agent` runs `draft_chapter_finalization` to produce `planning/finalizations/CH-###.json`.
+7. Human reviews JSON and runs `/finalize_apply CH-###` manually.
+
+Notes:
+
+- Fixed teammates stay available while idle and do not auto-claim ownerless tasks.
+- Fixed teammates do not receive `bash`.
+- `finalize_agent` cannot use `write_file` or apply story-state mutations directly.
 
 ## Hook Runtime
 
@@ -81,6 +109,7 @@ python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
+python -m unittest tests.test_teammate_policy -v
 ```
 
 Quick manual smoke test:

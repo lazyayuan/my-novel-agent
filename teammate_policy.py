@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Fixed teammate role policy helpers for the novel pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+_FIXED_TEAMMATE_POLICY = {
+    "plan_agent": {
+        "role": "planner",
+        "prompt": "plan_agent",
+        "tools": [
+            "read_file",
+            "write_file",
+            "get_outline_brief",
+            "get_ledger_brief",
+            "get_graph_context",
+            "lookup_graph",
+            "get_character_cards",
+            "send_message",
+            "claim_task",
+            "task_update",
+            "idle",
+        ],
+        "write_roots": ["planning/outlines/chapters"],
+    },
+    "writer_agent": {
+        "role": "writer",
+        "prompt": "writer_agent",
+        "tools": [
+            "read_file",
+            "write_file",
+            "get_outline_brief",
+            "get_character_cards",
+            "get_graph_context",
+            "lookup_graph",
+            "send_message",
+            "claim_task",
+            "task_update",
+            "idle",
+        ],
+        "write_roots": ["chapters"],
+    },
+    "finalize_agent": {
+        "role": "finalizer",
+        "prompt": "finalize_agent",
+        "tools": [
+            "read_file",
+            "draft_chapter_finalization",
+            "get_ledger_brief",
+            "get_graph_context",
+            "send_message",
+            "claim_task",
+            "task_update",
+            "idle",
+        ],
+        "write_roots": [],
+    },
+}
+
+
+def fixed_teammate_names() -> tuple[str, ...]:
+    return tuple(_FIXED_TEAMMATE_POLICY.keys())
+
+
+def is_fixed_teammate(name: str) -> bool:
+    return str(name) in _FIXED_TEAMMATE_POLICY
+
+
+def fixed_teammate_role(name: str) -> str:
+    policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
+    return str(policy.get("role", ""))
+
+
+def fixed_teammate_prompt(name: str) -> str:
+    policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
+    return str(policy.get("prompt", ""))
+
+
+def fixed_teammate_tool_names(name: str) -> list[str]:
+    policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
+    tools = policy.get("tools", [])
+    return [str(tool) for tool in tools]
+
+
+def fixed_teammate_write_roots(name: str) -> list[str]:
+    policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
+    roots = policy.get("write_roots", [])
+    return [str(root) for root in roots]
+
+
+def is_pending_unblocked(task: dict) -> bool:
+    if str(task.get("status", "")).strip().lower() != "pending":
+        return False
+    blocked = task.get("blockedBy") or []
+    return len(blocked) == 0
+
+
+def can_auto_claim_task(teammate_name: str, task: dict) -> bool:
+    if not is_pending_unblocked(task):
+        return False
+    owner = str(task.get("owner") or "").strip()
+    if is_fixed_teammate(teammate_name):
+        return owner == teammate_name
+    return owner == ""
+
+
+def can_claim_task(teammate_name: str, task: dict, allow_ownerless_non_fixed: bool = True) -> bool:
+    if not is_pending_unblocked(task):
+        return False
+    owner = str(task.get("owner") or "").strip()
+    if owner:
+        return owner == teammate_name
+    if is_fixed_teammate(teammate_name):
+        return False
+    return allow_ownerless_non_fixed
+
+
+def can_update_task(teammate_name: str, task: dict) -> bool:
+    owner = str(task.get("owner") or "").strip()
+    return owner == str(teammate_name)
+
+
+def can_write_path(teammate_name: str, target_path: Path, workspace_root: Path) -> bool:
+    if not is_fixed_teammate(teammate_name):
+        return True
+
+    roots = fixed_teammate_write_roots(teammate_name)
+    if not roots:
+        return False
+
+    relative = target_path.resolve().relative_to(workspace_root.resolve())
+    for root in roots:
+        try:
+            relative.relative_to(Path(root))
+            return True
+        except ValueError:
+            continue
+    return False

@@ -40,6 +40,14 @@ The fifth implemented slice is the outline and character-card assembly layer:
 - chapter runtime character-card rendering from outline + ledger + graph context
 - reviewed character card actions in chapter finalization drafts
 
+The sixth implemented slice is the fixed three-agent teammate pipeline:
+
+- startup-enforced `plan_agent`, `writer_agent`, and `finalize_agent`
+- owner-scoped task claiming/updating for fixed teammates
+- role-specific teammate tool lists with no `bash`
+- role-specific write restrictions for planning and chapter draft paths
+- teammate finalization draft generation without mutation apply
+
 The codebase uses:
 
 - `anthropic` for the model client
@@ -80,11 +88,14 @@ The codebase uses:
 - `character_cards.py`
   - Owns base character-card parsing/validation, runtime card rendering, dry-run reviewed update validation, staged card update application, and chapter-scoped evolution history writes.
   - Keep character-card business logic here, not in `s_full.py`.
+- `teammate_policy.py`
+  - Owns fixed teammate role definitions, tool policy, ownership checks, and write-path restrictions.
+  - Keep fixed pipeline policy here rather than broad inline branching in the teammate loop.
 - `graph_seed.py`
   - Hand-curated CH-001 graph seed data, including the primary `TL-MAIN` timeline.
   - This is deterministic seed data, not an automatic extractor.
 - `prompts/`
-  - Committed prompt definitions for lead, teammate, and subagent roles plus reusable prompt sections.
+  - Committed prompt definitions for lead, fixed teammate, generic teammate, and subagent roles plus reusable prompt sections.
 - `.hooks.example.json`
   - Reference hook config shape for local `.hooks.json`.
 - `tests/test_prompt_runtime.py`
@@ -104,6 +115,8 @@ The codebase uses:
   - Regression suite for chapter finalization drafts, stale detection, guard behavior, ledger/card/graph apply order, graph pending, retry, and skip.
 - `tests/test_runtime_logging.py`
   - Regression suite for JSONL logging, env toggles, recursive redaction, truncation, and write-failure resilience.
+- `tests/test_teammate_policy.py`
+  - Regression suite for fixed teammate tool policy, owned task behavior, owner-scoped updates, and write restrictions.
 - `docs/architecture.md`
   - Human-facing summary of the implemented architecture.
 - `docs/runbook.md`
@@ -150,6 +163,7 @@ python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
+python -m unittest tests.test_teammate_policy -v
 ```
 
 ## Environment and Runtime

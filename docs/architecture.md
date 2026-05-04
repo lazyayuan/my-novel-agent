@@ -16,8 +16,32 @@ This project is currently a single-process Python novel-agent prototype with one
 - handling task, background, inbox, and teammate support utilities
 - executing lead-loop hooks around tool calls
 - enforcing explicit chapter finalization commands before later chapter work
+- ensuring fixed teammate members (`plan_agent`, `writer_agent`, `finalize_agent`) are present at startup
 
 `s_full.py` uses `Path.cwd()` as the workspace root, so it should be run from the repository root.
+
+### Fixed Teammate Pipeline
+
+The runtime now includes a fixed three-agent novel pipeline:
+
+- `plan_agent`
+- `writer_agent`
+- `finalize_agent`
+
+Policy is centralized in `teammate_policy.py` and applied by teammate dispatch helpers in `s_full.py`.
+
+Key boundaries:
+
+- fixed teammates remain available while idle and do not auto-shutdown on idle timeout
+- fixed teammates auto-claim only pending tasks owned by themselves
+- fixed teammates cannot auto-claim ownerless public tasks
+- teammate `task_update` is owner-scoped (a teammate updates only its own tasks)
+- fixed teammate tools are role-specific and exclude `bash`
+- role-specific `write_file` restrictions are enforced in dispatch:
+  - `plan_agent` -> `planning/outlines/chapters/`
+  - `writer_agent` -> `chapters/`
+  - `finalize_agent` -> no `write_file`
+- `finalize_agent` uses `draft_chapter_finalization` to create review JSON and does not apply mutations
 
 ### Prompt Runtime
 
