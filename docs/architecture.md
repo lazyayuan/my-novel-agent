@@ -2,7 +2,7 @@
 
 ## What Is Implemented
 
-This project is currently a single-process Python novel-agent prototype with one runnable REPL, a ledger domain module, a Neo4j graph domain module, a Markdown prompt runtime, a lead-loop hook runtime, and a host-enforced chapter finalization gate.
+This project is currently a single-process Python novel-agent prototype with one runnable REPL, ledger and outline domain modules, a Neo4j graph domain module, a character-card domain module, a Markdown prompt runtime, a lead-loop hook runtime, a local runtime logging module, and a host-enforced chapter finalization gate.
 
 ### Runtime Entry Point
 
@@ -52,12 +52,24 @@ Exit code contract:
 
 `PreToolUse` hooks can update tool input through JSON stdout (`updatedInput`), and both `PreToolUse`/`PostToolUse` can inject additional context.
 
+### Runtime Logging
+
+`runtime_logging.py` provides local debug-level observability for the host runtime.
+
+- Writes JSONL events under `.logs/session_<timestamp>_<pid>.jsonl`
+- Enabled by default, disabled by `NOVEL_AGENT_LOG=0|false|off`
+- Supports per-field string truncation via `NOVEL_AGENT_LOG_MAX_CHARS`
+- Redacts sensitive field names containing `token`, `password`, `secret`, `api_key`, `auth`, `authorization`, or `credential`
+- Logs REPL input flow, lead model request/response, lead tool execution, and chapter finalization command outcomes
+
+Logging is best-effort and must not crash the REPL when writes fail.
+
 ### Chapter Finalization
 
 `chapter_finalization.py` owns the host-side chapter completion state machine:
 
 - `/chapter_done CH-### chapters/chapter_N.md` creates a review JSON under `planning/finalizations/`
-- `/finalize_apply CH-###` reloads the JSON, verifies the chapter hash, revalidates actions, then applies ledger and graph updates
+- `/finalize_apply CH-###` reloads the JSON, verifies the chapter hash, revalidates actions, then applies ledger, character-card, and graph updates
 - `/finalize_retry_graph CH-###` retries graph actions after Neo4j failures
 - `/finalize_skip CH-### <reason>` records an explicit skip
 - `/chapter_status` shows finalized, stale, pending, skipped, and legacy-baseline chapters
@@ -81,6 +93,18 @@ The short-lived `chapter_finalizer` prompt generates candidate JSON only. It doe
 
 Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 
+### Outline Domain Module
+
+`novel_outlines.py` contains story-outline loading and brief assembly. It owns:
+
+- canonical path resolution for `planning/outlines/global.md`, `planning/outlines/volumes/VOL-###.md`, and `planning/outlines/chapters/CH-###.md`
+- chapter/volume ID validation
+- workspace path-safety checks
+- read-only fallback loading from legacy `planning/chapter_N_plan.md`
+- bounded recent-chapter outline context rendering
+
+Keep outline path rules and brief formatting here rather than in prompts or `s_full.py`.
+
 ### Graph Domain Module
 
 `novel_graph.py` contains the Neo4j cognitive-graph implementation. It owns:
@@ -97,6 +121,18 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - main timeline context through `Timeline`, `TimePoint`, and `TimeSpan`
 
 `graph_seed.py` contains the hand-curated CH-001 graph seed, including the primary `TL-MAIN` timeline. It is deterministic seed data, not an automatic extractor.
+
+### Character Card Domain Module
+
+`character_cards.py` contains base-card and runtime-card behavior. It owns:
+
+- Markdown/YAML parsing for `characters/base/<character_id>.md`
+- required identity and section validation (voice, decision rules, dark vectors, relationships, forbidden voice, evolution history)
+- runtime card assembly from chapter outline context, ledger brief, graph context, and optional dark-vector activation
+- dry-run action validation through `validate_character_card_updates(...)`
+- staged `add`/`update` writes and chapter-scoped evolution history updates via `update_character_cards(...)`
+
+Keep character-card parsing, rendering, and mutation rules here rather than in `s_full.py`.
 
 ### Tests
 
@@ -120,6 +156,23 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - context brief rendering
 - optional live Neo4j smoke testing behind `RUN_NEO4J_LIVE=1`
 
+`tests/test_novel_outlines.py` covers:
+
+- canonical outline loading
+- legacy chapter-plan fallback
+- recent-chapter limits
+- chapter/volume ID validation
+- workspace path-escape rejection
+
+`tests/test_character_cards.py` covers:
+
+- valid/invalid base-card parsing
+- runtime card rendering
+- dark-vector trigger constraints
+- dry-run validation without mutation
+- staged update success
+- invalid-batch no-mutation behavior
+
 `tests/test_prompt_runtime.py` covers:
 
 - ordered static section assembly
@@ -135,6 +188,14 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - exit codes `0`, `1`, and `2`
 - JSON stdout for `updatedInput` and `additionalContext`
 - timeout handling
+
+`tests/test_runtime_logging.py` covers:
+
+- JSONL output validity
+- default enablement and env-based disablement
+- recursive payload redaction
+- long-string truncation
+- write-failure resilience without caller crashes
 
 `tests/test_chapter_finalization.py` covers:
 
@@ -166,7 +227,13 @@ The current graph contract is:
 5. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
-After chapter finalization, graph updates are applied from reviewed `graph_actions`; if Neo4j is unavailable, the graph step remains pending and can be retried without reapplying ledgers.
+After chapter finalization, reviewed updates apply in this order:
+
+1. `update_ledgers(...)`
+2. `update_character_cards(...)`
+3. graph `update_graph(...)` actions
+
+If Neo4j is unavailable, the graph step remains pending and can be retried without reapplying ledgers or cards.
 Manual `/chapter_done` drafts may include main timeline `graph_actions`; the host does not automatically extract timeline data when a file changes.
 
 ## Storage Model

@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from character_cards import update_character_cards
+from character_cards import validate_character_card_updates
 from novel_graph import NovelGraphStore
 from novel_ledgers import get_ledger_brief
 from novel_ledgers import parse_chapter_id
@@ -39,6 +41,7 @@ NEXT_CHAPTER_PATTERNS = tuple(
 Finalizer = Callable[[Dict[str, Any]], Dict[str, Any] | str]
 GraphContextProvider = Callable[[str], str]
 LedgerApply = Callable[[str, List[Dict[str, Any]]], Dict[str, Any]]
+CardApply = Callable[[str, List[Dict[str, Any]]], Dict[str, Any]]
 GraphApply = Callable[[List[Dict[str, Any]]], Dict[str, Any]]
 
 
@@ -102,10 +105,15 @@ class ChapterFinalizationManager:
         }
         generated = self._parse_finalizer_output(finalizer(finalizer_input))
         ledger_actions = self._ensure_action_list(generated.get("ledger_actions"), "ledger_actions")
+        card_actions = self._ensure_action_list(generated.get("card_actions"), "card_actions")
         graph_actions = self._ensure_action_list(generated.get("graph_actions"), "graph_actions")
         warnings.extend(str(item) for item in generated.get("warnings") or [])
-        validation = self.validate_actions(chapter_id, ledger_actions, graph_actions)
-        status = "draft" if validation["ledger"]["ok"] and validation["graph"]["ok"] else "draft_invalid"
+        validation = self.validate_actions(chapter_id, ledger_actions, graph_actions, card_actions)
+        status = (
+            "draft"
+            if validation["ledger"]["ok"] and validation["graph"]["ok"] and validation["cards"]["ok"]
+            else "draft_invalid"
+        )
 
         plan = {
             "schema_version": FINALIZATION_SCHEMA_VERSION,
@@ -114,10 +122,12 @@ class ChapterFinalizationManager:
             "chapter_hash": chapter_hash,
             "summary": str(generated.get("summary") or ""),
             "ledger_actions": ledger_actions,
+            "card_actions": card_actions,
             "graph_actions": graph_actions,
             "warnings": warnings,
             "validation": validation,
             "ledger_status": "draft",
+            "card_status": "draft",
             "graph_status": "draft",
             "status": status,
             "created_at": self._now(),
@@ -130,6 +140,7 @@ class ChapterFinalizationManager:
         self,
         chapter_id: str,
         ledger_apply: Optional[LedgerApply] = None,
+        card_apply: Optional[CardApply] = None,
         graph_apply: Optional[GraphApply] = None,
     ) -> Dict[str, Any]:
         plan = self._load_plan(self._normalize_chapter_id(chapter_id))
@@ -145,14 +156,21 @@ class ChapterFinalizationManager:
             return {"ok": False, "plan": plan, "errors": [stale]}
 
         ledger_actions = self._ensure_action_list(plan.get("ledger_actions"), "ledger_actions")
+        card_actions = self._ensure_action_list(plan.get("card_actions"), "card_actions")
+        plan["card_actions"] = card_actions
         graph_actions = self._ensure_action_list(plan.get("graph_actions"), "graph_actions")
-        validation = self.validate_actions(plan["chapter_id"], ledger_actions, graph_actions)
+        validation = self.validate_actions(plan["chapter_id"], ledger_actions, graph_actions, card_actions)
         plan["validation"] = validation
         if not validation["ledger"]["ok"]:
             plan["status"] = "draft_invalid"
             plan["updated_at"] = self._now()
             self._write_plan(plan)
             return {"ok": False, "plan": plan, "errors": validation["ledger"]["errors"]}
+        if not validation["cards"]["ok"]:
+            plan["status"] = "draft_invalid"
+            plan["updated_at"] = self._now()
+            self._write_plan(plan)
+            return {"ok": False, "plan": plan, "errors": validation["cards"]["errors"]}
         if not validation["graph"]["ok"]:
             plan["status"] = "draft_invalid"
             plan["updated_at"] = self._now()
@@ -170,6 +188,22 @@ class ChapterFinalizationManager:
                 self._write_plan(plan)
                 return {"ok": False, "plan": plan, "errors": ledger_result.get("errors", [])}
             plan["ledger_status"] = "applied"
+
+        if plan.get("card_status") != "applied":
+            if not card_actions:
+                plan["card_status"] = "skipped"
+                plan["card_result"] = {"ok": True, "applied": [], "errors": []}
+            else:
+                card_apply = card_apply or self._default_card_apply
+                card_result = card_apply(plan["chapter_id"], card_actions)
+                plan["card_result"] = card_result
+                if not card_result.get("ok"):
+                    plan["card_status"] = "failed"
+                    plan["status"] = "card_failed"
+                    plan["updated_at"] = self._now()
+                    self._write_plan(plan)
+                    return {"ok": False, "plan": plan, "errors": card_result.get("errors", [])}
+                plan["card_status"] = "applied"
 
         if not graph_actions:
             plan["graph_status"] = "skipped"
@@ -194,6 +228,8 @@ class ChapterFinalizationManager:
         plan = self._load_plan(self._normalize_chapter_id(chapter_id))
         if plan.get("ledger_status") != "applied":
             return {"ok": False, "plan": plan, "errors": ["Ledger updates must be applied before graph retry."]}
+        if plan.get("card_status") not in {"applied", "skipped"}:
+            return {"ok": False, "plan": plan, "errors": ["Character card updates must be applied before graph retry."]}
         graph_actions = self._ensure_action_list(plan.get("graph_actions"), "graph_actions")
         if not graph_actions:
             plan["graph_status"] = "skipped"
@@ -240,10 +276,16 @@ class ChapterFinalizationManager:
             "chapter_hash": chapter_hash,
             "summary": "",
             "ledger_actions": [],
+            "card_actions": [],
             "graph_actions": [],
             "warnings": [f"Finalization skipped: {reason.strip()}"],
-            "validation": {"ledger": {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []}, "graph": {"ok": True, "planned": [], "errors": []}},
+            "validation": {
+                "ledger": {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []},
+                "cards": {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []},
+                "graph": {"ok": True, "planned": [], "errors": []},
+            },
             "ledger_status": "skipped",
+            "card_status": "skipped",
             "graph_status": "skipped",
             "status": "skipped",
             "skip_reason": reason.strip(),
@@ -258,10 +300,13 @@ class ChapterFinalizationManager:
         chapter_id: str,
         ledger_actions: List[Dict[str, Any]],
         graph_actions: List[Dict[str, Any]],
+        card_actions: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         graph_store = NovelGraphStore(driver=None, project_id=self.project_id)
+        card_actions = card_actions or []
         return {
             "ledger": validate_ledger_updates(self.ledger_root, chapter_id, ledger_actions),
+            "cards": validate_character_card_updates(self.workdir, chapter_id, card_actions),
             "graph": graph_store.validate_graph_actions(graph_actions),
         }
 
@@ -346,6 +391,7 @@ class ChapterFinalizationManager:
                 "chapter_path": self._relative_path(path) if path else None,
                 "status": "legacy_baseline",
                 "ledger_status": "legacy",
+                "card_status": "legacy",
                 "graph_status": "legacy",
                 "message": "Existing CH-001 seed is treated as finalized baseline.",
             }
@@ -355,6 +401,7 @@ class ChapterFinalizationManager:
                 "chapter_path": self._relative_path(path) if path else None,
                 "status": "needs_finalization",
                 "ledger_status": "missing",
+                "card_status": "missing",
                 "graph_status": "missing",
             }
         stale = self._stale_reason(plan)
@@ -364,6 +411,7 @@ class ChapterFinalizationManager:
             "chapter_path": plan.get("chapter_path") or (self._relative_path(path) if path else None),
             "status": status,
             "ledger_status": plan.get("ledger_status"),
+            "card_status": plan.get("card_status"),
             "graph_status": plan.get("graph_status"),
             "message": stale,
         }
@@ -371,7 +419,11 @@ class ChapterFinalizationManager:
     def _is_complete_enough(self, row: Dict[str, Any]) -> bool:
         if row["status"] in {"legacy_baseline", "finalized", "skipped", "graph_pending"}:
             return True
-        return bool(row.get("ledger_status") == "applied" and row.get("graph_status") == "pending")
+        if row.get("ledger_status") != "applied":
+            return False
+        if row.get("graph_status") != "pending":
+            return False
+        return row.get("card_status") in {None, "applied", "skipped"}
 
     def _looks_like_next_chapter_request(self, query: str) -> bool:
         text = str(query or "")
@@ -389,6 +441,9 @@ class ChapterFinalizationManager:
 
     def _default_ledger_apply(self, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
         return update_ledgers(self.ledger_root, chapter_id, actions)
+
+    def _default_card_apply(self, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
+        return update_character_cards(self.workdir, chapter_id, actions)
 
     def _default_graph_apply(self, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
         store = NovelGraphStore.from_env()

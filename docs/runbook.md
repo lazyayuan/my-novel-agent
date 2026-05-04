@@ -16,6 +16,8 @@ Loaded automatically from `.env` by `s_full.py`.
 
 - `MODEL_ID` - required model identifier
 - `ANTHROPIC_BASE_URL` - optional alternate base URL
+- `NOVEL_AGENT_LOG` - optional, set `0`, `false`, or `off` to disable runtime logging
+- `NOVEL_AGENT_LOG_MAX_CHARS` - optional max characters per logged string field (default `20000`)
 - `NEO4J_URI` - optional graph URI, defaults to `bolt://39.105.23.68:7687`
 - `NEO4J_USERNAME` - optional graph username, defaults to `neo4j`
 - `NEO4J_PASSWORD` - required only when using graph tools
@@ -35,7 +37,9 @@ Why root matters:
 - `s_full.py` uses `Path.cwd()` for workspace-relative paths
 - ledger data is created under `./ledgers/`
 - chapter finalization reviews are created under `./planning/finalizations/`
-- task, team, and transcript directories are created under the current repo
+- canonical story outlines live under `./planning/outlines/`
+- base character cards live under `./characters/base/`
+- task, team, transcript, and runtime log directories are created under the current repo
 - graph seed data is imported into Neo4j under the configured `NEO4J_PROJECT_ID`
 
 ## Prompt Runtime
@@ -71,8 +75,11 @@ Run the regression suite:
 ```powershell
 python -m unittest tests.test_prompt_runtime -v
 python -m unittest tests.test_hook_runtime -v
+python -m unittest tests.test_runtime_logging -v
 python -m unittest tests.test_novel_ledgers -v
+python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 ```
 
@@ -91,10 +98,11 @@ Chapter finalization smoke test:
 1. Create or finish a chapter file such as `chapters/chapter_2.md`
 2. Run `/chapter_done CH-002 chapters/chapter_2.md`
 3. Review `planning/finalizations/CH-002.json`
-4. Run `/finalize_apply CH-002`
-5. Run `/chapter_status` and confirm `CH-002` is finalized or graph-pending
+4. Confirm optional `card_actions` are reviewed when base card changes are needed
+5. Run `/finalize_apply CH-002`
+6. Run `/chapter_status` and confirm `CH-002` is finalized or graph-pending
 
-The review draft may include main timeline graph actions such as `TimePoint` nodes and `AT_TIME` relationships. If Neo4j is unavailable, ledger updates may still apply and graph status becomes `pending`. Retry with `/finalize_retry_graph CH-002`.
+The review draft may include `ledger_actions`, `card_actions`, and main timeline `graph_actions` such as `TimePoint` nodes and `AT_TIME` relationships. Apply order is ledgers, cards, then graph. If Neo4j is unavailable, ledger/card updates may still apply and graph status becomes `pending`. Retry with `/finalize_retry_graph CH-002`.
 
 Graph smoke test:
 
@@ -116,7 +124,10 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 
 - Ledger directories are created automatically when the ledger module is first used.
 - `ledgers/` is project data, not just disposable runtime output.
-- `.tasks/`, `.team/`, and `.transcripts/` are runtime support directories.
+- Story outline markdown is maintained under `planning/outlines/`; legacy `planning/chapter_N_plan.md` is read-only fallback.
+- Character base cards are maintained under `characters/base/`; runtime cards are assembled on demand.
+- `.tasks/`, `.team/`, `.transcripts/`, and `.logs/` are runtime support directories.
+- Runtime logs are written to `.logs/session_<timestamp>_<pid>.jsonl` by default.
 
 ## Graph Data Notes
 
@@ -131,7 +142,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - If a non-baseline chapter file exists but has no complete finalization, next-chapter requests are blocked before the model loop runs.
 - If a finalization draft exists but the chapter file changed, rerun `/chapter_done` before `/finalize_apply`.
 - `/chapter_done` is still manual; the host does not automatically run chapter extraction when files change.
-- `planning/finalizations/*.json` is reviewable project workflow data. It can be edited before apply; the host always revalidates it.
+- `planning/finalizations/*.json` is reviewable project workflow data. It can be edited before apply; the host always revalidates ledger, card, and graph actions.
 
 ## Troubleshooting
 
@@ -154,6 +165,14 @@ Check all of the following:
 - `.hooks.json` exists in the repo root
 - `.hooks.trusted` exists in the repo root
 - the hook event and matcher in `.hooks.json` match the tool call
+
+### Runtime logs are missing
+
+Check all of the following:
+
+- `NOVEL_AGENT_LOG` is not set to `0`, `false`, or `off`
+- the process can create files under `.logs/`
+- you are running `python s_full.py` from the repo root
 
 ### Ledger updates fail validation
 

@@ -67,3 +67,6 @@ venv.bak/
 .idea/
 *.swp
 *.swo
+
+# Local runtime observability
+.logs/

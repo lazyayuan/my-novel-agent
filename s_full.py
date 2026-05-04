@@ -48,6 +48,9 @@ from pathlib import Path
 from queue import Queue
 
 from anthropic import Anthropic
+from character_cards import get_character_cards as build_character_cards
+from character_cards import update_character_cards as apply_character_card_updates
+from character_cards import validate_character_card_updates as preview_character_card_updates
 from chapter_finalization import ChapterFinalizationError
 from chapter_finalization import ChapterFinalizationManager
 from dotenv import load_dotenv
@@ -55,8 +58,10 @@ from graph_seed import CHAPTER_1_GRAPH_SEED
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
+from novel_outlines import get_outline_brief as build_outline_brief
 from novel_graph import NovelGraphStore
 from prompt_runtime import PromptRuntime
+from runtime_logging import RuntimeLogger
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -82,6 +87,7 @@ VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
 PROMPTS = None
 HOOKS = None
 FINALIZATION = None
+LOGGER = None
 
 
 def safe_print_text(text: str):
@@ -92,6 +98,23 @@ def safe_print_text(text: str):
         data = str(text).encode(encoding, errors="replace")
         sys.stdout.buffer.write(data + b"\n")
         sys.stdout.flush()
+
+
+def log_event(event: str, component: str, data=None):
+    if LOGGER:
+        LOGGER.log(event, component, data)
+
+
+def snapshot_usage(response) -> dict:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
+    return {
+        "input_tokens": getattr(usage, "input_tokens", None),
+        "output_tokens": getattr(usage, "output_tokens", None),
+        "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", None),
+        "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None),
+    }
 
 
 # === SECTION: base_tools ===
@@ -161,6 +184,55 @@ def run_get_ledger_brief(current_chapter: str, ledger_types: list = None,
 
 def run_update_ledgers(chapter_id: str, actions: list) -> str:
     result = apply_ledger_updates(LEDGER_ROOT, chapter_id=chapter_id, actions=actions)
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def run_get_outline_brief(current_chapter: str, current_volume: str = None,
+                          recent_chapter_count: int = 10) -> str:
+    return build_outline_brief(
+        WORKDIR,
+        current_chapter=current_chapter,
+        current_volume=current_volume,
+        recent_chapter_count=recent_chapter_count,
+    )
+
+
+def run_get_character_cards(current_chapter: str, character_ids: list,
+                            current_volume: str = None, chapter_outline: str = None,
+                            ledger_brief: str = None, graph_context: str = None,
+                            dark_vector_activation: dict = None,
+                            include_dark_vectors: bool = True) -> str:
+    outline = chapter_outline if chapter_outline is not None else run_get_outline_brief(
+        current_chapter=current_chapter,
+        current_volume=current_volume,
+        recent_chapter_count=10,
+    )
+    ledger = ledger_brief if ledger_brief is not None else run_get_ledger_brief(current_chapter)
+    graph = graph_context
+    if graph is None:
+        try:
+            graph = run_get_graph_context(current_chapter, character_ids=character_ids)
+        except Exception as exc:
+            graph = f"Graph context unavailable: {exc}"
+    return build_character_cards(
+        WORKDIR,
+        chapter_id=current_chapter,
+        character_ids=character_ids,
+        chapter_outline=outline,
+        ledger_brief=ledger,
+        graph_context=graph,
+        dark_vector_activation=dark_vector_activation,
+        include_dark_vectors=include_dark_vectors,
+    )
+
+
+def run_validate_character_card_updates(chapter_id: str, actions: list) -> str:
+    result = preview_character_card_updates(WORKDIR, chapter_id=chapter_id, actions=actions)
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def run_update_character_cards(chapter_id: str, actions: list) -> str:
+    result = apply_character_card_updates(WORKDIR, chapter_id=chapter_id, actions=actions)
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
@@ -239,6 +311,11 @@ def extract_response_text(response) -> str:
 
 
 def run_chapter_finalizer(finalizer_input: dict) -> str:
+    log_event(
+        "chapter_finalizer_request",
+        "chapter_finalization",
+        {"chapter_id": finalizer_input.get("chapter_id"), "payload": finalizer_input},
+    )
     system_prompt = PROMPTS.build(
         "chapter_finalizer",
         agent_name="chapter_finalizer",
@@ -257,7 +334,18 @@ def run_chapter_finalizer(finalizer_input: dict) -> str:
         ],
         max_tokens=8000,
     )
-    return extract_response_text(response)
+    result_text = extract_response_text(response)
+    log_event(
+        "chapter_finalizer_response",
+        "chapter_finalization",
+        {
+            "chapter_id": finalizer_input.get("chapter_id"),
+            "stop_reason": getattr(response, "stop_reason", None),
+            "usage": snapshot_usage(response),
+            "response": result_text,
+        },
+    )
+    return result_text
 
 
 def summarize_finalization_result(result: dict) -> str:
@@ -265,10 +353,11 @@ def summarize_finalization_result(result: dict) -> str:
     chapter_id = plan.get("chapter_id", "?")
     status = plan.get("status", "?")
     ledger_status = plan.get("ledger_status", "?")
+    card_status = plan.get("card_status", "?")
     graph_status = plan.get("graph_status", "?")
     lines = [
         f"{chapter_id} finalization status: {status}",
-        f"ledger={ledger_status}, graph={graph_status}",
+        f"ledger={ledger_status}, cards={card_status}, graph={graph_status}",
     ]
     errors = result.get("errors") or plan.get("errors") or []
     if errors:
@@ -764,8 +853,20 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
+    "get_outline_brief": lambda **kw: run_get_outline_brief(kw["current_chapter"], kw.get("current_volume"), kw.get("recent_chapter_count", 10)),
+    "get_character_cards": lambda **kw: run_get_character_cards(
+        kw["current_chapter"],
+        kw["character_ids"],
+        kw.get("current_volume"),
+        kw.get("chapter_outline"),
+        kw.get("ledger_brief"),
+        kw.get("graph_context"),
+        kw.get("dark_vector_activation"),
+        kw.get("include_dark_vectors", True),
+    ),
+    "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
+    "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
-    "import_graph_seed": lambda **kw: run_import_graph_seed(kw.get("reset_project", False)),
     "get_graph_context": lambda **kw: run_get_graph_context(kw["current_chapter"], kw.get("scene_id"), kw.get("character_ids"), kw.get("ledger_ids"), kw.get("max_events", 10)),
     "lookup_graph":     lambda **kw: run_lookup_graph(kw.get("query", {})),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
@@ -803,9 +904,15 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "ledger_types": {"type": "array", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}}, "include_locked": {"type": "boolean"}, "max_items_per_type": {"type": "integer"}}, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "Apply validated novel ledger updates after chapter work.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
+    {"name": "get_outline_brief", "description": "Get story outline context from canonical planning/outlines files with legacy chapter fallback.",
+     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "current_volume": {"type": "string"}, "recent_chapter_count": {"type": "integer"}}, "required": ["current_chapter"]}},
+    {"name": "get_character_cards", "description": "Render runtime character cards from base cards plus chapter outline, ledger pressure, graph context, and optional dark-vector activation.",
+     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "current_volume": {"type": "string"}, "chapter_outline": {"type": "string"}, "ledger_brief": {"type": "string"}, "graph_context": {"type": "string"}, "dark_vector_activation": {"type": "object"}, "include_dark_vectors": {"type": "boolean"}}, "required": ["current_chapter", "character_ids"]}},
+    {"name": "validate_character_card_updates", "description": "Validate reviewed character card actions without writing base card files.",
+     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
+    {"name": "update_character_cards", "description": "Apply reviewed character card add/update actions to characters/base markdown cards.",
+     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
     {"name": "init_graph_schema", "description": "Create Neo4j graph constraints and indexes; optionally reset only this project namespace.",
-     "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
-    {"name": "import_graph_seed", "description": "Import the hand-curated CH-001 graph seed into Neo4j; optionally reset only this project namespace first.",
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "get_graph_context", "description": "Get a clean graph context brief for chapter writing, including events, current states, cognition locks, causal threads, and ledger mappings.",
      "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "scene_id": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "ledger_ids": {"type": "array", "items": {"type": "string"}}, "max_events": {"type": "integer"}}, "required": ["current_chapter"]}},
@@ -861,6 +968,7 @@ PROMPTS = PromptRuntime(
 )
 HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
+LOGGER = RuntimeLogger.from_env(WORKDIR)
 
 
 # === SECTION: agent_loop ===
@@ -872,15 +980,18 @@ def agent_loop(messages: list):
         if estimate_tokens(messages) > TOKEN_THRESHOLD:
             print("[auto-compact triggered]")
             messages[:] = auto_compact(messages)
+            log_event("auto_compact", "lead_loop", {"message_count": len(messages)})
         # s08: drain background notifications
         notifs = BG.drain()
         if notifs:
             txt = "\n".join(f"[bg:{n['task_id']}] {n['status']}: {n['result']}" for n in notifs)
             messages.append({"role": "user", "content": f"<background-results>\n{txt}\n</background-results>"})
+            log_event("background_notifications", "lead_loop", {"count": len(notifs), "notifications": notifs})
         # s10: check lead inbox
         inbox = BUS.read_inbox("lead")
         if inbox:
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2)}</inbox>"})
+            log_event("lead_inbox_messages", "lead_loop", {"count": len(inbox), "messages": inbox})
         # LLM call
         system_prompt = PROMPTS.build(
             "lead",
@@ -888,12 +999,34 @@ def agent_loop(messages: list):
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
         )
+        log_event(
+            "model_request",
+            "lead_loop",
+            {
+                "model": MODEL,
+                "message_count": len(messages),
+                "messages": messages,
+                "system_prompt": system_prompt,
+                "tool_count": len(TOOLS),
+            },
+        )
         response = client.messages.create(
             model=MODEL, system=system_prompt, messages=messages,
             tools=TOOLS, max_tokens=8000,
         )
+        log_event(
+            "model_response",
+            "lead_loop",
+            {
+                "model": MODEL,
+                "stop_reason": getattr(response, "stop_reason", None),
+                "usage": snapshot_usage(response),
+                "content": getattr(response, "content", None),
+            },
+        )
         messages.append({"role": "assistant", "content": response.content})
         if response.stop_reason != "tool_use":
+            log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
             return
         # Tool execution
         results = []
@@ -901,7 +1034,9 @@ def agent_loop(messages: list):
         manual_compress = False
         for block in response.content:
             if block.type == "tool_use":
+                tool_started_at = time.time()
                 tool_input = dict(block.input or {})
+                log_event("tool_start", "tool", {"tool_name": block.name, "tool_input": tool_input})
                 hook_context = {
                     "agent_name": "lead",
                     "agent_kind": "lead",
@@ -910,6 +1045,11 @@ def agent_loop(messages: list):
                 }
                 pre_result = HOOKS.run_hooks("PreToolUse", hook_context)
                 hook_notes = [f"[Hook message]: {msg}" for msg in pre_result.get("messages", [])]
+                log_event(
+                    "pre_tool_hook",
+                    "hook",
+                    {"tool_name": block.name, "hook_result": pre_result, "tool_input": hook_context["tool_input"]},
+                )
                 if pre_result.get("blocked"):
                     reason = pre_result.get("block_reason", "Blocked by hook")
                     blocked_output = f"Tool blocked by PreToolUse hook: {reason}"
@@ -918,68 +1058,124 @@ def agent_loop(messages: list):
                     results.append(
                         {"type": "tool_result", "tool_use_id": block.id, "content": blocked_output}
                     )
+                    log_event(
+                        "tool_end",
+                        "tool",
+                        {
+                            "tool_name": block.name,
+                            "status": "blocked",
+                            "duration_ms": int((time.time() - tool_started_at) * 1000),
+                            "output": blocked_output,
+                            "hook_notes": hook_notes,
+                        },
+                    )
                     continue
                 if block.name == "compress":
                     manual_compress = True
                 handler = TOOL_HANDLERS.get(block.name)
+                tool_status = "ok"
                 try:
                     output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
                 except Exception as e:
+                    tool_status = "error"
                     output = f"Error: {e}"
                 hook_context["tool_output"] = output
                 post_result = HOOKS.run_hooks("PostToolUse", hook_context)
                 hook_notes.extend(f"[Hook note]: {msg}" for msg in post_result.get("messages", []))
+                log_event(
+                    "post_tool_hook",
+                    "hook",
+                    {"tool_name": block.name, "hook_result": post_result},
+                )
                 if hook_notes:
                     output = str(output) + "\n" + "\n".join(hook_notes)
                 print(f"> {block.name}:")
                 print(str(output)[:200])
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
+                log_event(
+                    "tool_end",
+                    "tool",
+                    {
+                        "tool_name": block.name,
+                        "status": tool_status,
+                        "duration_ms": int((time.time() - tool_started_at) * 1000),
+                        "tool_input": hook_context["tool_input"],
+                        "output": output,
+                        "hook_notes": hook_notes,
+                    },
+                )
                 if block.name == "TodoWrite":
                     used_todo = True
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
         if TODO.has_open_items() and rounds_without_todo >= 3:
             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
+            log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         messages.append({"role": "user", "content": results})
+        log_event("tool_results_appended", "lead_loop", {"result_count": len(results)})
         # s06: manual compress
         if manual_compress:
             print("[manual compact]")
             messages[:] = auto_compact(messages)
+            log_event("manual_compact", "lead_loop", {"message_count": len(messages)})
             return
 
 
 # === SECTION: repl ===
 if __name__ == "__main__":
-    HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
+    session_hook_result = HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
+    log_event(
+        "session_start",
+        "repl",
+        {
+            "workdir": str(WORKDIR),
+            "model": MODEL,
+            "log_path": str(LOGGER.log_path) if LOGGER and LOGGER.log_path else None,
+            "hook_result": session_hook_result,
+        },
+    )
     history = []
     while True:
         try:
             query = input("\033[36ms_full >> \033[0m")
         except (EOFError, KeyboardInterrupt):
+            log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
             break
+        log_event("user_input", "repl", {"query": query})
         if query.strip().lower() in ("q", "exit", ""):
+            log_event("session_end", "repl", {"reason": "user_exit"})
             break
         if query.strip() == "/compact":
             if history:
                 print("[manual compact via /compact]")
                 history[:] = auto_compact(history)
+            log_event("repl_command", "repl", {"command": "/compact", "history_len": len(history)})
             continue
         if query.strip() == "/tasks":
-            print(TASK_MGR.list_all())
+            task_output = TASK_MGR.list_all()
+            print(task_output)
+            log_event("repl_command", "repl", {"command": "/tasks", "output": task_output})
             continue
         if query.strip() == "/team":
-            print(TEAM.list_all())
+            team_output = TEAM.list_all()
+            print(team_output)
+            log_event("repl_command", "repl", {"command": "/team", "output": team_output})
             continue
         if query.strip() == "/inbox":
-            print(json.dumps(BUS.read_inbox("lead"), indent=2))
+            inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2)
+            print(inbox_output)
+            log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
             continue
         if query.strip() == "/chapter_status":
-            safe_print_text(FINALIZATION.render_status())
+            status_output = FINALIZATION.render_status()
+            safe_print_text(status_output)
+            log_event("repl_command", "chapter_finalization", {"command": "/chapter_status", "output": status_output})
             continue
         if query.strip().startswith("/chapter_done"):
             parts = query.strip().split(maxsplit=2)
             if len(parts) != 3:
                 print("Usage: /chapter_done CH-### chapters/chapter_N.md")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": "invalid_usage"})
                 continue
             try:
                 plan = FINALIZATION.draft_chapter(
@@ -991,58 +1187,130 @@ if __name__ == "__main__":
                 safe_print_text(
                     f"Draft saved: planning/finalizations/{plan['chapter_id']}.json\n"
                     f"status={plan['status']} ledger_ok={plan['validation']['ledger']['ok']} "
+                    f"card_ok={plan['validation']['cards']['ok']} "
                     f"graph_ok={plan['validation']['graph']['ok']}\n"
                     f"Review the JSON, then run /finalize_apply {plan['chapter_id']}."
                 )
+                log_event(
+                    "repl_command",
+                    "chapter_finalization",
+                    {
+                        "command": "/chapter_done",
+                        "chapter_id": plan.get("chapter_id"),
+                        "status": plan.get("status"),
+                        "ledger_status": plan.get("ledger_status"),
+                        "graph_status": plan.get("graph_status"),
+                        "warnings": plan.get("warnings", []),
+                    },
+                )
             except ChapterFinalizationError as e:
                 safe_print_text(f"Finalization error: {e}")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
             except Exception as e:
                 safe_print_text(f"Finalization error: {e}")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
             continue
         if query.strip().startswith("/finalize_apply"):
             parts = query.strip().split(maxsplit=1)
             if len(parts) != 2:
                 print("Usage: /finalize_apply CH-###")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_apply", "error": "invalid_usage"})
                 continue
             result = FINALIZATION.apply_chapter(
                 parts[1],
                 ledger_apply=lambda chapter_id, actions: apply_ledger_updates(LEDGER_ROOT, chapter_id, actions),
+                card_apply=lambda chapter_id, actions: apply_character_card_updates(WORKDIR, chapter_id, actions),
                 graph_apply=apply_graph_actions,
             )
             safe_print_text(summarize_finalization_result(result))
+            plan = result.get("plan", {})
+            log_event(
+                "repl_command",
+                "chapter_finalization",
+                {
+                    "command": "/finalize_apply",
+                    "chapter_id": plan.get("chapter_id", parts[1]),
+                    "ok": result.get("ok"),
+                    "status": plan.get("status"),
+                    "ledger_status": plan.get("ledger_status"),
+                    "card_status": plan.get("card_status"),
+                    "graph_status": plan.get("graph_status"),
+                    "warnings": plan.get("warnings", []),
+                    "errors": result.get("errors") or plan.get("errors") or [],
+                },
+            )
             continue
         if query.strip().startswith("/finalize_retry_graph"):
             parts = query.strip().split(maxsplit=1)
             if len(parts) != 2:
                 print("Usage: /finalize_retry_graph CH-###")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_retry_graph", "error": "invalid_usage"})
                 continue
             result = FINALIZATION.retry_graph(parts[1], graph_apply=apply_graph_actions)
             safe_print_text(summarize_finalization_result(result))
+            plan = result.get("plan", {})
+            log_event(
+                "repl_command",
+                "chapter_finalization",
+                {
+                    "command": "/finalize_retry_graph",
+                    "chapter_id": plan.get("chapter_id", parts[1]),
+                    "ok": result.get("ok"),
+                    "status": plan.get("status"),
+                    "ledger_status": plan.get("ledger_status"),
+                    "card_status": plan.get("card_status"),
+                    "graph_status": plan.get("graph_status"),
+                    "warnings": plan.get("warnings", []),
+                    "errors": result.get("errors") or plan.get("errors") or [],
+                },
+            )
             continue
         if query.strip().startswith("/finalize_skip"):
             parts = query.strip().split(maxsplit=2)
             if len(parts) != 3:
                 print("Usage: /finalize_skip CH-### <reason>")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": "invalid_usage"})
                 continue
             try:
                 plan = FINALIZATION.skip_chapter(parts[1], parts[2])
                 safe_print_text(f"{plan['chapter_id']} finalization skipped: {plan['skip_reason']}")
+                log_event(
+                    "repl_command",
+                    "chapter_finalization",
+                    {
+                        "command": "/finalize_skip",
+                        "chapter_id": plan.get("chapter_id"),
+                        "status": plan.get("status"),
+                        "ledger_status": plan.get("ledger_status"),
+                        "card_status": plan.get("card_status"),
+                        "graph_status": plan.get("graph_status"),
+                        "skip_reason": plan.get("skip_reason"),
+                        "warnings": plan.get("warnings", []),
+                        "errors": plan.get("errors", []),
+                    },
+                )
             except ChapterFinalizationError as e:
                 safe_print_text(f"Finalization error: {e}")
+                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": str(e)})
             continue
         guard_message = FINALIZATION.guard_query(query)
         if guard_message:
             safe_print_text(guard_message)
+            log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "blocked", "message": guard_message})
             continue
+        log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "allowed"})
         graph_pending_notice = FINALIZATION.graph_pending_notice(query)
         if graph_pending_notice:
             safe_print_text(graph_pending_notice)
+            log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
         history.append({"role": "user", "content": query})
+        log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
         agent_loop(history)
         response_content = history[-1]["content"]
         if isinstance(response_content, list):
             for block in response_content:
                 if hasattr(block, "text"):
                     safe_print_text(block.text)
+        log_event("response_rendered", "repl", {"history_len": len(history)})
         print()
 

@@ -1,6 +1,6 @@
 # My Novel Agent
 
-A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, a first Neo4j cognitive-graph foundation, a Markdown-driven prompt plus lead-hook runtime, and a host-enforced chapter finalization gate.
+A Python 3.9+ prototype for a novel-writing agent with a runnable Anthropic-powered REPL, a working "three-ledger" story loop, a first Neo4j cognitive-graph foundation, a Markdown-driven prompt plus lead-hook runtime, a local runtime logger, and a host-enforced chapter finalization gate.
 
 ## Current Scope
 
@@ -8,9 +8,12 @@ The codebase currently implements:
 
 - a single entrypoint REPL in `s_full.py`
 - a dedicated ledger domain module in `novel_ledgers.py`
+- a story outline domain module in `novel_outlines.py`
 - a dedicated Neo4j graph module in `novel_graph.py`
+- a character card domain module in `character_cards.py`
 - a Markdown-driven prompt runtime in `prompt_runtime.py`
 - a lead-loop hook runtime in `hook_runtime.py`
+- a local runtime debug logger in `runtime_logging.py`
 - a host-enforced chapter finalization gate in `chapter_finalization.py`
 - committed prompt definitions under `prompts/agents/` and `prompts/sections/`
 - a hand-curated CH-001 graph seed in `graph_seed.py`
@@ -21,7 +24,10 @@ The codebase currently implements:
 - OpenSpec artifacts for the main timeline layer in `openspec/changes/add-main-timeline-layer/`
 - OpenSpec artifacts for the prompt/hook runtime in `openspec/changes/add-prompt-hook-runtime/`
 - OpenSpec artifacts for chapter finalization in `openspec/changes/add-chapter-finalization-gate/`
-- automated prompt, hook, ledger, graph, and finalization tests in `tests/`
+- OpenSpec artifacts for runtime logging in `openspec/changes/add-runtime-debug-logging/`
+- OpenSpec artifacts for outlines and character cards in `openspec/changes/add-character-card-outline-system/`
+- automated prompt, hook, runtime logging, ledger, graph, and finalization tests in `tests/`
+- automated outline and character-card tests in `tests/`
 
 Unreviewed automatic chapter-to-graph extraction is still future work. New chapter completion uses a review JSON before the host applies ledger or graph actions, and manual `/chapter_done` drafts may include main timeline graph actions.
 
@@ -30,16 +36,22 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `s_full.py` - main REPL, tool wiring, prompt, task/team helpers
 - `prompt_runtime.py` - prompt assembly from `prompts/agents/*.md` and `prompts/sections/*.md`
 - `hook_runtime.py` - local hook execution for lead-loop `SessionStart`, `PreToolUse`, and `PostToolUse`
+- `runtime_logging.py` - local JSONL runtime event logging with redaction and truncation
 - `chapter_finalization.py` - explicit chapter completion drafts, review/apply, stale detection, and next-chapter guard
 - `prompts/` - committed system prompt content for lead, teammate, and subagent roles
 - `.hooks.example.json` - example local hook configuration template
 - `novel_ledgers.py` - ledger parsing, validation, dry-run validation, rendering, ID generation, and updates
+- `novel_outlines.py` - canonical outline path resolution, fallback loading, validation, and brief assembly
 - `novel_graph.py` - Neo4j graph schema, project reset, action preflight, structured writes, lookup, and context rendering
+- `character_cards.py` - base-card parsing, runtime card assembly, dry-run validation, and reviewed updates
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
 - `tests/test_prompt_runtime.py` - prompt assembly and reload regression tests
 - `tests/test_hook_runtime.py` - hook trust, matcher, and result-contract regression tests
+- `tests/test_runtime_logging.py` - runtime logging and redaction regression tests
 - `tests/test_novel_ledgers.py` - regression tests for ledger behavior
+- `tests/test_novel_outlines.py` - regression tests for canonical/legacy outline brief behavior
 - `tests/test_novel_graph.py` - regression tests for graph behavior
+- `tests/test_character_cards.py` - regression tests for base cards, runtime cards, and reviewed updates
 - `tests/test_chapter_finalization.py` - regression tests for chapter finalization status and apply flow
 - `docs/architecture.md` - current implemented architecture
 - `docs/runbook.md` - setup, smoke tests, and troubleshooting
@@ -63,6 +75,8 @@ pip install -e .
 
 - `MODEL_ID` - required
 - `ANTHROPIC_BASE_URL` - optional
+- `NOVEL_AGENT_LOG` - optional, set `0`, `false`, or `off` to disable runtime logging
+- `NOVEL_AGENT_LOG_MAX_CHARS` - optional max string length per logged field (default `20000`)
 - `NEO4J_URI` - optional, defaults to `bolt://39.105.23.68:7687`
 - `NEO4J_USERNAME` - optional, defaults to `neo4j`
 - `NEO4J_PASSWORD` - required only when using graph tools
@@ -91,6 +105,8 @@ Built-in REPL helpers:
 - `/finalize_retry_graph CH-###`
 - `/finalize_skip CH-### <reason>`
 
+Runtime debug logs are written by default to `.logs/session_<timestamp>_<pid>.jsonl` with sensitive-field redaction and long-field truncation.
+
 ## Prompt And Hook Runtime
 
 - Lead, teammate, and subagent system prompts are assembled from Markdown files under:
@@ -107,8 +123,11 @@ Built-in REPL helpers:
 ```powershell
 python -m unittest tests.test_prompt_runtime -v
 python -m unittest tests.test_hook_runtime -v
+python -m unittest tests.test_runtime_logging -v
 python -m unittest tests.test_novel_ledgers -v
+python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 ```
 
@@ -132,6 +151,26 @@ ledgers/
 
 Each ledger type is further split into `active/`, `locked/`, and `archived/`. The directories are created on demand by the ledger module.
 
+## Outline And Character Card Storage
+
+Story outlines use canonical Markdown paths:
+
+```text
+planning/outlines/global.md
+planning/outlines/volumes/VOL-###.md
+planning/outlines/chapters/CH-###.md
+```
+
+Legacy `planning/chapter_N_plan.md` files are read-only fallback for chapter outline loading.
+
+Character base cards live under:
+
+```text
+characters/base/<character_id>.md
+```
+
+Runtime cards are assembled on demand and are not written as persistent runtime artifacts.
+
 ## Graph Storage
 
 Neo4j graph nodes use a shared `GraphNode` label plus a domain label such as `Character`, `Event`, or `TimePoint`. Every node is scoped by `project_id` and `uid="{project_id}:{id}"`, so reset operations only delete the current project namespace.
@@ -152,7 +191,7 @@ The host writes a review draft to `planning/finalizations/CH-002.json`. The draf
 /finalize_apply CH-002
 ```
 
-If the chapter file changes after the draft is generated, apply is refused until `/chapter_done` is run again. If Neo4j is unavailable after ledger updates succeed, graph status becomes `pending` and can be retried with `/finalize_retry_graph CH-002`. `CH-001` is treated as the current legacy seeded baseline.
+Draft JSON may also include reviewed `card_actions` for `characters/base/` updates. Apply order is ledgers, then character cards, then graph actions. If the chapter file changes after the draft is generated, apply is refused until `/chapter_done` is run again. If Neo4j is unavailable after ledger and card updates succeed, graph status becomes `pending` and can be retried with `/finalize_retry_graph CH-002`. `CH-001` is treated as the current legacy seeded baseline.
 
 ## Docs
 

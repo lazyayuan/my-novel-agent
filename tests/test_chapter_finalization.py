@@ -6,13 +6,47 @@ from pathlib import Path
 from chapter_finalization import ChapterFinalizationManager
 
 
-def finalizer_payload(summary="Chapter summary", ledger_actions=None, graph_actions=None):
-    return {
+def finalizer_payload(summary="Chapter summary", ledger_actions=None, card_actions=None, graph_actions=None):
+    payload = {
         "summary": summary,
         "ledger_actions": ledger_actions if ledger_actions is not None else [],
         "graph_actions": graph_actions if graph_actions is not None else [],
         "warnings": [],
     }
+    if card_actions is not None:
+        payload["card_actions"] = card_actions
+    return payload
+
+
+def base_card_text(character_id: str, name: str = "Alice", role: str = "deuteragonist") -> str:
+    return "\n".join(
+        [
+            "---",
+            f"id: {character_id}",
+            f"name: {name}",
+            f"role: {role}",
+            "---",
+            "",
+            "## Voice",
+            "- clipped and careful",
+            "",
+            "## Decision Rules",
+            "- protect leverage before pride",
+            "",
+            "## Dark Vectors",
+            "- transactional kindness under threat",
+            "",
+            "## Relationships",
+            "- to PROTAGONIST: wary trust",
+            "",
+            "## Forbidden Voice",
+            "- no omniscient exposition",
+            "",
+            "## Evolution History",
+            "- CH-001: baseline card created",
+            "",
+        ]
+    )
 
 
 class ChapterFinalizationTests(unittest.TestCase):
@@ -29,6 +63,11 @@ class ChapterFinalizationTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
+    def write_base_card(self, character_id: str = "alice"):
+        card_path = self.root / "characters" / "base" / f"{character_id}.md"
+        card_path.parent.mkdir(parents=True, exist_ok=True)
+        card_path.write_text(base_card_text(character_id), encoding="utf-8")
+
     def ledger_add_action(self):
         return {
             "op": "add",
@@ -36,6 +75,14 @@ class ChapterFinalizationTests(unittest.TestCase):
             "title": "New Desire",
             "graph_refs": ["event:evt_002_001"],
             "note": "A new pull is created.",
+        }
+
+    def card_update_action(self):
+        return {
+            "op": "update",
+            "id": "alice",
+            "sections": {"relationships": "- to PROTAGONIST: wary trust hardens into suspicion"},
+            "evolution_note": "trust hardens into suspicion after chapter fallout",
         }
 
     def graph_action(self):
@@ -108,7 +155,9 @@ class ChapterFinalizationTests(unittest.TestCase):
         draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
         self.assertTrue(draft_path.exists())
         self.assertEqual("draft", plan["status"])
+        self.assertEqual([], plan["card_actions"])
         self.assertTrue(plan["validation"]["ledger"]["ok"])
+        self.assertTrue(plan["validation"]["cards"]["ok"])
         self.assertTrue(plan["validation"]["graph"]["ok"])
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         self.assertEqual("CH-002", saved["chapter_id"])
@@ -127,6 +176,24 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertIn("upsert_node:TP-002-01", plan["validation"]["graph"]["planned"])
         self.assertIn("upsert_relationship:TL-MAIN->TP-002-01", plan["validation"]["graph"]["planned"])
 
+    def test_apply_treats_missing_card_actions_as_empty_for_backward_compatibility(self):
+        self.write_chapter(2)
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
+        )
+        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        saved.pop("card_actions", None)
+        saved.pop("card_status", None)
+        draft_path.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        result = self.manager.apply_chapter("CH-002")
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("skipped", result["plan"]["card_status"])
+
     def test_apply_refuses_stale_draft_when_chapter_file_changed(self):
         chapter_path = self.write_chapter(2)
         self.manager.draft_chapter(
@@ -142,13 +209,15 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertEqual("stale", result["plan"]["status"])
         self.assertEqual([], list(self.ledger_root.rglob("*.md")))
 
-    def test_apply_updates_ledgers_and_graph(self):
+    def test_apply_updates_ledgers_cards_and_graph(self):
         self.write_chapter(2)
+        self.write_base_card("alice")
         self.manager.draft_chapter(
             "CH-002",
             "chapters/chapter_2.md",
             lambda payload: finalizer_payload(
                 ledger_actions=[self.ledger_add_action()],
+                card_actions=[self.card_update_action()],
                 graph_actions=[self.graph_action()],
             ),
         )
@@ -161,16 +230,39 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual("finalized", result["plan"]["status"])
         self.assertEqual("applied", result["plan"]["ledger_status"])
+        self.assertEqual("applied", result["plan"]["card_status"])
         self.assertEqual("applied", result["plan"]["graph_status"])
         self.assertTrue(list(self.ledger_root.rglob("DES-001.md")))
+        updated_card = self.root / "characters" / "base" / "alice.md"
+        self.assertIn("trust hardens into suspicion", updated_card.read_text(encoding="utf-8"))
+
+    def test_card_validation_failure_blocks_apply(self):
+        self.write_chapter(2)
+        plan = self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
+        )
+        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        plan["card_actions"] = [{"op": "update", "id": "ghost", "sections": {"voice": "- test"}}]
+        draft_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        result = self.manager.apply_chapter("CH-002")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual("draft_invalid", result["plan"]["status"])
+        self.assertIn("missing card", result["errors"][0])
+        self.assertEqual([], list(self.ledger_root.rglob("*.md")))
 
     def test_graph_failure_leaves_pending_and_retry_can_finalize(self):
         self.write_chapter(2)
+        self.write_base_card("alice")
         self.manager.draft_chapter(
             "CH-002",
             "chapters/chapter_2.md",
             lambda payload: finalizer_payload(
                 ledger_actions=[self.ledger_add_action()],
+                card_actions=[self.card_update_action()],
                 graph_actions=[self.graph_action()],
             ),
         )
@@ -183,6 +275,7 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual("graph_pending", result["plan"]["status"])
         self.assertEqual("applied", result["plan"]["ledger_status"])
+        self.assertEqual("applied", result["plan"]["card_status"])
         self.assertEqual("pending", result["plan"]["graph_status"])
         self.assertIsNone(self.manager.guard_query("继续写下一章"))
         self.assertIn("Graph update pending", self.manager.graph_pending_notice("继续写下一章"))
@@ -201,6 +294,7 @@ class ChapterFinalizationTests(unittest.TestCase):
         plan = self.manager.skip_chapter("CH-002", "manual seed already applied")
 
         self.assertEqual("skipped", plan["status"])
+        self.assertEqual("skipped", plan["card_status"])
         self.assertIsNone(self.manager.guard_query("继续写下一章"))
 
 

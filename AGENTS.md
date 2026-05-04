@@ -2,7 +2,7 @@
 
 ## Project Summary
 
-This repository is a Python 3.9+ novel-agent prototype centered on a single runnable REPL in `s_full.py`, a dedicated ledger domain module in `novel_ledgers.py`, a Neo4j graph domain module in `novel_graph.py`, and a Markdown-driven prompt, lead-hook runtime, and chapter finalization gate runtime.
+This repository is a Python 3.9+ novel-agent prototype centered on a single runnable REPL in `s_full.py`, dedicated ledger/outline/character-card domain modules in `novel_ledgers.py`, `novel_outlines.py`, and `character_cards.py`, a Neo4j graph domain module in `novel_graph.py`, and a Markdown-driven prompt, lead-hook runtime, chapter finalization gate runtime, and local runtime logging module.
 
 The current implemented product slice is the "three-ledger loop":
 
@@ -28,10 +28,17 @@ The third implemented slice is the prompt and hook runtime:
 The fourth implemented slice is the chapter finalization gate:
 
 - explicit `/chapter_done` review draft generation
-- reviewed `/finalize_apply` ledger and graph application
+- reviewed `/finalize_apply` ledger, character-card, and graph application
 - stale chapter hash detection
 - next-chapter guard for forgotten finalization
 - graph-pending retry after Neo4j failures
+
+The fifth implemented slice is the outline and character-card assembly layer:
+
+- canonical global/volume/chapter outline loading with legacy chapter-plan fallback
+- base character card parsing and required-section validation
+- chapter runtime character-card rendering from outline + ledger + graph context
+- reviewed character card actions in chapter finalization drafts
 
 The codebase uses:
 
@@ -58,12 +65,21 @@ The codebase uses:
 - `chapter_finalization.py`
   - Owns explicit chapter completion status, review JSON generation, hash checks, apply/retry/skip behavior, and next-chapter guard logic.
   - Keep chapter finalization state-machine behavior here, not in prompts or ad hoc REPL branches.
+- `runtime_logging.py`
+  - Owns local JSONL event logging, environment toggles, redaction, truncation, and best-effort write semantics.
+  - Keep runtime observability and payload sanitization behavior here, not scattered across feature modules.
 - `novel_ledgers.py`
   - Owns ledger storage rules, Markdown/YAML parsing, validation, dry-run validation, ID generation, warnings, brief rendering, and update application.
   - Keep ledger business logic here, not in `s_full.py`.
+- `novel_outlines.py`
+  - Owns canonical outline path resolution, chapter/volume id validation, workspace path-safety checks, legacy chapter-plan fallback loading, and outline brief rendering.
+  - Keep outline path and rendering rules here, not in `s_full.py`.
 - `novel_graph.py`
   - Owns Neo4j connection/config, schema initialization, project-scoped reset, controlled graph updates, action preflight, structured lookup, main timeline support, and context brief rendering.
   - Keep graph business logic here, not in `s_full.py`.
+- `character_cards.py`
+  - Owns base character-card parsing/validation, runtime card rendering, dry-run reviewed update validation, staged card update application, and chapter-scoped evolution history writes.
+  - Keep character-card business logic here, not in `s_full.py`.
 - `graph_seed.py`
   - Hand-curated CH-001 graph seed data, including the primary `TL-MAIN` timeline.
   - This is deterministic seed data, not an automatic extractor.
@@ -80,8 +96,14 @@ The codebase uses:
   - Treat these tests as the executable contract for current ledger features.
 - `tests/test_novel_graph.py`
   - Regression suite for graph schema/reset, action validation, seed coverage, and context rendering.
+- `tests/test_novel_outlines.py`
+  - Regression suite for canonical outline loading, legacy chapter-plan fallback, recent chapter limits, invalid ids, and path escape rejection.
+- `tests/test_character_cards.py`
+  - Regression suite for base-card validation, runtime card rendering, dark-vector constraints, dry-run review, staged apply, and invalid-batch no-mutation behavior.
 - `tests/test_chapter_finalization.py`
-  - Regression suite for chapter finalization drafts, stale detection, guard behavior, apply, graph pending, retry, and skip.
+  - Regression suite for chapter finalization drafts, stale detection, guard behavior, ledger/card/graph apply order, graph pending, retry, and skip.
+- `tests/test_runtime_logging.py`
+  - Regression suite for JSONL logging, env toggles, recursive redaction, truncation, and write-failure resilience.
 - `docs/architecture.md`
   - Human-facing summary of the implemented architecture.
 - `docs/runbook.md`
@@ -96,6 +118,8 @@ The codebase uses:
   - Source of truth for Markdown prompt runtime and lead hook runtime behavior.
 - `openspec/changes/add-chapter-finalization-gate/`
   - Source of truth for explicit chapter completion, review-before-mutation, guard, and graph retry behavior.
+- `openspec/changes/add-character-card-outline-system/`
+  - Source of truth for outline authority, character-card runtime assembly, reviewed card updates, and finalization integration.
 - `design/`
   - Product and architecture notes, including the broader novel-agent vision and future graph/ledger directions.
 
@@ -120,8 +144,11 @@ Run tests:
 ```powershell
 python -m unittest tests.test_prompt_runtime -v
 python -m unittest tests.test_hook_runtime -v
+python -m unittest tests.test_runtime_logging -v
 python -m unittest tests.test_novel_ledgers -v
+python -m unittest tests.test_novel_outlines -v
 python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 ```
 
@@ -132,6 +159,7 @@ python -m unittest tests.test_chapter_finalization -v
 - `ANTHROPIC_BASE_URL` is optional.
 - If `ANTHROPIC_BASE_URL` is set, `s_full.py` clears `ANTHROPIC_AUTH_TOKEN` before building the client.
 - Graph tools read `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`, and `NEO4J_PROJECT_ID`.
+- Runtime logging reads `NOVEL_AGENT_LOG` and `NOVEL_AGENT_LOG_MAX_CHARS`.
 - Do not hardcode Neo4j passwords in tracked files.
 
 The app creates or uses these support directories:
@@ -139,6 +167,7 @@ The app creates or uses these support directories:
 - `.tasks/`
 - `.team/`
 - `.transcripts/`
+- `.logs/`
 
 Avoid committing generated runtime artifacts from those support directories unless the user explicitly wants them versioned.
 
@@ -177,6 +206,32 @@ When changing ledger behavior, preserve these invariants unless the spec is inte
 
 Do not add new ledger mutations by editing files directly from agent code when the tool path should be used instead.
 
+## Outline Rules
+
+When changing outline behavior, preserve these invariants unless the spec is intentionally changing:
+
+- Canonical outline files live under:
+  - `planning/outlines/global.md`
+  - `planning/outlines/volumes/<VOL-ID>.md`
+  - `planning/outlines/chapters/<CH-ID>.md`
+- Chapter IDs must be validated in `CH-###` format.
+- Volume IDs must be validated in `VOL-###` format.
+- Outline path resolution must reject workspace path escape attempts.
+- Legacy `planning/chapter_N_plan.md` files are read-only fallback and should not be auto-rewritten.
+- `get_outline_brief(...)` is the read path for planning/writing outline context.
+
+## Character Card Rules
+
+When changing character card behavior, preserve these invariants unless the spec is intentionally changing:
+
+- Base cards live under `characters/base/<character_id>.md`.
+- Base cards require front matter identity fields and required behavior sections.
+- Runtime cards are assembled on demand and are not persisted by default.
+- Dark vectors must stay constrained to private motive/subtext guidance and must not override graph facts or cognition locks.
+- `validate_character_card_updates(...)` is the non-mutating review/preflight path.
+- `update_character_cards(...)` is the reviewed mutation path.
+- Character card updates should only happen through reviewed flows (for example chapter finalization apply), not by ad hoc direct file mutation.
+
 ## Graph Rules
 
 When changing graph behavior, preserve these invariants unless the spec is intentionally changing:
@@ -196,10 +251,12 @@ When changing graph behavior, preserve these invariants unless the spec is inten
 When changing chapter finalization behavior, preserve these invariants unless the spec is intentionally changing:
 
 - `/chapter_done CH-### chapters/chapter_N.md` creates or replaces `planning/finalizations/CH-###.json`.
-- `/finalize_apply CH-###` must reload the JSON, verify the chapter hash, revalidate ledger and graph actions, and only then mutate state.
+- `/finalize_apply CH-###` must reload the JSON, verify the chapter hash, revalidate ledger/card/graph actions, and only then mutate state.
 - If the chapter file changed after draft generation, apply must refuse and mark the draft stale.
 - CH-001 is a legacy baseline unless an explicit finalization draft exists.
-- Graph-pending finalizations do not block the next chapter after ledger updates have applied.
+- Missing `card_actions` in legacy drafts must be treated as an empty list.
+- Apply order is ledgers, then character cards, then graph actions.
+- Graph-pending finalizations do not block the next chapter after ledger and character-card updates have applied.
 - Candidate finalization JSON may be edited by humans, so apply must never trust earlier in-memory validation.
 
 ## Editing Guidance
@@ -208,7 +265,9 @@ When changing chapter finalization behavior, preserve these invariants unless th
 - Keep static prompt content in `prompts/agents/*.md` and `prompts/sections/*.md`.
 - Do not reintroduce hardcoded lead/teammate/subagent system prompts in Python unless the spec explicitly requires it.
 - Keep parsing, validation, formatting, and ledger state transitions in `novel_ledgers.py`.
+- Keep outline path validation and brief rendering in `novel_outlines.py`.
 - Keep Neo4j schema, validation, update actions, and context rendering in `novel_graph.py`.
+- Keep base-card parsing, runtime rendering, and reviewed mutation logic in `character_cards.py`.
 - Keep hook trust, matcher, and exit-code semantics in `hook_runtime.py`.
 - Keep chapter completion state, stale checks, and next-chapter guard behavior in `chapter_finalization.py`.
 - Prefer small targeted edits over broad rewrites.
@@ -233,6 +292,18 @@ Run `python -m unittest tests.test_novel_graph -v` after any change to:
 - graph tool registration in `s_full.py`
 - graph-related prompts or schemas
 
+Run `python -m unittest tests.test_novel_outlines -v` after any change to:
+
+- `novel_outlines.py`
+- outline tool registration in `s_full.py`
+- outline-related prompts or schemas
+
+Run `python -m unittest tests.test_character_cards -v` after any change to:
+
+- `character_cards.py`
+- character-card tool registration in `s_full.py`
+- character-card-related prompts or schemas
+
 Run `python -m unittest tests.test_prompt_runtime -v` after any change to:
 
 - `prompt_runtime.py`
@@ -250,7 +321,13 @@ Run `python -m unittest tests.test_chapter_finalization -v` after any change to:
 - `chapter_finalization.py`
 - chapter finalization prompt files
 - finalization REPL command wiring in `s_full.py`
-- ledger or graph dry-run behavior used by finalization
+- ledger, character-card, or graph dry-run behavior used by finalization
+
+Run `python -m unittest tests.test_runtime_logging -v` after any change to:
+
+- `runtime_logging.py`
+- runtime logging wiring in `s_full.py`
+- runtime logging environment toggle behavior
 
 Only run the live Neo4j smoke test when explicitly needed:
 
@@ -280,6 +357,15 @@ For behavior changes, read the matching OpenSpec artifacts before editing code:
 - `openspec/changes/add-prompt-hook-runtime/design.md`
 - `openspec/changes/add-prompt-hook-runtime/specs/agent-runtime/spec.md`
 - `openspec/changes/add-prompt-hook-runtime/tasks.md`
+- `openspec/changes/add-runtime-debug-logging/proposal.md`
+- `openspec/changes/add-runtime-debug-logging/design.md`
+- `openspec/changes/add-runtime-debug-logging/specs/runtime-logging/spec.md`
+- `openspec/changes/add-runtime-debug-logging/tasks.md`
+- `openspec/changes/add-character-card-outline-system/proposal.md`
+- `openspec/changes/add-character-card-outline-system/design.md`
+- `openspec/changes/add-character-card-outline-system/specs/story-outlines/spec.md`
+- `openspec/changes/add-character-card-outline-system/specs/character-cards/spec.md`
+- `openspec/changes/add-character-card-outline-system/tasks.md`
 - `openspec/changes/add-chapter-finalization-gate/proposal.md`
 - `openspec/changes/add-chapter-finalization-gate/design.md`
 - `openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md`
@@ -289,3 +375,8 @@ If ledger behavior changes materially, update spec artifacts alongside the code 
 If graph behavior changes materially, update graph spec artifacts alongside the code instead of letting them drift.
 If prompt/hook runtime behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
 If chapter finalization behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
+If runtime logging behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
+If outline behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
+If character-card behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
+##章末总结命令
+/chapter_done CH-002 chapters/chapter_2.md

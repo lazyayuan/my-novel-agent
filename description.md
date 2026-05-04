@@ -345,3 +345,41 @@ LLM 并不能凭空“猜”出这些 ID，它是通过**配合调用其他工�
 - **路径防逃逸保护**：由于牵扯到物理文件的操作，在底层 `_safe_workspace_path` 函数里严格防御了路径遍历攻击 (Path Traversal)，利用绝对路径解构确保模型无法骗取系统去跨界读取工作目录之外的无关机器文件。
 - **高阶解耦注入**：在管理类中大量设计了利用 Python `Callable` 闭包（如 `LedgerApply`, `GraphApply`）注入底层功能调用的方式。它不生硬死磕单例或全局变量，将具象的业务逻辑（例如怎样与大模型对话拉取信息、怎样调用图引擎落库）进行了层层解耦，完全独立，使得这个核心长流程统筹类完全具备隔离单测验证的能力。
 - **降级包容机制**：内置了 `LEGACY_BASELINE_CHAPTERS = {"CH-001"}` 这个死库配置，硬编码下发针对世界观第一章（通常作为大纲基线）特赦。系统承认 CH-001 即使没有任何配套的 JSON Draft 也能顺利晋级，作为不可撼动的 `legacy_baseline`，避免一切死锁闭环。
+
+## 9. 多 Agent 协作机制 Q&A
+
+**Q1：当前项目的多 Agent 协作做到哪一步了？**
+按照目前实现，分为三种生命周期的 Agent 角色：
+1. **Lead Agent (主控)**：唯一的进程入口（REPL 循环），负责统筹所有任务，且目前仅它支持本地 Hook。
+2. **Subagent (短期子任务 Agent, `s04` 模式)**：即开即用（Spawn -> Work -> Return Summary -> 销毁），主控通过 `task` 工具派发。
+3. **Teammate (常驻队友 Agent, `s09` 模式)**：异步常驻后台（Spawn -> Work -> Idle -> Auto-claim）。主控通过 `spawn_teammate` 工具动态创建。
+通信机制基于本地 Message Bus（消息总线）和 Prompt 动态组装来进行状态协同。其当前的局限是辅助的内存级状态和生命周期会随着主进程的结束而销毁。
+
+**Q2：详细说明 Teammate 常驻队友 Agent 是如何通信的？**
+核心为基于本地文件系统的异步、轮询式消息总线（Message Bus）：
+1. **通信介质**：发送消息时会转成 JSON，写至 `.inbox/{name}.jsonl` 离线文件中。
+2. **队友收信与轮询**：Teammate 在独立的守护线程中运转。在工作和空闲休眠阶段，会周期性读取（并清空）自己的 Inbox信箱，将读取的数据包装为 `user` 角色消息直接追加写入 LLM 对话上下文。
+3. **工具封装**：系统将底层的读写封装成了 `send_message`、`broadcast` 等可调用的工具（Tools）从而赋予了大模型自主发起沟通的能力。
+
+**Q3：Agent 可以自主认领任务吗？**
+完全可以。并且这是底层的亮点：
+1. **LLM 主动认领**：模型具备 `claim_task(task_id)` 工具，可自由调用锁定。
+2. **空闲期自动被动兜底 (Auto-claim)**：即使作为黑盒的 Teammate 进入挂机（idle）状态，其 Python 线程依然会定期扫描 `.tasks/` 共享池。一旦发现 `status == pending` 且无主无阻塞的任务，Python 层会自动替其调用 claim，并抛出带 `<auto-claimed>` 内容的 User Message 强行打断其空闲状态，令其无缝连接去工作。
+
+**Q4：各个 Teammate 有哪些工具，以及定义在哪里呢？**
+Teammate 的可用工具是被硬编码定义在 `s_full.py` 的 `TeammateManager._loop` 方法内，非常独立且精简，总共7个内置工具：
+1. 命令行：`bash`
+2. 文件读写操作：`read_file`, `write_file`, `edit_file`
+3. 内部通信机制：`send_message`
+4. 任务与状态管理：`idle` (休眠), `claim_task` (认领)
+
+**Q5：写小说时，是 Lead Agent 解析指令生成任务，然后由 Teammate 处理吗？**
+是的。通过这套机制达成的主标准流转模式如下：
+1. **主控拆解**：Lead 扮演"主策划"，只接需求发工单，调用 `add_task` 将复杂指令打出成离散的公海子任务。
+2. **队友干活**：Teammate 扮演"车间工人"，通过上游的空闲拉取(Auto-claim) 或单播消息(私信推)主动抢占认领任务。随后利用它身上带的文件工具 (`read_file`, `write_file`) 对小说目录等文件进行实质干预撰写。
+3. **提交与下一轮**：干完后队友将看板标记完毕，再利用私聊发通知通告后续接手人员，自身重新回退 idle。以此拆分上下文规避注意力漫涣。
+
+**Q6：Lead 怎么知道可以分配任务给 Teammate 的？**
+主要依靠模型上下文内的**工具注入（Tool Injections）**和**提示词守则（Dynamic Prompts）**：
+1. LLM 环境内被注入了极其直白的工具对象，例如 `list_teammates`, `spawn_teammate`, `send_message`, `task` 等，它通过阅读工具的 `description` 直接明白了调配权与动作入口。
+2. 此外通过拼入系统法则 (`sections/tasking.md`) ，已经明确告知必须走任务工具进行长线程统御。多点打通之下，不需特殊训练即知道如何对接协作劳动力。

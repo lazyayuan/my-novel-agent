@@ -4,6 +4,8 @@ sections:
   - core
   - novel_ledgers
   - novel_graph
+  - novel_outlines
+  - character_cards
   - tasking
   - skills
   - tool_rules
