@@ -26,6 +26,7 @@ The codebase currently implements:
 - OpenSpec artifacts for the prompt/hook runtime in `openspec/changes/add-prompt-hook-runtime/`
 - OpenSpec artifacts for chapter finalization in `openspec/changes/add-chapter-finalization-gate/`
 - OpenSpec artifacts for runtime logging in `openspec/changes/add-runtime-debug-logging/`
+- OpenSpec artifacts for non-lead runtime logging in `openspec/changes/add-nonlead-runtime-logging/`
 - OpenSpec artifacts for outlines and character cards in `openspec/changes/add-character-card-outline-system/`
 - automated prompt, hook, runtime logging, ledger, graph, and finalization tests in `tests/`
 - automated outline and character-card tests in `tests/`
@@ -114,7 +115,7 @@ Built-in REPL helpers:
 - `/finalize_retry_graph CH-###`
 - `/finalize_skip CH-### <reason>`
 
-Runtime debug logs are written by default to `.logs/session_<timestamp>_<pid>.jsonl` with sensitive-field redaction and long-field truncation.
+Runtime debug logs are written by default to `.logs/session_<timestamp>_<pid>.jsonl` with sensitive-field redaction and long-field truncation. Coverage includes lead-loop events, teammate internals (fixed and generic), subagent internals (`task` tool), and chapter finalization command outcomes.
 
 ## Prompt And Hook Runtime
 
@@ -212,6 +213,7 @@ Draft JSON may also include reviewed `card_actions` for `characters/base/` updat
 - [openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md](openspec/changes/add-neo4j-graph-core/specs/novel-graph/spec.md)
 - [openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md](openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md)
 - [openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md](openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md)
+- [openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md](openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md)
 
 ## Design References
 

@@ -157,6 +157,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - Character base cards are maintained under `characters/base/`; runtime cards are assembled on demand.
 - `.tasks/`, `.team/`, `.transcripts/`, and `.logs/` are runtime support directories.
 - Runtime logs are written to `.logs/session_<timestamp>_<pid>.jsonl` by default.
+- Runtime log coverage includes lead-loop flow, teammate internals (fixed and generic), `task` subagent internals, and chapter finalization command outcomes.
 
 ## Graph Data Notes
 

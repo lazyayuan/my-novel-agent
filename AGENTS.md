@@ -48,6 +48,13 @@ The sixth implemented slice is the fixed three-agent teammate pipeline:
 - role-specific write restrictions for planning and chapter draft paths
 - teammate finalization draft generation without mutation apply
 
+The seventh implemented slice is the non-lead runtime logging extension:
+
+- teammate internal model/tool/lifecycle event logging
+- subagent internal model/tool event logging
+- non-lead payload depth parity with lead logging
+- concurrent logger write serialization for teammate thread safety
+
 The codebase uses:
 
 - `anthropic` for the model client
@@ -133,6 +140,12 @@ The codebase uses:
   - Source of truth for explicit chapter completion, review-before-mutation, guard, and graph retry behavior.
 - `openspec/changes/add-character-card-outline-system/`
   - Source of truth for outline authority, character-card runtime assembly, reviewed card updates, and finalization integration.
+- `openspec/changes/add-fixed-three-agent-pipeline/`
+  - Source of truth for startup-enforced fixed teammates, owner-scoped teammate tasks, and role-specific teammate tool boundaries.
+- `openspec/changes/add-runtime-debug-logging/`
+  - Source of truth for base runtime logging behavior and lead-loop observability.
+- `openspec/changes/add-nonlead-runtime-logging/`
+  - Source of truth for teammate/subagent runtime logging coverage and non-lead payload parity.
 - `design/`
   - Product and architecture notes, including the broader novel-agent vision and future graph/ledger directions.
 
@@ -375,6 +388,14 @@ For behavior changes, read the matching OpenSpec artifacts before editing code:
 - `openspec/changes/add-runtime-debug-logging/design.md`
 - `openspec/changes/add-runtime-debug-logging/specs/runtime-logging/spec.md`
 - `openspec/changes/add-runtime-debug-logging/tasks.md`
+- `openspec/changes/add-fixed-three-agent-pipeline/proposal.md`
+- `openspec/changes/add-fixed-three-agent-pipeline/design.md`
+- `openspec/changes/add-fixed-three-agent-pipeline/specs/agent-runtime/spec.md`
+- `openspec/changes/add-fixed-three-agent-pipeline/tasks.md`
+- `openspec/changes/add-nonlead-runtime-logging/proposal.md`
+- `openspec/changes/add-nonlead-runtime-logging/design.md`
+- `openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md`
+- `openspec/changes/add-nonlead-runtime-logging/tasks.md`
 - `openspec/changes/add-character-card-outline-system/proposal.md`
 - `openspec/changes/add-character-card-outline-system/design.md`
 - `openspec/changes/add-character-card-outline-system/specs/story-outlines/spec.md`

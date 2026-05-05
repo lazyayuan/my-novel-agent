@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Optional
@@ -75,6 +76,49 @@ class RuntimeLoggingTests(unittest.TestCase):
         logger.log("event_two", "repl", {"x": 2})
 
         self.assertTrue(logger._warned)
+
+    def test_concurrent_writes_are_parseable(self):
+        logger = RuntimeLogger(self.root, enabled=True, max_chars=200)
+
+        def writer(idx: int):
+            for j in range(10):
+                logger.log(
+                    "tool_end",
+                    "team",
+                    {"agent_name": f"writer-{idx}", "agent_kind": "teammate", "iteration": j},
+                )
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertTrue(logger.log_path and logger.log_path.exists())
+        lines = logger.log_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(40, len(lines))
+        entries = [json.loads(line) for line in lines]
+        seq_values = [entry["seq"] for entry in entries]
+        self.assertEqual(list(range(1, 41)), sorted(seq_values))
+
+    def test_non_lead_payload_sanitize_and_truncate(self):
+        logger = RuntimeLogger(self.root, enabled=False, max_chars=32)
+        payload = {
+            "agent_name": "writer_agent",
+            "agent_kind": "teammate",
+            "tool_input": {"authHeader": "Bearer demo", "safe": "ok"},
+            "tool_output": "x" * 200,
+            "messages": [{"role": "user", "content": "y" * 120}],
+        }
+
+        cleaned = logger.sanitize(payload)
+
+        self.assertEqual("writer_agent", cleaned["agent_name"])
+        self.assertEqual("teammate", cleaned["agent_kind"])
+        self.assertEqual("[REDACTED]", cleaned["tool_input"]["authHeader"])
+        self.assertEqual("ok", cleaned["tool_input"]["safe"])
+        self.assertIn("[truncated", cleaned["tool_output"])
+        self.assertIn("[truncated", cleaned["messages"][0]["content"])
 
     @staticmethod
     def _restore_env(key: str, value: Optional[str]):

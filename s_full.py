@@ -115,6 +115,36 @@ def log_event(event: str, component: str, data=None):
         LOGGER.log(event, component, data)
 
 
+def build_agent_log_context(
+    agent_name: str,
+    agent_kind: str,
+    *,
+    agent_role: str = None,
+    agent_type: str = None,
+    agent_run_id: str = None,
+    round_index: int = None,
+    prompt_name: str = None,
+    fixed_teammate: bool = None,
+) -> dict:
+    payload = {
+        "agent_name": str(agent_name),
+        "agent_kind": str(agent_kind),
+    }
+    if agent_role is not None:
+        payload["agent_role"] = str(agent_role)
+    if agent_type is not None:
+        payload["agent_type"] = str(agent_type)
+    if agent_run_id is not None:
+        payload["agent_run_id"] = str(agent_run_id)
+    if round_index is not None:
+        payload["round_index"] = int(round_index)
+    if prompt_name is not None:
+        payload["prompt_name"] = str(prompt_name)
+    if fixed_teammate is not None:
+        payload["fixed_teammate"] = bool(fixed_teammate)
+    return payload
+
+
 def snapshot_usage(response) -> dict:
     usage = getattr(response, "usage", None)
     if usage is None:
@@ -436,6 +466,16 @@ class TodoManager:
 
 # === SECTION: subagent (s04) ===
 def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
+    agent_name = f"subagent-{agent_type.lower()}"
+    prompt_name = "subagent_explore" if agent_type == "Explore" else "subagent_general"
+    agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
+    base_log_ctx = build_agent_log_context(
+        agent_name,
+        "subagent",
+        agent_type=agent_type,
+        agent_run_id=agent_run_id,
+        prompt_name=prompt_name,
+    )
     sub_tools = [
         {"name": "bash", "description": "Run command.",
          "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
@@ -457,30 +497,117 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     }
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
-    for _ in range(30):
-        prompt_name = "subagent_explore" if agent_type == "Explore" else "subagent_general"
-        system_prompt = PROMPTS.build(
-            prompt_name,
-            agent_name=f"subagent-{agent_type.lower()}",
-            agent_role=agent_type,
-            team_name=TEAM.config.get("team_name", "default"),
+    termination_reason = "no_response"
+    log_event(
+        "agent_loop_start",
+        "subagent",
+        {**base_log_ctx, "tool_count": len(sub_tools), "max_rounds": 30},
+    )
+    try:
+        for round_index in range(1, 31):
+            round_log_ctx = {**base_log_ctx, "round_index": round_index}
+            system_prompt = PROMPTS.build(
+                prompt_name,
+                agent_name=agent_name,
+                agent_role=agent_type,
+                team_name=TEAM.config.get("team_name", "default"),
+            )
+            log_event(
+                "model_request",
+                "subagent",
+                {
+                    **round_log_ctx,
+                    "model": MODEL,
+                    "message_count": len(sub_msgs),
+                    "messages": sub_msgs,
+                    "system_prompt": system_prompt,
+                    "tool_count": len(sub_tools),
+                },
+            )
+            resp = client.messages.create(
+                model=MODEL,
+                system=system_prompt,
+                messages=sub_msgs,
+                tools=sub_tools,
+                max_tokens=8000,
+            )
+            log_event(
+                "model_response",
+                "subagent",
+                {
+                    **round_log_ctx,
+                    "model": MODEL,
+                    "stop_reason": getattr(resp, "stop_reason", None),
+                    "usage": snapshot_usage(resp),
+                    "content": getattr(resp, "content", None),
+                },
+            )
+            sub_msgs.append({"role": "assistant", "content": resp.content})
+            if resp.stop_reason != "tool_use":
+                termination_reason = "completed"
+                break
+            results = []
+            for b in resp.content:
+                if b.type != "tool_use":
+                    continue
+                tool_started_at = time.time()
+                tool_input = dict(b.input or {})
+                log_event(
+                    "tool_start",
+                    "subagent",
+                    {**round_log_ctx, "tool_name": b.name, "tool_input": tool_input},
+                )
+                status = "ok"
+                output = None
+                try:
+                    h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
+                    output = str(h(**tool_input))
+                except Exception as exc:
+                    status = "error"
+                    output = f"Error: {exc}"
+                    log_event(
+                        "tool_end",
+                        "subagent",
+                        {
+                            **round_log_ctx,
+                            "tool_name": b.name,
+                            "status": status,
+                            "duration_ms": int((time.time() - tool_started_at) * 1000),
+                            "tool_input": tool_input,
+                            "output": output,
+                        },
+                    )
+                    raise
+                log_event(
+                    "tool_end",
+                    "subagent",
+                    {
+                        **round_log_ctx,
+                        "tool_name": b.name,
+                        "status": status,
+                        "duration_ms": int((time.time() - tool_started_at) * 1000),
+                        "tool_input": tool_input,
+                        "output": output,
+                    },
+                )
+                results.append({"type": "tool_result", "tool_use_id": b.id, "content": str(output)[:50000]})
+            sub_msgs.append({"role": "user", "content": results})
+        else:
+            termination_reason = "max_rounds"
+    except Exception as exc:
+        termination_reason = "error"
+        log_event(
+            "agent_loop_error",
+            "subagent",
+            {**base_log_ctx, "error": str(exc)},
         )
-        resp = client.messages.create(
-            model=MODEL,
-            system=system_prompt,
-            messages=sub_msgs,
-            tools=sub_tools,
-            max_tokens=8000,
+        raise
+    finally:
+        log_event(
+            "agent_shutdown",
+            "subagent",
+            {**base_log_ctx, "reason": termination_reason, "had_response": resp is not None},
         )
-        sub_msgs.append({"role": "assistant", "content": resp.content})
-        if resp.stop_reason != "tool_use":
-            break
-        results = []
-        for b in resp.content:
-            if b.type == "tool_use":
-                h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
-                results.append({"type": "tool_result", "tool_use_id": b.id, "content": str(h(**b.input))[:50000]})
-        sub_msgs.append({"role": "user", "content": results})
     if resp:
         return "".join(b.text for b in resp.content if hasattr(b, "text")) or "(no summary)"
     return "(subagent failed)"
@@ -876,88 +1003,247 @@ class TeammateManager:
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
         team_name = self.config["team_name"]
         prompt_name = self._prompt_name_for(name)
+        fixed_teammate = is_fixed_teammate(name)
+        agent_run_id = f"team-{uuid.uuid4().hex[:10]}"
+        base_log_ctx = build_agent_log_context(
+            name,
+            "teammate",
+            agent_role=role,
+            agent_run_id=agent_run_id,
+            prompt_name=prompt_name,
+            fixed_teammate=fixed_teammate,
+        )
         messages = [{"role": "user", "content": prompt or f"You are {name}. Continue your assigned work."}]
         tools = self.tools_for_agent(name)
         skip_work_once = start_in_idle
-        while True:
-            # -- WORK PHASE --
-            if not skip_work_once:
-                for _ in range(50):
-                    inbox = self.bus.read_inbox(name)
-                    for msg in inbox:
-                        if msg.get("type") == "shutdown_request":
+        round_index = 0
+        log_event(
+            "agent_loop_start",
+            "team",
+            {**base_log_ctx, "start_in_idle": bool(start_in_idle), "tool_count": len(tools)},
+        )
+        try:
+            while True:
+                # -- WORK PHASE --
+                if not skip_work_once:
+                    for _ in range(50):
+                        inbox = self.bus.read_inbox(name)
+                        if inbox:
+                            log_event(
+                                "agent_inbox_messages",
+                                "team",
+                                {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
+                            )
+                        for msg in inbox:
+                            if msg.get("type") == "shutdown_request":
+                                self._set_status(name, "shutdown")
+                                log_event(
+                                    "agent_shutdown",
+                                    "team",
+                                    {
+                                        **base_log_ctx,
+                                        "reason": "shutdown_request",
+                                        "phase": "work",
+                                        "request_id": msg.get("request_id"),
+                                    },
+                                )
+                                return
+                            messages.append({"role": "user", "content": json.dumps(msg)})
+                        try:
+                            sys_prompt = PROMPTS.build(
+                                prompt_name,
+                                agent_name=name,
+                                agent_role=role,
+                                team_name=team_name,
+                            )
+                            round_index += 1
+                            round_log_ctx = {**base_log_ctx, "round_index": round_index}
+                            log_event(
+                                "model_request",
+                                "team",
+                                {
+                                    **round_log_ctx,
+                                    "model": MODEL,
+                                    "message_count": len(messages),
+                                    "messages": messages,
+                                    "system_prompt": sys_prompt,
+                                    "tool_count": len(tools),
+                                },
+                            )
+                            response = client.messages.create(
+                                model=MODEL, system=sys_prompt, messages=messages,
+                                tools=tools, max_tokens=8000)
+                            log_event(
+                                "model_response",
+                                "team",
+                                {
+                                    **round_log_ctx,
+                                    "model": MODEL,
+                                    "stop_reason": getattr(response, "stop_reason", None),
+                                    "usage": snapshot_usage(response),
+                                    "content": getattr(response, "content", None),
+                                },
+                            )
+                        except Exception as exc:
                             self._set_status(name, "shutdown")
+                            log_event(
+                                "agent_loop_error",
+                                "team",
+                                {**base_log_ctx, "phase": "work", "error": str(exc)},
+                            )
+                            log_event(
+                                "agent_shutdown",
+                                "team",
+                                {**base_log_ctx, "reason": "model_error"},
+                            )
                             return
-                        messages.append({"role": "user", "content": json.dumps(msg)})
-                    try:
-                        sys_prompt = PROMPTS.build(
-                            prompt_name,
-                            agent_name=name,
-                            agent_role=role,
-                            team_name=team_name,
-                        )
-                        response = client.messages.create(
-                            model=MODEL, system=sys_prompt, messages=messages,
-                            tools=tools, max_tokens=8000)
-                    except Exception:
-                        self._set_status(name, "shutdown")
-                        return
-                    messages.append({"role": "assistant", "content": response.content})
-                    if response.stop_reason != "tool_use":
-                        break
-                    results = []
-                    idle_requested = False
-                    for block in response.content:
-                        if block.type == "tool_use":
+                        messages.append({"role": "assistant", "content": response.content})
+                        if response.stop_reason != "tool_use":
+                            break
+                        results = []
+                        idle_requested = False
+                        for block in response.content:
+                            if block.type != "tool_use":
+                                continue
+                            tool_started_at = time.time()
+                            tool_input = dict(block.input or {})
+                            tool_log_ctx = {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input}
+                            log_event("tool_start", "team", tool_log_ctx)
+                            status = "ok"
                             if block.name == "idle":
                                 idle_requested = True
                                 output = "Entering idle phase."
                             else:
-                                output = self._dispatch_tool(name, block.name, dict(block.input or {}))
+                                try:
+                                    output = self._dispatch_tool(name, block.name, tool_input)
+                                except Exception as exc:
+                                    status = "error"
+                                    output = f"Error: {exc}"
+                                    log_event(
+                                        "tool_end",
+                                        "team",
+                                        {
+                                            **tool_log_ctx,
+                                            "status": status,
+                                            "duration_ms": int((time.time() - tool_started_at) * 1000),
+                                            "output": output,
+                                        },
+                                    )
+                                    self._set_status(name, "shutdown")
+                                    log_event(
+                                        "agent_loop_error",
+                                        "team",
+                                        {
+                                            **base_log_ctx,
+                                            "phase": "work",
+                                            "error": str(exc),
+                                            "tool_name": block.name,
+                                        },
+                                    )
+                                    log_event(
+                                        "agent_shutdown",
+                                        "team",
+                                        {**base_log_ctx, "reason": "tool_error", "tool_name": block.name},
+                                    )
+                                    return
+                            log_event(
+                                "tool_end",
+                                "team",
+                                {
+                                    **tool_log_ctx,
+                                    "status": status,
+                                    "duration_ms": int((time.time() - tool_started_at) * 1000),
+                                    "output": output,
+                                },
+                            )
                             print(f"  [{name}] {block.name}: {str(output)[:120]}")
                             results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
-                    messages.append({"role": "user", "content": results})
-                    if idle_requested:
+                        messages.append({"role": "user", "content": results})
+                        if idle_requested:
+                            break
+                else:
+                    skip_work_once = False
+                # -- IDLE PHASE: poll for messages and unclaimed tasks --
+                self._set_status(name, "idle")
+                log_event("agent_idle_enter", "team", base_log_ctx)
+                resume = False
+                resume_source = None
+                idle_waited = 0
+                while True:
+                    time.sleep(POLL_INTERVAL)
+                    inbox = self.bus.read_inbox(name)
+                    if inbox:
+                        log_event(
+                            "agent_inbox_messages",
+                            "team",
+                            {**base_log_ctx, "phase": "idle", "count": len(inbox), "messages": inbox},
+                        )
+                        for msg in inbox:
+                            if msg.get("type") == "shutdown_request":
+                                self._set_status(name, "shutdown")
+                                log_event(
+                                    "agent_shutdown",
+                                    "team",
+                                    {
+                                        **base_log_ctx,
+                                        "reason": "shutdown_request",
+                                        "phase": "idle",
+                                        "request_id": msg.get("request_id"),
+                                    },
+                                )
+                                return
+                            messages.append({"role": "user", "content": json.dumps(msg)})
+                        resume = True
+                        resume_source = "inbox"
                         break
-            else:
-                skip_work_once = False
-            # -- IDLE PHASE: poll for messages and unclaimed tasks --
-            self._set_status(name, "idle")
-            resume = False
-            idle_waited = 0
-            while True:
-                time.sleep(POLL_INTERVAL)
-                inbox = self.bus.read_inbox(name)
-                if inbox:
-                    for msg in inbox:
-                        if msg.get("type") == "shutdown_request":
-                            self._set_status(name, "shutdown")
-                            return
-                        messages.append({"role": "user", "content": json.dumps(msg)})
-                    resume = True
-                    break
-                task = self._find_auto_claim_task(name)
-                if task:
-                    self.task_mgr.claim(task["id"], name)
-                    # Identity re-injection for compressed contexts
-                    if len(messages) <= 3:
-                        messages.insert(0, {"role": "user", "content":
-                            f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>"})
-                        messages.insert(1, {"role": "assistant", "content": f"I am {name}. Continuing."})
-                    messages.append({"role": "user", "content":
-                        f"<auto-claimed>Task #{task['id']}: {task['subject']}\n{task.get('description', '')}</auto-claimed>"})
-                    messages.append({"role": "assistant", "content": f"Claimed task #{task['id']}. Working on it."})
-                    resume = True
-                    break
-                idle_waited += POLL_INTERVAL
-                if not is_fixed_teammate(name) and idle_waited >= IDLE_TIMEOUT:
-                    break
-            if not resume:
-                if is_fixed_teammate(name):
-                    continue
-                self._set_status(name, "shutdown")
-                return
-            self._set_status(name, "working")
+                    task = self._find_auto_claim_task(name)
+                    if task:
+                        claim_result = self.task_mgr.claim(task["id"], name)
+                        log_event(
+                            "agent_auto_claim",
+                            "team",
+                            {
+                                **base_log_ctx,
+                                "task_id": task.get("id"),
+                                "task_owner": task.get("owner"),
+                                "result": claim_result,
+                            },
+                        )
+                        # Identity re-injection for compressed contexts
+                        if len(messages) <= 3:
+                            messages.insert(0, {"role": "user", "content":
+                                f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>"})
+                            messages.insert(1, {"role": "assistant", "content": f"I am {name}. Continuing."})
+                        messages.append({"role": "user", "content":
+                            f"<auto-claimed>Task #{task['id']}: {task['subject']}\n{task.get('description', '')}</auto-claimed>"})
+                        messages.append({"role": "assistant", "content": f"Claimed task #{task['id']}. Working on it."})
+                        resume = True
+                        resume_source = "auto_claim"
+                        break
+                    idle_waited += POLL_INTERVAL
+                    if not fixed_teammate and idle_waited >= IDLE_TIMEOUT:
+                        break
+                if not resume:
+                    if fixed_teammate:
+                        continue
+                    self._set_status(name, "shutdown")
+                    log_event(
+                        "agent_shutdown",
+                        "team",
+                        {**base_log_ctx, "reason": "idle_timeout", "idle_waited_seconds": idle_waited},
+                    )
+                    return
+                self._set_status(name, "working")
+                log_event(
+                    "agent_idle_resume",
+                    "team",
+                    {**base_log_ctx, "resume_source": resume_source, "idle_waited_seconds": idle_waited},
+                )
+        except Exception as exc:
+            self._set_status(name, "shutdown")
+            log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc)})
+            log_event("agent_shutdown", "team", {**base_log_ctx, "reason": "loop_exception"})
+            return
 
     def list_all(self) -> str:
         if not self.config["members"]: return "No teammates."

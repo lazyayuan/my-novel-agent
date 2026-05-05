@@ -84,7 +84,7 @@ Exit code contract:
 - Enabled by default, disabled by `NOVEL_AGENT_LOG=0|false|off`
 - Supports per-field string truncation via `NOVEL_AGENT_LOG_MAX_CHARS`
 - Redacts sensitive field names containing `token`, `password`, `secret`, `api_key`, `auth`, `authorization`, or `credential`
-- Logs REPL input flow, lead model request/response, lead tool execution, and chapter finalization command outcomes
+- Logs REPL input flow, lead model request/response, lead tool execution, teammate model/tool/lifecycle internals, subagent model/tool internals, and chapter finalization command outcomes
 
 Logging is best-effort and must not crash the REPL when writes fail.
 
@@ -219,6 +219,8 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 - default enablement and env-based disablement
 - recursive payload redaction
 - long-string truncation
+- concurrent write parseability and sequence continuity
+- non-lead payload sanitization and truncation parity
 - write-failure resilience without caller crashes
 
 `tests/test_chapter_finalization.py` covers:

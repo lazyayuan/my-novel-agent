@@ -86,18 +86,18 @@ class RuntimeLogger:
             with self._lock:
                 self._seq += 1
                 seq = self._seq
-            now_epoch = self._now_fn()
-            payload = {
-                "ts": datetime.fromtimestamp(now_epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
-                "epoch_ms": int(now_epoch * 1000),
-                "session_id": self.session_id,
-                "seq": seq,
-                "event": str(event),
-                "component": str(component),
-                "data": self.sanitize(data),
-            }
-            with self.log_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                now_epoch = self._now_fn()
+                payload = {
+                    "ts": datetime.fromtimestamp(now_epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "epoch_ms": int(now_epoch * 1000),
+                    "session_id": self.session_id,
+                    "seq": seq,
+                    "event": str(event),
+                    "component": str(component),
+                    "data": self.sanitize(data),
+                }
+                with self.log_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
         except Exception as exc:  # pragma: no cover - defensive path
             self._warn_once(f"Runtime logging write failed: {exc}")
 
