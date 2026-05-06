@@ -1,0 +1,20 @@
+{
+  "team_name": "default",
+  "members": [
+    {
+      "name": "plan_agent",
+      "role": "planner",
+      "status": "idle"
+    },
+    {
+      "name": "writer_agent",
+      "role": "writer",
+      "status": "idle"
+    },
+    {
+      "name": "finalize_agent",
+      "role": "finalizer",
+      "status": "idle"
+    }
+  ]
+}

@@ -62,16 +62,23 @@ Fixed teammate prompt files:
 - `prompts/agents/plan_agent.md`
 - `prompts/agents/writer_agent.md`
 - `prompts/agents/finalize_agent.md`
+- `prompts/agents/graph_explorer.md` (short-lived specialist subagent profile)
+
+The lead prompt is coordinator-oriented. Lead keeps read-only story context tools, persistent task tools, teammate messaging, inbox review, `TodoWrite`, `load_skill`, and `ask_graph_explorer` for unresolved graph-backed facts. Lead does not receive shell, file-write, direct subagent spawning (`task`), background-command, teammate-spawn, or direct story-state mutation tools.
 
 ## Fixed Three-Agent Workflow
 
-1. Lead creates an owned planning task (`owner=plan_agent`).
-2. `plan_agent` claims only its own owned task and writes chapter outline files under `planning/outlines/chapters/`.
-3. Lead creates an owned writing task (`owner=writer_agent`).
-4. `writer_agent` claims only its own owned task and writes chapter files under `chapters/`.
-5. Lead creates an owned finalization task (`owner=finalize_agent`).
-6. `finalize_agent` runs `draft_chapter_finalization` to produce `planning/finalizations/CH-###.json`.
-7. Human reviews JSON and runs `/finalize_apply CH-###` manually.
+For a request like "write chapter N", the default task chain is:
+
+1. Lead inspects relevant outline, ledger, graph, and character-card context.
+2. Lead creates an owned planning task (`owner=plan_agent`).
+3. `plan_agent` claims only its own owned task and writes chapter outline files under `planning/outlines/chapters/`.
+4. Lead creates an owned writing task (`owner=writer_agent`), usually blocked by the planning task.
+5. `writer_agent` claims only its own owned task and writes chapter files under `chapters/`.
+6. Lead creates an owned finalization task (`owner=finalize_agent`), usually blocked by the writing task.
+7. Any role can use `ask_graph_explorer` when timeline/state/relationship facts remain unclear after direct graph reads.
+8. `finalize_agent` runs `draft_chapter_finalization` to produce `planning/finalizations/CH-###.json`.
+9. Human reviews JSON and runs `/finalize_apply CH-###` manually.
 
 Notes:
 
@@ -110,6 +117,7 @@ python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 python -m unittest tests.test_teammate_policy -v
+python -m unittest tests.test_lead_tool_wiring -v
 ```
 
 Quick manual smoke test:
@@ -140,7 +148,9 @@ Graph smoke test:
 3. Ask the agent to run `init_graph_schema` with `reset_project=true`
 4. Ask the agent to run `import_graph_seed` with `reset_project=true`
 5. Ask for `get_graph_context` for `CH-001`
-6. Confirm the brief includes timeline, events, current states, cognition locks, causal threads, and LedgerRef mappings
+6. Ask for `get_graph_contract` with `detail="summary"` and confirm timeline/boundary notes are present
+7. Ask `ask_graph_explorer` to verify one graph-backed claim and confirm the answer includes evidence labels (`graph-confirmed`, `source-text-only`, or `unknown`)
+8. Confirm the brief includes timeline, events, current states, cognition locks, causal threads, and LedgerRef mappings
 
 Optional automated live smoke test:
 
@@ -165,6 +175,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - Project reset deletes only `GraphNode` nodes with the configured `project_id`.
 - CH-001 graph data is seeded from `graph_seed.py`, including the primary `TL-MAIN` timeline; later chapters use reviewed finalization JSON before graph actions are applied.
 - The REPL intentionally exposes structured graph tools, not raw Cypher mutation tools.
+- Guarded read-only Cypher (`graph_read_cypher`) is available only inside the graph explorer profile.
 
 ## Chapter Finalization Notes
 

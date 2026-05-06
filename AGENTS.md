@@ -43,6 +43,8 @@ The fifth implemented slice is the outline and character-card assembly layer:
 The sixth implemented slice is the fixed three-agent teammate pipeline:
 
 - startup-enforced `plan_agent`, `writer_agent`, and `finalize_agent`
+- narrowed lead coordinator tool surface for routing, context inspection, and teammate verification
+- graph-explorer delegation for uncertain graph-backed facts without exposing raw Cypher to lead or fixed teammates
 - owner-scoped task claiming/updating for fixed teammates
 - role-specific teammate tool lists with no `bash`
 - role-specific write restrictions for planning and chapter draft paths
@@ -54,6 +56,13 @@ The seventh implemented slice is the non-lead runtime logging extension:
 - subagent internal model/tool event logging
 - non-lead payload depth parity with lead logging
 - concurrent logger write serialization for teammate thread safety
+
+The eighth implemented slice is the graph-explorer subagent profile:
+
+- `ask_graph_explorer` as the public delegation tool for lead and fixed teammates
+- dedicated `prompts/agents/graph_explorer.md` specialist prompt
+- guarded read-only `graph_read_cypher` and generated `get_graph_contract(...)`
+- reuse of the existing short-lived subagent loop rather than adding a persistent teammate
 
 The codebase uses:
 
@@ -96,13 +105,15 @@ The codebase uses:
   - Owns base character-card parsing/validation, runtime card rendering, dry-run reviewed update validation, staged card update application, and chapter-scoped evolution history writes.
   - Keep character-card business logic here, not in `s_full.py`.
 - `teammate_policy.py`
-  - Owns fixed teammate role definitions, tool policy, ownership checks, and write-path restrictions.
+  - Owns lead and fixed teammate tool policy, fixed teammate role definitions, ownership checks, and write-path restrictions.
   - Keep fixed pipeline policy here rather than broad inline branching in the teammate loop.
 - `graph_seed.py`
   - Hand-curated CH-001 graph seed data, including the primary `TL-MAIN` timeline.
   - This is deterministic seed data, not an automatic extractor.
 - `prompts/`
   - Committed prompt definitions for lead, fixed teammate, generic teammate, and subagent roles plus reusable prompt sections.
+- `prompts/agents/graph_explorer.md`
+  - Specialist short-lived graph investigation prompt used by `ask_graph_explorer`.
 - `.hooks.example.json`
   - Reference hook config shape for local `.hooks.json`.
 - `tests/test_prompt_runtime.py`
@@ -124,6 +135,8 @@ The codebase uses:
   - Regression suite for JSONL logging, env toggles, recursive redaction, truncation, and write-failure resilience.
 - `tests/test_teammate_policy.py`
   - Regression suite for fixed teammate tool policy, owned task behavior, owner-scoped updates, and write restrictions.
+- `tests/test_lead_tool_wiring.py`
+  - Regression suite for narrowed lead model tool wiring and graph-explorer profile boundaries.
 - `docs/architecture.md`
   - Human-facing summary of the implemented architecture.
 - `docs/runbook.md`
@@ -146,6 +159,10 @@ The codebase uses:
   - Source of truth for base runtime logging behavior and lead-loop observability.
 - `openspec/changes/add-nonlead-runtime-logging/`
   - Source of truth for teammate/subagent runtime logging coverage and non-lead payload parity.
+- `openspec/changes/narrow-lead-to-coordinator/`
+  - Source of truth for the lead coordinator allowlist and fixed-pipeline routing expectations.
+- `openspec/changes/add-graph-explorer-subagent/`
+  - Source of truth for graph-explorer delegation, guarded read-only Cypher, and graph contract rendering.
 - `design/`
   - Product and architecture notes, including the broader novel-agent vision and future graph/ledger directions.
 
@@ -177,6 +194,7 @@ python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 python -m unittest tests.test_teammate_policy -v
+python -m unittest tests.test_lead_tool_wiring -v
 ```
 
 ## Environment and Runtime
@@ -188,6 +206,8 @@ python -m unittest tests.test_teammate_policy -v
 - Graph tools read `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`, and `NEO4J_PROJECT_ID`.
 - Runtime logging reads `NOVEL_AGENT_LOG` and `NOVEL_AGENT_LOG_MAX_CHARS`.
 - Do not hardcode Neo4j passwords in tracked files.
+- The lead model receives only coordinator tools: read-only story context, `ask_graph_explorer`, persistent task board, teammate messaging, inbox, plan approval, `TodoWrite`, and `load_skill`.
+- The lead model does not receive shell, file-write, direct subagent spawning, background-command, teammate-spawn, direct task-claim, idle, guarded read-only Cypher, or story-state mutation tools.
 
 The app creates or uses these support directories:
 
@@ -356,6 +376,12 @@ Run `python -m unittest tests.test_runtime_logging -v` after any change to:
 - runtime logging wiring in `s_full.py`
 - runtime logging environment toggle behavior
 
+Run `python -m unittest tests.test_teammate_policy -v` and `python -m unittest tests.test_lead_tool_wiring -v` after any change to:
+
+- lead tool allowlists or model-call tool selection in `s_full.py`
+- fixed teammate tool policy in `teammate_policy.py`
+- graph-explorer profile wiring or tool exposure boundaries
+
 Only run the live Neo4j smoke test when explicitly needed:
 
 ```powershell
@@ -396,6 +422,15 @@ For behavior changes, read the matching OpenSpec artifacts before editing code:
 - `openspec/changes/add-nonlead-runtime-logging/design.md`
 - `openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md`
 - `openspec/changes/add-nonlead-runtime-logging/tasks.md`
+- `openspec/changes/narrow-lead-to-coordinator/proposal.md`
+- `openspec/changes/narrow-lead-to-coordinator/design.md`
+- `openspec/changes/narrow-lead-to-coordinator/specs/agent-runtime/spec.md`
+- `openspec/changes/narrow-lead-to-coordinator/tasks.md`
+- `openspec/changes/add-graph-explorer-subagent/proposal.md`
+- `openspec/changes/add-graph-explorer-subagent/design.md`
+- `openspec/changes/add-graph-explorer-subagent/specs/agent-runtime/spec.md`
+- `openspec/changes/add-graph-explorer-subagent/specs/novel-graph/spec.md`
+- `openspec/changes/add-graph-explorer-subagent/tasks.md`
 - `openspec/changes/add-character-card-outline-system/proposal.md`
 - `openspec/changes/add-character-card-outline-system/design.md`
 - `openspec/changes/add-character-card-outline-system/specs/story-outlines/spec.md`
@@ -413,5 +448,6 @@ If chapter finalization behavior changes materially, update the corresponding Op
 If runtime logging behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
 If outline behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
 If character-card behavior changes materially, update the corresponding OpenSpec artifacts alongside code.
+If lead coordinator policy or graph-explorer delegation changes materially, update the corresponding agent-runtime and novel-graph OpenSpec artifacts alongside code.
 ##章末总结命令
 /chapter_done CH-002 chapters/chapter_2.md

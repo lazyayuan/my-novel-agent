@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -111,6 +112,23 @@ ACTION_TYPES = {
     "link_ledger_ref",
 }
 
+TIMELINE_NODE_KINDS = ("Timeline", "TimePoint", "TimeSpan")
+TIMELINE_RELATIONSHIP_TYPES = (
+    "HAS_TIMELINE",
+    "HAS_TIMEPOINT",
+    "AT_TIME",
+    "DURING",
+    "VALID_FROM",
+    "VALID_TO",
+    "FORMED_AT",
+    "INVALIDATED_AT",
+    "ESTABLISHED_AT",
+)
+
+READ_ONLY_METADATA_PROCEDURES = ("db.labels", "db.relationshiptypes", "db.propertykeys")
+READ_ONLY_CYPHER_DEFAULT_LIMIT = 25
+READ_ONLY_CYPHER_MAX_LIMIT = 200
+
 FACTUAL_KINDS = NODE_KINDS - {"Hook", "Payoff", "LedgerRef"}
 PROVENANCE_DEFAULTS = {
     "source_chapter": None,
@@ -188,6 +206,34 @@ class NovelGraphStore:
         if reset_project:
             self.reset_project(confirm_project_id=self.project_id)
         return self.update_graph(seed.get("actions", []))
+
+    def get_graph_contract(self, detail: str = "summary") -> Dict[str, Any]:
+        return build_graph_contract(self.project_id, detail=detail)
+
+    def read_cypher(
+        self,
+        cypher: str,
+        params: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        query = _require_text(cypher, "cypher")
+        bounded_limit = _normalize_read_limit(limit)
+        validation = _validate_read_cypher(query, bounded_limit)
+        if validation["requires_scope"]:
+            _require_project_scope(query)
+        bounded_query = _ensure_query_limit(query, bounded_limit)
+        run_params: Dict[str, Any] = dict(params or {})
+        run_params["project_id"] = self.project_id
+        rows = self._run(bounded_query, run_params)
+        if len(rows) > bounded_limit:
+            rows = rows[:bounded_limit]
+        return {
+            "ok": True,
+            "items": rows,
+            "metadata_query": bool(validation["metadata_query"]),
+            "project_id": self.project_id,
+            "limit": bounded_limit,
+        }
 
     def validate_graph_actions(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         """Validate graph update actions without opening a Neo4j session."""
@@ -653,6 +699,42 @@ def render_context_brief(chapter_id: str, sections: Sequence[Tuple[str, List[Dic
     return "\n".join(lines).strip()
 
 
+def build_graph_contract(project_id: str, detail: str = "summary") -> Dict[str, Any]:
+    mode = str(detail or "summary").strip().lower()
+    if mode not in {"summary", "full"}:
+        raise ValueError("detail must be 'summary' or 'full'")
+    contract = {
+        "project_namespace": {
+            "project_id": str(project_id),
+            "required_node_labels": ["GraphNode"],
+            "required_node_fields": ["project_id", "id", "kind", "uid"],
+            "uid_format": "{project_id}:{id}",
+        },
+        "supported": {
+            "node_kinds": sorted(NODE_KINDS),
+            "relationship_types": sorted(RELATIONSHIP_TYPES),
+            "update_ops": sorted(ACTION_TYPES),
+        },
+        "timeline": {
+            "primary_timeline_id": "TL-MAIN",
+            "node_kinds": list(TIMELINE_NODE_KINDS),
+            "relationship_types": list(TIMELINE_RELATIONSHIP_TYPES),
+        },
+        "boundaries": {
+            "evidence_nodes_supported": False,
+            "automatic_extraction_supported": False,
+            "raw_cypher_mutation_tool_exposed": False,
+        },
+    }
+    if mode == "summary":
+        contract["summary"] = (
+            "Use controlled graph updates and project-scoped reads. "
+            "Timeline v1 is TL-MAIN with Timeline/TimePoint/TimeSpan. "
+            "Evidence nodes and automatic extraction are not implemented."
+        )
+    return contract
+
+
 def _row_summary(section: str, row: Dict[str, Any]) -> str:
     if section == "Timeline":
         point = _format_pair(row.get("timepoint_id"), row.get("label") or row.get("calendar_text"))
@@ -779,3 +861,104 @@ def _json_safe(value: Any) -> Any:
     if hasattr(value, "items"):
         return {str(key): _json_safe(item) for key, item in dict(value).items()}
     return str(value)
+
+
+def _normalize_read_limit(limit: Optional[int]) -> int:
+    if limit is None:
+        return READ_ONLY_CYPHER_DEFAULT_LIMIT
+    value = int(limit)
+    if value < 1 or value > READ_ONLY_CYPHER_MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {READ_ONLY_CYPHER_MAX_LIMIT}")
+    return value
+
+
+def _validate_read_cypher(cypher: str, max_limit: int) -> Dict[str, bool]:
+    text = cypher.strip()
+    lowered = _strip_cypher_comments(text).lower()
+    if not lowered:
+        raise ValueError("cypher is required")
+    if ";" in lowered:
+        raise ValueError("read-only cypher rejects multi-statement input")
+    if _contains_blocked_cypher(lowered):
+        raise ValueError("read-only cypher contains blocked write/admin clauses")
+    metadata_query = _is_metadata_query(lowered)
+    if not metadata_query:
+        if " call " in f" {lowered} ":
+            raise ValueError("read-only cypher allows CALL only for metadata discovery procedures")
+        if not _starts_with_read_clause(lowered):
+            raise ValueError("read-only cypher must start with MATCH, OPTIONAL MATCH, WITH, or UNWIND")
+        if " return " not in f" {lowered} ":
+            raise ValueError("read-only cypher must contain RETURN")
+    _validate_query_limit_clause(lowered, max_limit)
+    return {"metadata_query": metadata_query, "requires_scope": not metadata_query}
+
+
+def _ensure_query_limit(cypher: str, limit: int) -> str:
+    lowered = _strip_cypher_comments(cypher).lower()
+    if re.search(r"\blimit\s+\d+\b", lowered):
+        return cypher
+    if re.search(r"\blimit\s+\$", lowered):
+        raise ValueError("parameterized LIMIT is not allowed; use a numeric LIMIT or omit LIMIT")
+    return f"{cypher.rstrip()}\nLIMIT {int(limit)}"
+
+
+def _require_project_scope(cypher: str) -> None:
+    lowered = _strip_cypher_comments(cypher).lower()
+    if "$project_id" not in lowered:
+        raise ValueError("data reads must include $project_id scoping")
+    if "project_id" not in lowered:
+        raise ValueError("data reads must filter graph data by project_id")
+
+
+def _validate_query_limit_clause(lowered: str, max_limit: int) -> None:
+    numeric = re.search(r"\blimit\s+(\d+)\b", lowered)
+    if numeric:
+        value = int(numeric.group(1))
+        if value > max_limit:
+            raise ValueError(f"LIMIT {value} exceeds max {max_limit}")
+    if re.search(r"\blimit\s+\$", lowered):
+        raise ValueError("parameterized LIMIT is not allowed for read-only cypher")
+
+
+def _starts_with_read_clause(lowered: str) -> bool:
+    return lowered.startswith(("match ", "optional match ", "with ", "unwind "))
+
+
+def _is_metadata_query(lowered: str) -> bool:
+    stripped = lowered.lstrip()
+    if not stripped.startswith("call "):
+        return False
+    return any(proc in stripped for proc in READ_ONLY_METADATA_PROCEDURES)
+
+
+def _contains_blocked_cypher(lowered: str) -> bool:
+    blocked_patterns = [
+        r"\bcreate\b",
+        r"\bmerge\b",
+        r"\bset\b",
+        r"\bdelete\b",
+        r"\bdetach\b",
+        r"\bremove\b",
+        r"\bdrop\b",
+        r"\bload\s+csv\b",
+        r"\bforeach\b",
+        r"\bcall\s+dbms\.",
+        r"\bcall\s+apoc\.",
+        r"\bcall\s+db\.(?!labels|relationshiptypes|propertykeys)\w+",
+        r"\bindex\b",
+        r"\bconstraint\b",
+        r"\bcommit\b",
+        r"\brollback\b",
+        r"\bstart\s+transaction\b",
+        r"\bshow\s+transactions\b",
+    ]
+    return any(re.search(pattern, lowered) for pattern in blocked_patterns)
+
+
+def _strip_cypher_comments(cypher: str) -> str:
+    lines = []
+    for raw in cypher.splitlines():
+        if "//" in raw:
+            raw = raw.split("//", 1)[0]
+        lines.append(raw)
+    return "\n".join(lines).strip()

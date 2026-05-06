@@ -20,6 +20,20 @@ This project is currently a single-process Python novel-agent prototype with one
 
 `s_full.py` uses `Path.cwd()` as the workspace root, so it should be run from the repository root.
 
+### Lead Coordinator Boundary
+
+The lead agent is now a coordinator for the fixed novel pipeline instead of a broad coding or writing executor.
+
+Lead model tools are narrowed to:
+
+- story-context reads: outline, ledger brief, graph context, graph lookup, runtime character cards, and graph-explorer delegation (`ask_graph_explorer`)
+- coordination tools: persistent task create/get/update/list, teammate list/message/broadcast, lead inbox, shutdown request, and plan approval
+- local helper tools: `TodoWrite` for short coordination checklists and `load_skill` for procedural knowledge
+
+The lead model does not receive shell, file-write, direct subagent spawning (`task`), background-command, teammate-spawn, direct task-claim, idle, or story-state mutation tools. Registered handlers remain available where already used by teammates, subagents, and host slash commands.
+
+For chapter work, lead should create owned tasks for the fixed teammates and verify progress rather than writing chapter, outline, ledger, character-card, graph, prompt, or runtime files directly.
+
 ### Fixed Teammate Pipeline
 
 The runtime now includes a fixed three-agent novel pipeline:
@@ -42,6 +56,17 @@ Key boundaries:
   - `writer_agent` -> `chapters/`
   - `finalize_agent` -> no `write_file`
 - `finalize_agent` uses `draft_chapter_finalization` to create review JSON and does not apply mutations
+- fixed teammates may call `ask_graph_explorer`, but they do not receive direct `graph_read_cypher`
+
+### Graph Explorer Subagent Profile
+
+The runtime reuses the existing short-lived subagent loop with a named `graph_explorer` profile:
+
+- prompt: `prompts/agents/graph_explorer.md`
+- tools: `graph_read_cypher`, `get_graph_contract`, `get_graph_context`, `lookup_graph`, `read_file`
+- excluded: shell, file writes/edits, graph mutation, teammate/task/background control tools
+
+This keeps graph investigation specialized without introducing a second subagent runtime.
 
 ### Prompt Runtime
 
@@ -141,6 +166,8 @@ Keep outline path rules and brief formatting here rather than in prompts or `s_f
 - graph action preflight validation
 - controlled graph update actions
 - structured lookup
+- graph contract rendering from source-of-truth constants
+- guarded read-only Cypher validation and execution for graph exploration
 - writer-safe context brief rendering
 - main timeline context through `Timeline`, `TimePoint`, and `TimeSpan`
 
@@ -230,6 +257,19 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 - review draft generation and stale hash detection
 - apply, graph-pending, graph retry, and skip flows
 
+`tests/test_teammate_policy.py` covers:
+
+- lead coordinator allowlist expectations
+- fixed teammate role tool policy
+- owned task claim/update behavior
+- role-specific write path restrictions
+
+`tests/test_lead_tool_wiring.py` covers:
+
+- lead model calls using the narrowed lead tool schema list
+- graph explorer profile reuse of the short-lived subagent loop
+- `graph_read_cypher` and `get_graph_contract` staying out of the global lead/fixed teammate tool list
+
 ## Three-Ledger Workflow
 
 The current agent contract is:
@@ -250,7 +290,9 @@ The current graph contract is:
 2. Import deterministic CH-001 seed data with `import_graph_seed(...)`.
 3. Before writing or planning from factual memory, call `get_graph_context(...)`.
 4. Use `lookup_graph(...)` for bounded structured search.
-5. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
+5. Use `get_graph_contract(...)` when schema/relationship/update boundaries are unclear.
+6. Delegate unresolved graph-backed facts through `ask_graph_explorer(...)` when direct reads are not enough.
+7. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
 After chapter finalization, reviewed updates apply in this order:

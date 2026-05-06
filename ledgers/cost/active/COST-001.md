@@ -1,7 +1,7 @@
 ---
 id: COST-001
 created_chapter: CH-001
-last_touched_chapter: CH-001
+last_touched_chapter: CH-002
 graph_refs:
 - 林暮晨
 linked:
@@ -28,3 +28,4 @@ exposure_policy:
 
 ## 操盘记录
 - CH-001：创建。七年来林暮晨用回避和沉默筑起心理防线——不参加同事聚餐、不深入社交、把感情压缩到最小。重逢意味着这道防线必须面对它最脆弱的缺口：苏晚晴。一旦防线动摇，所有被压住的自责、遗憾、恐惧将同时涌出。
+- CH-002：第二章：父亲的电话和童年否定回忆直接冲击林暮晨的心理防线，沉默的根源被揭示。

@@ -59,7 +59,9 @@ from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
 from novel_outlines import get_outline_brief as build_outline_brief
+from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
+from novel_graph import build_graph_contract
 from prompt_runtime import PromptRuntime
 from runtime_logging import RuntimeLogger
 from teammate_policy import can_auto_claim_task
@@ -72,6 +74,7 @@ from teammate_policy import fixed_teammate_role
 from teammate_policy import fixed_teammate_tool_names
 from teammate_policy import fixed_teammate_write_roots
 from teammate_policy import is_fixed_teammate
+from teammate_policy import lead_tool_names
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -324,11 +327,56 @@ def run_lookup_graph(query: dict) -> str:
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
 
+def run_get_graph_contract(detail: str = "summary") -> str:
+    config = GraphConfig.from_env()
+    contract = build_graph_contract(config.project_id, detail=detail)
+    return json.dumps(contract, ensure_ascii=False, indent=2)
+
+
+def run_graph_read_cypher(cypher: str, params: dict = None, limit: int = None) -> str:
+    def work(store: NovelGraphStore):
+        return store.read_cypher(cypher=cypher, params=params or {}, limit=limit)
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
 def run_update_graph(actions: list) -> str:
     def work(store: NovelGraphStore):
         return store.update_graph(actions or [])
 
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_ask_graph_explorer(
+    question: str,
+    current_chapter: str = None,
+    scene_id: str = None,
+    character_ids: list = None,
+    ledger_ids: list = None,
+    context: str = None,
+    source_paths: list = None,
+    max_rows: int = 25,
+) -> str:
+    config = GraphConfig.from_env()
+    packet = {
+        "question": str(question or "").strip(),
+        "anchors": {
+            "current_chapter": current_chapter,
+            "scene_id": scene_id,
+            "character_ids": list(character_ids or []),
+            "ledger_ids": list(ledger_ids or []),
+        },
+        "caller_context": str(context or "").strip(),
+        "source_paths": list(source_paths or []),
+        "max_rows": int(max_rows),
+        "graph_contract_summary": build_graph_contract(config.project_id, detail="summary"),
+    }
+    prompt = (
+        "Graph investigation task packet (JSON). "
+        "Use graph evidence first, then return concise findings and unknowns.\n"
+        f"{json.dumps(packet, ensure_ascii=False, indent=2)}"
+    )
+    return run_subagent(prompt, agent_type="graph_explorer")
 
 
 def apply_graph_actions(actions: list) -> dict:
@@ -465,36 +513,173 @@ class TodoManager:
 
 
 # === SECTION: subagent (s04) ===
+def _subagent_tool_schema(name: str) -> dict:
+    if name == "bash":
+        return {
+            "name": "bash",
+            "description": "Run command.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+        }
+    if name == "read_file":
+        return {
+            "name": "read_file",
+            "description": "Read file.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}},
+                "required": ["path"],
+            },
+        }
+    if name == "write_file":
+        return {
+            "name": "write_file",
+            "description": "Write file.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"],
+            },
+        }
+    if name == "edit_file":
+        return {
+            "name": "edit_file",
+            "description": "Edit file.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        }
+    if name == "graph_read_cypher":
+        return {
+            "name": "graph_read_cypher",
+            "description": "Execute guarded read-only Cypher for graph investigation. Project-scoped data reads are required.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "cypher": {"type": "string"},
+                    "params": {"type": "object"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["cypher"],
+            },
+        }
+    if name == "get_graph_contract":
+        return {
+            "name": "get_graph_contract",
+            "description": "Return graph contract summary/full details: supported node kinds, relationships, update ops, and timeline boundaries.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"detail": {"type": "string", "enum": ["summary", "full"]}},
+            },
+        }
+    if name == "get_graph_context":
+        return {
+            "name": "get_graph_context",
+            "description": "Get a clean graph context brief for chapter writing, including events, states, cognition locks, causal threads, and ledger mappings.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "current_chapter": {"type": "string"},
+                    "scene_id": {"type": "string"},
+                    "character_ids": {"type": "array", "items": {"type": "string"}},
+                    "ledger_ids": {"type": "array", "items": {"type": "string"}},
+                    "max_events": {"type": "integer"},
+                },
+                "required": ["current_chapter"],
+            },
+        }
+    if name == "lookup_graph":
+        return {
+            "name": "lookup_graph",
+            "description": "Run a structured graph lookup by kind, ids, chapter, or text. No raw Cypher.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"query": {"type": "object"}},
+            },
+        }
+    raise ValueError(f"Unknown subagent tool schema: {name}")
+
+
+def _subagent_profile(agent_type: str) -> dict:
+    requested = str(agent_type or "Explore").strip()
+    profiles = {
+        "Explore": {
+            "prompt_name": "subagent_explore",
+            "agent_role": "Explore",
+            "tool_names": ["bash", "read_file"],
+        },
+        "general-purpose": {
+            "prompt_name": "subagent_general",
+            "agent_role": "general-purpose",
+            "tool_names": ["bash", "read_file", "write_file", "edit_file"],
+        },
+        "graph_explorer": {
+            "prompt_name": "graph_explorer",
+            "agent_role": "graph_explorer",
+            "tool_names": [
+                "graph_read_cypher",
+                "get_graph_contract",
+                "get_graph_context",
+                "lookup_graph",
+                "read_file",
+            ],
+        },
+    }
+    return profiles.get(requested, profiles["Explore"])
+
+
+def _subagent_profile_for_prompt_agent(agent_name: str):
+    name = str(agent_name or "").strip().lower()
+    lookup = {
+        "subagent-explore": "Explore",
+        "subagent-general-purpose": "general-purpose",
+        "subagent-graph-explorer": "graph_explorer",
+    }
+    key = lookup.get(name)
+    if not key:
+        return None
+    return _subagent_profile(key)
+
+
 def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
-    agent_name = f"subagent-{agent_type.lower()}"
-    prompt_name = "subagent_explore" if agent_type == "Explore" else "subagent_general"
+    profile = _subagent_profile(agent_type)
+    agent_role = str(profile["agent_role"])
+    prompt_name = str(profile["prompt_name"])
+    sub_tools = [_subagent_tool_schema(name) for name in profile["tool_names"]]
+    sub_handlers = {
+        "bash": lambda **kw: run_bash(kw["command"]),
+        "read_file": lambda **kw: run_read(kw["path"], kw.get("limit")),
+        "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
+        "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
+        "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
+        "get_graph_contract": lambda **kw: run_get_graph_contract(kw.get("detail", "summary")),
+        "get_graph_context": lambda **kw: run_get_graph_context(
+            kw["current_chapter"],
+            kw.get("scene_id"),
+            kw.get("character_ids"),
+            kw.get("ledger_ids"),
+            kw.get("max_events", 10),
+        ),
+        "lookup_graph": lambda **kw: run_lookup_graph(kw.get("query", {})),
+    }
+    agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
     base_log_ctx = build_agent_log_context(
         agent_name,
         "subagent",
-        agent_type=agent_type,
+        agent_type=agent_role,
         agent_run_id=agent_run_id,
         prompt_name=prompt_name,
     )
-    sub_tools = [
-        {"name": "bash", "description": "Run command.",
-         "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-        {"name": "read_file", "description": "Read file.",
-         "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
-    ]
-    if agent_type != "Explore":
-        sub_tools += [
-            {"name": "write_file", "description": "Write file.",
-             "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
-            {"name": "edit_file", "description": "Edit file.",
-             "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
-        ]
-    sub_handlers = {
-        "bash": lambda **kw: run_bash(kw["command"]),
-        "read_file": lambda **kw: run_read(kw["path"]),
-        "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
-        "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
-    }
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
     termination_reason = "no_response"
@@ -509,7 +694,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
             system_prompt = PROMPTS.build(
                 prompt_name,
                 agent_name=agent_name,
-                agent_role=agent_type,
+                agent_role=agent_role,
                 team_name=TEAM.config.get("team_name", "default"),
             )
             log_event(
@@ -519,8 +704,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                     **round_log_ctx,
                     "model": MODEL,
                     "message_count": len(sub_msgs),
-                    "messages": sub_msgs,
-                    "system_prompt": system_prompt,
+                    "recent_messages": sub_msgs[-2:],
+                    "system_prompt_len": len(system_prompt),
                     "tool_count": len(sub_tools),
                 },
             )
@@ -1065,8 +1250,8 @@ class TeammateManager:
                                     **round_log_ctx,
                                     "model": MODEL,
                                     "message_count": len(messages),
-                                    "messages": messages,
-                                    "system_prompt": sys_prompt,
+                                    "recent_messages": messages[-2:],
+                                    "system_prompt_len": len(sys_prompt),
                                     "tool_count": len(tools),
                                 },
                             )
@@ -1309,6 +1494,16 @@ TOOL_HANDLERS = {
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
+    "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
+        kw["question"],
+        kw.get("current_chapter"),
+        kw.get("scene_id"),
+        kw.get("character_ids"),
+        kw.get("ledger_ids"),
+        kw.get("context"),
+        kw.get("source_paths"),
+        kw.get("max_rows", 25),
+    ),
     "load_skill":       lambda **kw: SKILLS.load(kw["name"]),
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
@@ -1362,6 +1557,8 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
     {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}, "agent_type": {"type": "string", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
+    {"name": "ask_graph_explorer", "description": "Delegate uncertain graph-backed facts to a short-lived graph explorer profile with read-only graph tools.",
+     "input_schema": {"type": "object", "properties": {"question": {"type": "string"}, "current_chapter": {"type": "string"}, "scene_id": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "ledger_ids": {"type": "array", "items": {"type": "string"}}, "context": {"type": "string"}, "source_paths": {"type": "array", "items": {"type": "string"}}, "max_rows": {"type": "integer"}}, "required": ["question"]}},
     {"name": "load_skill", "description": "Load specialized knowledge by name.",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     {"name": "compress", "description": "Manually compress conversation context.",
@@ -1400,9 +1597,23 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
 
+def tool_schemas_by_name(tool_names: list) -> list:
+    schema_map = {tool["name"]: tool for tool in TOOLS}
+    return [schema_map[name] for name in tool_names if name in schema_map]
+
+
+def lead_tools() -> list:
+    return tool_schemas_by_name(lead_tool_names())
+
+
 def tools_for_prompt(context: dict = None) -> list:
     ctx = context or {}
     agent_name = str(ctx.get("agent_name", "")).strip()
+    if agent_name == "lead":
+        return lead_tools()
+    subagent_profile = _subagent_profile_for_prompt_agent(agent_name)
+    if subagent_profile:
+        return [_subagent_tool_schema(name) for name in subagent_profile["tool_names"]]
     if is_fixed_teammate(agent_name):
         return TEAM.tools_for_agent(agent_name)
     return TOOLS
@@ -1447,20 +1658,21 @@ def agent_loop(messages: list):
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
         )
+        lead_tool_schemas = lead_tools()
         log_event(
             "model_request",
             "lead_loop",
             {
                 "model": MODEL,
                 "message_count": len(messages),
-                "messages": messages,
-                "system_prompt": system_prompt,
-                "tool_count": len(TOOLS),
+                "recent_messages": messages[-2:],
+                "system_prompt_len": len(system_prompt),
+                "tool_count": len(lead_tool_schemas),
             },
         )
         response = client.messages.create(
             model=MODEL, system=system_prompt, messages=messages,
-            tools=TOOLS, max_tokens=8000,
+            tools=lead_tool_schemas, max_tokens=8000,
         )
         log_event(
             "model_response",

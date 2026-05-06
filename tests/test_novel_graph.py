@@ -121,6 +121,67 @@ class NovelGraphTests(unittest.TestCase):
         self.assertIn("unsupported op", result["errors"][0])
         self.assertEqual([], store.driver.calls)
 
+    def test_graph_contract_includes_supported_vocabulary_and_boundaries(self):
+        store = self.make_store()
+
+        contract = store.get_graph_contract(detail="summary")
+
+        self.assertEqual("test-project", contract["project_namespace"]["project_id"])
+        self.assertIn("GraphNode", contract["project_namespace"]["required_node_labels"])
+        self.assertIn("Timeline", contract["supported"]["node_kinds"])
+        self.assertIn("AT_TIME", contract["supported"]["relationship_types"])
+        self.assertIn("replace_current_state", contract["supported"]["update_ops"])
+        self.assertEqual("TL-MAIN", contract["timeline"]["primary_timeline_id"])
+        self.assertFalse(contract["boundaries"]["evidence_nodes_supported"])
+
+    def test_read_cypher_allows_scoped_data_reads(self):
+        responses = [("MATCH (n:GraphNode", [{"id": "char_lin_muchen"}])]
+        store = self.make_store(responses=responses)
+
+        result = store.read_cypher(
+            "MATCH (n:GraphNode {project_id: $project_id}) RETURN n.id AS id",
+            params={"name_contains": "lin"},
+            limit=10,
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["metadata_query"])
+        self.assertEqual(10, result["limit"])
+        self.assertEqual("char_lin_muchen", result["items"][0]["id"])
+        query_calls = [cypher for cypher, _ in store.driver.calls if cypher != "SESSION"]
+        self.assertTrue(any("LIMIT 10" in cypher for cypher in query_calls))
+        params_calls = [params for cypher, params in store.driver.calls if cypher != "SESSION"]
+        self.assertTrue(any(call.get("project_id") == "test-project" for call in params_calls))
+
+    def test_read_cypher_allows_metadata_queries(self):
+        responses = [("CALL db.labels()", [{"label": "Character"}])]
+        store = self.make_store(responses=responses)
+
+        result = store.read_cypher("CALL db.labels() YIELD label RETURN label", limit=5)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["metadata_query"])
+        self.assertEqual("Character", result["items"][0]["label"])
+
+    def test_read_cypher_rejects_unsafe_or_unscoped_queries(self):
+        store = self.make_store()
+        invalid_queries = [
+            "MATCH (n:GraphNode {project_id: $project_id}) SET n.flag = true RETURN n",
+            "CALL dbms.components() YIELD name RETURN name",
+            "MATCH (n:GraphNode {project_id: $project_id}) RETURN n; MATCH (m) RETURN m",
+            "MATCH (n:GraphNode) RETURN n",
+            "MATCH (n:GraphNode {project_id: $project_id}) RETURN n LIMIT 9999",
+            "MATCH (n:GraphNode {project_id: $project_id}) RETURN n LIMIT $limit",
+        ]
+
+        for query in invalid_queries:
+            with self.subTest(query=query):
+                with self.assertRaises(ValueError):
+                    store.read_cypher(query)
+
+        write_calls = [cypher for cypher, _ in store.driver.calls if cypher != "SESSION"]
+        self.assertEqual([], write_calls)
+
     def test_seed_covers_core_layers_and_ledger_mapping(self):
         actions = CHAPTER_1_GRAPH_SEED["actions"]
         node_kinds = {action["node"]["kind"] for action in actions if action["op"] == "upsert_node"}

@@ -16,10 +16,12 @@ The codebase currently implements:
 - a local runtime debug logger in `runtime_logging.py`
 - a host-enforced chapter finalization gate in `chapter_finalization.py`
 - a fixed three-agent teammate pipeline (`plan_agent`, `writer_agent`, `finalize_agent`) with owned-task routing
+- a narrowed lead coordinator tool surface for routing, context inspection, and teammate verification
 - committed prompt definitions under `prompts/agents/` and `prompts/sections/`
 - a hand-curated CH-001 graph seed in `graph_seed.py`
 - the three-ledger workflow for `desire`, `cost`, and `info_gap`
 - structured graph tools for schema setup, seed import, lookup, controlled updates, main timeline anchors, and writer-safe context briefs
+- a graph-explorer delegation tool (`ask_graph_explorer`) that reuses the short-lived subagent loop with graph-only read tooling
 - OpenSpec artifacts for the implemented change in `openspec/changes/add-three-ledger-loop/`
 - OpenSpec artifacts for the graph core in `openspec/changes/add-neo4j-graph-core/`
 - OpenSpec artifacts for the main timeline layer in `openspec/changes/add-main-timeline-layer/`
@@ -28,6 +30,9 @@ The codebase currently implements:
 - OpenSpec artifacts for runtime logging in `openspec/changes/add-runtime-debug-logging/`
 - OpenSpec artifacts for non-lead runtime logging in `openspec/changes/add-nonlead-runtime-logging/`
 - OpenSpec artifacts for outlines and character cards in `openspec/changes/add-character-card-outline-system/`
+- OpenSpec artifacts for the fixed teammate pipeline in `openspec/changes/add-fixed-three-agent-pipeline/`
+- OpenSpec artifacts for the narrowed lead coordinator in `openspec/changes/narrow-lead-to-coordinator/`
+- OpenSpec artifacts for graph-explorer delegation in `openspec/changes/add-graph-explorer-subagent/`
 - automated prompt, hook, runtime logging, ledger, graph, and finalization tests in `tests/`
 - automated outline and character-card tests in `tests/`
 
@@ -47,6 +52,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `novel_graph.py` - Neo4j graph schema, project reset, action preflight, structured writes, lookup, and context rendering
 - `character_cards.py` - base-card parsing, runtime card assembly, dry-run validation, and reviewed updates
 - `teammate_policy.py` - fixed teammate roles, tool policy, ownership checks, and write path restrictions
+- `prompts/agents/graph_explorer.md` - specialist short-lived graph investigation prompt
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
 - `tests/test_prompt_runtime.py` - prompt assembly and reload regression tests
 - `tests/test_hook_runtime.py` - hook trust, matcher, and result-contract regression tests
@@ -57,6 +63,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `tests/test_character_cards.py` - regression tests for base cards, runtime cards, and reviewed updates
 - `tests/test_chapter_finalization.py` - regression tests for chapter finalization status and apply flow
 - `tests/test_teammate_policy.py` - fixed teammate role policy and ownership/write restriction tests
+- `tests/test_lead_tool_wiring.py` - narrowed lead model tool wiring and graph-explorer boundary tests
 - `docs/architecture.md` - current implemented architecture
 - `docs/runbook.md` - setup, smoke tests, and troubleshooting
 - `design/` - longer-term product and architecture notes
@@ -103,6 +110,16 @@ On startup, the runtime ensures fixed teammates are present and ready:
 - `writer_agent`
 - `finalize_agent`
 
+The lead agent is a coordinator for this fixed pipeline. It can inspect story context, manage persistent tasks, message teammates, read its inbox, approve plans, use `TodoWrite` for short local coordination, use `load_skill` for procedural guidance, and delegate uncertain graph-backed facts through `ask_graph_explorer`. It does not receive shell, file-write, direct subagent spawning (`task`), background-command, teammate-spawn, or story-state mutation tools.
+
+Default chapter work should be routed through owned tasks:
+
+1. Lead creates an owned planning task for `plan_agent`.
+2. Lead creates an owned writing task for `writer_agent`, blocked by planning when needed.
+3. Lead creates an owned finalization-draft task for `finalize_agent`, blocked by writing when needed.
+4. Any role can delegate unresolved graph facts to `ask_graph_explorer` before committing factual claims.
+5. The user reviews the generated finalization JSON and runs `/finalize_apply CH-###`.
+
 Built-in REPL helpers:
 
 - `/compact`
@@ -140,6 +157,7 @@ python -m unittest tests.test_novel_graph -v
 python -m unittest tests.test_character_cards -v
 python -m unittest tests.test_chapter_finalization -v
 python -m unittest tests.test_teammate_policy -v
+python -m unittest tests.test_lead_tool_wiring -v
 ```
 
 Optional live Neo4j smoke test:
@@ -188,6 +206,12 @@ Neo4j graph nodes use a shared `GraphNode` label plus a domain label such as `Ch
 
 The first graph seed covers CH-001, the current ledger set, and the primary `TL-MAIN` timeline with chapter time points. Use `import_graph_seed(reset_project=True)` from the REPL when you want to rebuild this project's graph data.
 
+Graph contract and specialist read workflow:
+
+- `get_graph_contract(detail="summary"|"full")` returns generated graph vocabulary and boundaries.
+- `ask_graph_explorer(...)` delegates to a short-lived graph profile that uses read-only graph tools.
+- guarded `graph_read_cypher` is available only inside the graph explorer profile, not lead/fixed teammate global tool lists.
+
 ## Chapter Finalization
 
 After a chapter file is ready, run:
@@ -214,6 +238,12 @@ Draft JSON may also include reviewed `card_actions` for `characters/base/` updat
 - [openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md](openspec/changes/add-main-timeline-layer/specs/novel-graph/spec.md)
 - [openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md](openspec/changes/add-chapter-finalization-gate/specs/chapter-finalization/spec.md)
 - [openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md](openspec/changes/add-nonlead-runtime-logging/specs/runtime-logging/spec.md)
+- [openspec/changes/add-character-card-outline-system/specs/story-outlines/spec.md](openspec/changes/add-character-card-outline-system/specs/story-outlines/spec.md)
+- [openspec/changes/add-character-card-outline-system/specs/character-cards/spec.md](openspec/changes/add-character-card-outline-system/specs/character-cards/spec.md)
+- [openspec/changes/add-fixed-three-agent-pipeline/specs/agent-runtime/spec.md](openspec/changes/add-fixed-three-agent-pipeline/specs/agent-runtime/spec.md)
+- [openspec/changes/narrow-lead-to-coordinator/specs/agent-runtime/spec.md](openspec/changes/narrow-lead-to-coordinator/specs/agent-runtime/spec.md)
+- [openspec/changes/add-graph-explorer-subagent/specs/agent-runtime/spec.md](openspec/changes/add-graph-explorer-subagent/specs/agent-runtime/spec.md)
+- [openspec/changes/add-graph-explorer-subagent/specs/novel-graph/spec.md](openspec/changes/add-graph-explorer-subagent/specs/novel-graph/spec.md)
 
 ## Design References
 

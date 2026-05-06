@@ -5,6 +5,7 @@ from pathlib import Path
 from prompt_runtime import DYNAMIC_BOUNDARY
 from prompt_runtime import PromptRuntime
 from prompt_runtime import PromptRuntimeError
+from teammate_policy import lead_tool_names
 
 
 class PromptRuntimeTests(unittest.TestCase):
@@ -107,6 +108,50 @@ BODY
 
         prompt = runtime.build("plan_agent", agent_name="plan_agent")
         self.assertIn("plan_agent_tool()", prompt)
+
+    def test_lead_prompt_tools_can_use_narrowed_allowlist(self):
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "lead",
+            """---
+name: lead
+sections: [core]
+dynamic: [tools]
+---
+BODY
+""",
+        )
+        all_names = set(lead_tool_names()) | {"bash", "write_file", "update_graph", "spawn_teammate"}
+        all_tools = [
+            {
+                "name": name,
+                "description": f"{name} description.",
+                "input_schema": {"properties": {}},
+            }
+            for name in sorted(all_names)
+        ]
+
+        def provider(ctx):
+            if ctx.get("agent_name") == "lead":
+                allowed = set(lead_tool_names())
+                return [tool for tool in all_tools if tool["name"] in allowed]
+            return all_tools
+
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=provider,
+            skills_provider=lambda: [],
+        )
+
+        prompt = runtime.build("lead", agent_name="lead")
+
+        self.assertIn("TodoWrite()", prompt)
+        self.assertIn("load_skill()", prompt)
+        self.assertNotIn("bash()", prompt)
+        self.assertNotIn("write_file()", prompt)
+        self.assertNotIn("update_graph()", prompt)
+        self.assertNotIn("spawn_teammate()", prompt)
 
     def test_unknown_placeholder_raises(self):
         self.write_section("core", "CORE {{unknown_token}}")
@@ -219,6 +264,28 @@ Return JSON only.
         self.assertIn("GRAPH RULES", prompt)
         self.assertIn("Return JSON only.", prompt)
         self.assertIn("Role: finalizer", prompt)
+
+    def test_repository_graph_explorer_prompt_includes_hard_graph_guidance(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=repo_root / "prompts",
+            tools_provider=lambda ctx: [
+                {"name": "get_graph_contract", "description": "Contract tool.", "input_schema": {"properties": {}}},
+                {"name": "graph_read_cypher", "description": "Read-only cypher.", "input_schema": {"properties": {}}},
+                {"name": "ask_graph_explorer", "description": "Delegate graph checks.", "input_schema": {"properties": {}}},
+            ],
+            skills_provider=lambda: [],
+        )
+
+        graph_prompt = runtime.build("graph_explorer", agent_name="subagent-graph-explorer", agent_role="graph_explorer")
+        plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
+
+        self.assertIn("graph-confirmed", graph_prompt)
+        self.assertIn("get_graph_contract", graph_prompt)
+        self.assertIn("do not invent node IDs", graph_prompt)
+        self.assertIn("ask_graph_explorer", plan_prompt)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ _FIXED_TEAMMATE_POLICY = {
             "get_ledger_brief",
             "get_graph_context",
             "lookup_graph",
+            "ask_graph_explorer",
             "get_character_cards",
             "send_message",
             "claim_task",
@@ -35,6 +36,7 @@ _FIXED_TEAMMATE_POLICY = {
             "get_character_cards",
             "get_graph_context",
             "lookup_graph",
+            "ask_graph_explorer",
             "send_message",
             "claim_task",
             "task_update",
@@ -50,6 +52,7 @@ _FIXED_TEAMMATE_POLICY = {
             "draft_chapter_finalization",
             "get_ledger_brief",
             "get_graph_context",
+            "ask_graph_explorer",
             "send_message",
             "claim_task",
             "task_update",
@@ -58,6 +61,32 @@ _FIXED_TEAMMATE_POLICY = {
         "write_roots": [],
     },
 }
+
+_LEAD_TOOL_NAMES = [
+    "read_file",
+    "get_ledger_brief",
+    "get_outline_brief",
+    "get_graph_context",
+    "lookup_graph",
+    "ask_graph_explorer",
+    "get_character_cards",
+    "TodoWrite",
+    "load_skill",
+    "task_create",
+    "task_get",
+    "task_update",
+    "task_list",
+    "list_teammates",
+    "send_message",
+    "read_inbox",
+    "broadcast",
+    "shutdown_request",
+    "plan_approval",
+]
+
+
+def lead_tool_names() -> list[str]:
+    return list(_LEAD_TOOL_NAMES)
 
 
 def fixed_teammate_names() -> tuple[str, ...]:

@@ -1,1 +1,1 @@
-You are a coding agent at {{workdir}}. Use tools to solve tasks.
+You are an agent working in {{workdir}}. Use only the tools provided to your current role.
