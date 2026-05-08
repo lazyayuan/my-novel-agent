@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import yaml
 
 from novel_ledgers import parse_chapter_id
 
@@ -31,6 +33,103 @@ def ensure_cards_dir(workdir: Path) -> Path:
 def card_path(workdir: Path, character_id: str) -> Path:
     normalized = parse_character_id(character_id)
     return (cards_root(workdir) / f"{normalized}.md").resolve()
+
+
+def split_card_front_matter(text: str) -> Tuple[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("Character card is missing front matter")
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            return "\n".join(lines[1:index]), "\n".join(lines[index + 1 :])
+    raise ValueError("Character card front matter is not closed")
+
+
+def _read_character_identity(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    try:
+        front_matter_text, _ = split_card_front_matter(path.read_text(encoding="utf-8"))
+        front_matter = yaml.safe_load(front_matter_text) or {}
+        if not isinstance(front_matter, dict):
+            raise ValueError("front matter must be a mapping")
+
+        path_id = parse_character_id(path.stem)
+        card_id = parse_character_id(front_matter.get("id"))
+        if card_id != path_id:
+            raise ValueError(f"front matter id {card_id} does not match filename id {path_id}")
+
+        name = str(front_matter.get("name") or "").strip()
+        if not name:
+            raise ValueError("front matter name is required")
+
+        aliases_raw = front_matter.get("aliases", [])
+        if aliases_raw is None:
+            aliases_raw = []
+        if not isinstance(aliases_raw, list):
+            raise ValueError("front matter aliases must be a list when present")
+
+        aliases = [str(alias).strip() for alias in aliases_raw if str(alias).strip()]
+        return {"id": card_id, "name": name, "aliases": aliases}, None
+    except Exception as exc:
+        return None, f"Skipped character card {path.name}: {exc}"
+
+
+def _character_match_candidate(identity: Dict[str, Any], matched_on: str, matched_value: str) -> Dict[str, str]:
+    return {
+        "id": str(identity["id"]),
+        "name": str(identity["name"]),
+        "matched_on": matched_on,
+        "matched_value": matched_value,
+    }
+
+
+def resolve_character_ids(workdir: Path, names: Iterable[str]) -> Dict[str, Any]:
+    if names is None or isinstance(names, (str, bytes)):
+        raise ValueError("names must be a non-empty list")
+    queries = [str(name or "").strip() for name in names]
+    if not queries:
+        raise ValueError("names is required")
+
+    result: Dict[str, Any] = {
+        "ok": True,
+        "matches": [],
+        "unresolved": [],
+        "ambiguous": [],
+        "warnings": [],
+    }
+    index: Dict[str, List[Dict[str, str]]] = {}
+
+    root = cards_root(workdir)
+    if root.exists():
+        for path in sorted(root.glob("*.md")):
+            identity, warning = _read_character_identity(path)
+            if warning:
+                result["warnings"].append(warning)
+                continue
+            if not identity:
+                continue
+
+            seen_values = set()
+            values = [("name", str(identity["name"]))]
+            values.extend(("alias", str(alias)) for alias in identity.get("aliases", []))
+            for matched_on, matched_value in values:
+                if not matched_value or matched_value in seen_values:
+                    continue
+                seen_values.add(matched_value)
+                index.setdefault(matched_value, []).append(
+                    _character_match_candidate(identity, matched_on, matched_value)
+                )
+
+    for query in queries:
+        candidates = index.get(query, [])
+        if not candidates:
+            result["unresolved"].append({"input": query})
+        elif len(candidates) == 1:
+            result["matches"].append({"input": query, **candidates[0]})
+        else:
+            result["ambiguous"].append({"input": query, "candidates": candidates})
+
+    result["ok"] = not result["unresolved"] and not result["ambiguous"]
+    return result
 
 
 def get_character_cards(

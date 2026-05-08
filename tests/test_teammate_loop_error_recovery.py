@@ -1,0 +1,188 @@
+import ast
+import copy
+import json
+import types
+import unittest
+from pathlib import Path
+
+
+class _ToolUseBlock:
+    def __init__(self, block_id: str, name: str, tool_input: dict):
+        self.type = "tool_use"
+        self.id = block_id
+        self.name = name
+        self.input = tool_input
+
+
+class _TextBlock:
+    def __init__(self, text: str):
+        self.type = "text"
+        self.text = text
+
+
+class _Response:
+    def __init__(self, stop_reason: str, content: list):
+        self.stop_reason = stop_reason
+        self.content = content
+        self.usage = None
+
+
+class _FakeMessages:
+    def __init__(self, responses: list):
+        self._responses = list(responses)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(copy.deepcopy(kwargs))
+        if not self._responses:
+            raise AssertionError("No prepared response left for client.messages.create")
+        return self._responses.pop(0)
+
+
+class _FakeClient:
+    def __init__(self, responses: list):
+        self.messages = _FakeMessages(responses)
+
+
+class _FakeBus:
+    def __init__(self, inbox_sequences: list):
+        self._inbox_sequences = list(inbox_sequences)
+
+    def read_inbox(self, name: str):
+        if self._inbox_sequences:
+            return self._inbox_sequences.pop(0)
+        return []
+
+
+class _FakeTeammateSelf:
+    def __init__(self, bus, dispatch_impl):
+        self.config = {"team_name": "default"}
+        self.bus = bus
+        self._dispatch_impl = dispatch_impl
+        self.status_transitions = []
+
+    def _prompt_name_for(self, name: str) -> str:
+        return "teammate"
+
+    def tools_for_agent(self, name: str) -> list:
+        return [{"name": "bash"}]
+
+    def _set_status(self, name: str, status: str):
+        self.status_transitions.append((name, status))
+
+    def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
+        return self._dispatch_impl(name, tool_name, tool_input)
+
+    def _find_auto_claim_task(self, name: str):
+        return None
+
+
+def _load_teammate_loop_func(globals_dict: dict):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "s_full.py").read_text(encoding="utf-8")
+    module = ast.parse(source, filename="s_full.py")
+    teammate_cls = next(
+        node for node in module.body if isinstance(node, ast.ClassDef) and node.name == "TeammateManager"
+    )
+    loop_node = next(
+        node for node in teammate_cls.body if isinstance(node, ast.FunctionDef) and node.name == "_loop"
+    )
+    fragment = ast.Module(body=[loop_node], type_ignores=[])
+    code = compile(fragment, filename="s_full.py", mode="exec")
+    namespace = dict(globals_dict)
+    exec(code, namespace)
+    return namespace["_loop"]
+
+
+class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
+    def _base_globals(self, client_obj, events: list):
+        return {
+            "is_fixed_teammate": lambda _name: False,
+            "build_agent_log_context": lambda *args, **kwargs: {"agent_name": "worker-1"},
+            "log_event": lambda event, component, payload: events.append((event, component, payload)),
+            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "teammate system prompt"),
+            "client": client_obj,
+            "MODEL": "test-model",
+            "snapshot_usage": lambda _resp: {},
+            "json": json,
+            "time": __import__("time"),
+            "uuid": __import__("uuid"),
+            "POLL_INTERVAL": 0,
+            "IDLE_TIMEOUT": 0,
+        }
+
+    def test_teammate_tool_error_is_returned_and_work_continues(self):
+        responses = [
+            _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "bad"})]),
+            _Response("end_turn", [_TextBlock("继续完成")]),
+        ]
+        client_obj = _FakeClient(responses)
+        events = []
+        call_count = {"n": 0}
+
+        def dispatch_impl(_name, _tool_name, _tool_input):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                raise RuntimeError("boom")
+            return "ok"
+
+        bus = _FakeBus(
+            [
+                [],
+                [],
+                [{"type": "shutdown_request", "request_id": "req-1"}],
+            ]
+        )
+        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
+        loop_func = _load_teammate_loop_func(self._base_globals(client_obj, events))
+
+        loop_func(fake_self, "worker-1", "writer", "do work", False)
+
+        self.assertEqual(2, len(client_obj.messages.calls))
+        second_call_messages = client_obj.messages.calls[1]["messages"]
+        tool_result_items = second_call_messages[-1]["content"]
+        self.assertEqual(1, len(tool_result_items))
+        self.assertEqual("tool_result", tool_result_items[0]["type"])
+        self.assertEqual("tool-1", tool_result_items[0]["tool_use_id"])
+        self.assertIn("Error: boom", tool_result_items[0]["content"])
+        self.assertTrue(tool_result_items[0].get("is_error"))
+        self.assertFalse(
+            any(
+                event_name == "agent_shutdown" and payload.get("reason") == "tool_error"
+                for event_name, _component, payload in events
+            )
+        )
+
+    def test_teammate_shutdown_after_more_than_five_tool_errors(self):
+        responses = [
+            _Response("tool_use", [_ToolUseBlock(f"tool-{idx}", "bash", {"command": f"cmd-{idx}"})])
+            for idx in range(1, 7)
+        ]
+        client_obj = _FakeClient(responses)
+        events = []
+
+        def dispatch_impl(_name, _tool_name, _tool_input):
+            raise RuntimeError("boom")
+
+        bus = _FakeBus([[] for _ in range(10)])
+        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
+        loop_func = _load_teammate_loop_func(self._base_globals(client_obj, events))
+
+        loop_func(fake_self, "worker-1", "writer", "do work", False)
+
+        self.assertEqual(6, len(client_obj.messages.calls))
+        error_tool_logs = [
+            payload
+            for event_name, _component, payload in events
+            if event_name == "tool_end" and payload.get("status") == "error"
+        ]
+        self.assertEqual(6, len(error_tool_logs))
+        shutdown_events = [
+            payload for event_name, _component, payload in events if event_name == "agent_shutdown"
+        ]
+        self.assertTrue(shutdown_events)
+        self.assertEqual("tool_error_limit_exceeded", shutdown_events[-1]["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

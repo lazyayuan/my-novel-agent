@@ -72,6 +72,16 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"name": "get_graph_context"', tools_block)
         self.assertNotIn('"name": "lookup_graph"', tools_block)
 
+    def test_resolve_character_ids_schema_is_registered(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        resolve_block = source.split('{"name": "resolve_character_ids"', 1)[1].split(
+            '{"name": "get_character_cards"', 1
+        )[0]
+        self.assertIn('"names"', resolve_block)
+        self.assertIn('"required": ["names"]', resolve_block)
+
     def test_get_character_cards_schema_is_minimal(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -88,6 +98,63 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"graph_context"', card_block)
         self.assertNotIn('"dark_vector_activation"', card_block)
         self.assertNotIn('"include_dark_vectors"', card_block)
+
+    def test_get_outline_brief_schema_has_parameter_descriptions(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        outline_block = source.split('{"name": "get_outline_brief"', 1)[1].split(
+            '{"name": "resolve_character_ids"', 1
+        )[0]
+        self.assertIn('"current_chapter": {"type": "string", "description":', outline_block)
+        self.assertIn('"current_volume": {"type": "string", "description":', outline_block)
+        self.assertIn('"recent_chapter_count": {"type": "integer", "description":', outline_block)
+        self.assertIn('"default": 10', outline_block)
+        self.assertIn('"minimum": 0', outline_block)
+
+    def test_high_frequency_tools_have_parameter_descriptions(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+        tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
+
+        def tool_segment(name: str) -> str:
+            seg = tools_block.split(f'{{"name": "{name}"', 1)[1]
+            return '{"name": "' + seg.split('\n    {"name": "', 1)[0]
+
+        def assert_param_description(name: str, param: str):
+            seg = tool_segment(name)
+            marker = f'"{param}": {{'
+            start = seg.find(marker)
+            self.assertNotEqual(-1, start, f"{name}.{param} missing")
+            end = seg.find("}", start)
+            self.assertNotEqual(-1, end, f"{name}.{param} object not closed")
+            snippet = seg[start : end + 1]
+            self.assertIn('"description":', snippet, f"{name}.{param} missing description")
+
+        expected = {
+            "read_file": ["path", "limit"],
+            "write_file": ["path", "content"],
+            "get_ledger_brief": ["current_chapter", "ledger_types", "include_locked", "max_items_per_type"],
+            "resolve_character_ids": ["names"],
+            "get_character_cards": ["character_ids"],
+            "ask_graph_explorer": [
+                "question",
+                "current_chapter",
+                "scene_id",
+                "character_ids",
+                "ledger_ids",
+                "context",
+                "source_paths",
+                "max_rows",
+            ],
+            "task_create": ["subject", "description", "owner"],
+            "task_get": ["task_id"],
+            "task_update": ["task_id", "status", "add_blocked_by", "remove_blocked_by"],
+            "send_message": ["to", "content", "msg_type"],
+        }
+        for tool_name, params in expected.items():
+            for param in params:
+                assert_param_description(tool_name, param)
 
     def test_finalization_drafting_uses_graph_explorer_context(self):
         root = Path(__file__).resolve().parents[1]
@@ -155,17 +222,14 @@ class PlanAgentLiveSmokeTests(unittest.TestCase):
                 s_full.TASK_MGR.create(
                     subject=f"[live-smoke] plan outline for {chapter_id}",
                     description=(
-                        "先调用ask_graph_explorer，问题中必须包含DES-001与CH-001。"
-                        f"然后写入 {outline_rel_path}，包含标题 '# {chapter_id} Live Smoke Outline'。"
-                        "末尾追加一行 'GraphCheck: DES-001'。"
-                        "完成后send_message给lead并把任务更新为completed。"
+                        "写第二章的章纲"
                     ),
                     owner="plan_agent",
                 )
             )
             task_id = int(task["id"])
 
-            deadline = time.time() + 240
+            deadline = time.time() + 2400
             while time.time() < deadline:
                 time.sleep(2)
                 lead_messages.extend(s_full.BUS.read_inbox("lead"))

@@ -64,13 +64,13 @@ Fixed teammate prompt files:
 - `prompts/agents/finalize_agent.md`
 - `prompts/agents/graph_explorer.md` (short-lived specialist subagent profile)
 
-The lead prompt is coordinator-oriented. Lead keeps read-only story context tools, persistent task tools, teammate messaging, inbox review, `TodoWrite`, `load_skill`, and `ask_graph_explorer` for unresolved graph-backed facts. Lead does not receive shell, file-write, direct subagent spawning (`task`), background-command, teammate-spawn, or direct story-state mutation tools.
+The lead prompt is coordinator-oriented. Lead keeps read-only story context tools, `resolve_character_ids` for Chinese-name to character-ID lookup, persistent task tools, teammate messaging, inbox review, `TodoWrite`, `load_skill`, and `ask_graph_explorer` for unresolved graph-backed facts. Lead does not receive shell, file-write, direct subagent spawning (`task`), background-command, teammate-spawn, or direct story-state mutation tools.
 
 ## Fixed Three-Agent Workflow
 
 For a request like "write chapter N", the default task chain is:
 
-1. Lead inspects relevant outline, ledger, graph explorer, and character-card context.
+1. Lead inspects relevant outline, ledger, graph explorer, and character-card context, resolving Chinese character names with `resolve_character_ids` when needed.
 2. Lead creates an owned planning task (`owner=plan_agent`).
 3. `plan_agent` claims only its own owned task and writes chapter outline files under `planning/outlines/chapters/`.
 4. Lead creates an owned writing task (`owner=writer_agent`), usually blocked by the planning task.
@@ -163,6 +163,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - `ledgers/` is project data, not just disposable runtime output.
 - Story outline markdown is maintained under canonical `planning/outlines/` paths only.
 - Character base cards are maintained under `characters/base/` and read as author-maintained raw Markdown.
+- Character card front matter may include optional `aliases`; `resolve_character_ids` matches exact `name` and `aliases` values only.
 - Existing `Dark Vectors` wording in role cards is plain Markdown content; the runtime does not activate or validate it.
 - `.tasks/`, `.team/`, `.transcripts/`, and `.logs/` are runtime support directories.
 - Runtime logs are written to `.logs/session_<timestamp>_<pid>.jsonl` by default.

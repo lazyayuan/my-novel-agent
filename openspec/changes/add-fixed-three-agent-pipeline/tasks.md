@@ -15,6 +15,7 @@
 - [x] Add owner-scoped teammate `task_update` dispatch.
 - [x] Add owner-aware `claim_task` permission checks for fixed teammates.
 - [x] Add fixed teammate role-specific tool selection with no `bash`.
+- [x] Add `resolve_character_ids` to fixed teammate role-specific read tools.
 - [x] Enforce role-specific `write_file` path restrictions in teammate dispatch.
 - [x] Add `draft_chapter_finalization` teammate tool backed by existing chapter finalization draft behavior.
 - [x] Keep role definitions, tool policy, ownership checks, and write restrictions factored into clear, extensible helpers rather than broad inline branching.

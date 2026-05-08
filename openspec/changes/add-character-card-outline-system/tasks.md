@@ -12,12 +12,14 @@
 - [x] 2.3 Implement runtime card rendering from base cards, chapter outline context, ledger brief, graph context, and optional dark-vector activation.
 - [x] 2.4 Implement `validate_character_card_updates(...)` and `update_character_cards(...)` with staged writes, `add` and `update` actions, and chapter-scoped evolution records.
 - [x] 2.5 Add `tests/test_character_cards.py` for valid/invalid cards, runtime rendering, dark-vector constraints, dry-run validation, staged update success, and invalid-batch no-mutation behavior.
+- [x] 2.6 Add exact `resolve_character_ids(...)` lookup for front matter `name` and optional `aliases`, including unresolved, ambiguous, and invalid-card warning behavior.
 
 ## 3. Runtime Wiring
 
 - [x] 3.1 Register lead tools for `get_outline_brief`, `get_character_cards`, `validate_character_card_updates`, and `update_character_cards` in `s_full.py`.
 - [x] 3.2 Add prompt section guidance for outline and character-card usage without hardcoding story-specific content.
 - [x] 3.3 Keep `s_full.py` as orchestration only; route parsing, validation, rendering, and mutations through the new domain modules.
+- [x] 3.4 Register `resolve_character_ids` as a read-only story-context tool for lead and fixed teammates.
 
 ## 4. Chapter Finalization Integration
 
@@ -34,3 +36,4 @@
 - [x] 5.3 Run `python -m unittest tests.test_character_cards -v`.
 - [x] 5.4 Run `python -m unittest tests.test_chapter_finalization -v`.
 - [x] 5.5 Run `python -m unittest tests.test_prompt_runtime -v`.
+- [x] 5.6 Update docs and OpenSpec for `resolve_character_ids` and optional card `aliases`.

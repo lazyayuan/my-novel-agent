@@ -30,6 +30,7 @@ The same allowlist SHALL be used for both dynamic prompt tool rendering and the 
 - **GIVEN** the lead agent calls the model
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include context inspection tools
+- **AND** it SHALL include exact character-name/alias ID resolution
 - **AND** graph-backed fact inspection SHALL be routed through `ask_graph_explorer`
 - **AND** it SHALL include task-board, teammate messaging, inbox, shutdown request, and plan approval tools
 - **AND** it SHALL include `TodoWrite` and `load_skill`.

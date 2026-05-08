@@ -11,6 +11,27 @@ The system SHALL support human-editable Markdown base cards for important charac
 - **WHEN** a base card is missing required identity fields or required writing-behavior sections
 - **THEN** the system SHALL return a validation error and SHALL NOT use that card for runtime assembly.
 
+### Requirement: Character name to ID resolution
+The system SHALL provide a read-only lookup that resolves exact Chinese character names and aliases to base-card character IDs.
+
+#### Scenario: Resolve a character name
+- **WHEN** a caller provides a Chinese character name matching base-card front matter `name`
+- **THEN** the system SHALL return the matching `characters/base/<character_id>.md` ID.
+
+#### Scenario: Resolve a character alias
+- **WHEN** a caller provides a value matching an optional base-card front matter `aliases` entry
+- **THEN** the system SHALL return the matching character ID.
+
+#### Scenario: Report unresolved or ambiguous names
+- **WHEN** a supplied name is not found or maps to multiple cards
+- **THEN** the system SHALL report it in `unresolved` or `ambiguous`
+- **AND** it SHALL NOT guess a character ID.
+
+#### Scenario: Skip invalid cards during lookup
+- **WHEN** a base-card file has missing or invalid front matter
+- **THEN** lookup SHALL continue for other cards
+- **AND** the result SHALL include a warning.
+
 ### Requirement: Runtime character card assembly
 The system SHALL render chapter-specific runtime character cards from base cards and current planning context.
 

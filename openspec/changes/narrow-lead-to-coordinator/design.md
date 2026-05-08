@@ -23,6 +23,7 @@ Lead tools:
 - `get_ledger_brief`
 - `get_outline_brief`
 - `ask_graph_explorer`
+- `resolve_character_ids`
 - `get_character_cards`
 - `TodoWrite`
 - `load_skill`
@@ -69,7 +70,7 @@ Remove coding identity from shared prompt sections. The shared base prompt shoul
 Lead prompt responsibilities:
 
 - Interpret the user's request and identify the next fixed-pipeline step.
-- Read outline, ledger, graph explorer, and character-card context when it materially improves routing or verification.
+- Read outline, ledger, graph explorer, character-name resolution, and character-card context when it materially improves routing or verification.
 - Create owned tasks for `plan_agent`, `writer_agent`, and `finalize_agent`.
 - Use `blockedBy` dependencies when a writing task depends on a planning task or finalization depends on writing.
 - Message teammates with concise acceptance criteria and relevant context.
@@ -83,7 +84,7 @@ Tasking prompt guidance should be role-appropriate. Lead guidance should mention
 For a user request like "write chapter N", the lead should default to:
 
 1. Determine `CH-###`, chapter path, and volume when possible from the request and existing outline files.
-2. Read relevant outline, ledger, graph explorer, and character-card context.
+2. Read relevant outline, ledger, graph explorer, character-name resolution, and character-card context.
 3. Create a planning task owned by `plan_agent`.
 4. Create a writing task owned by `writer_agent` with `blockedBy` set to the planning task id.
 5. Create a finalization draft task owned by `finalize_agent` with `blockedBy` set to the writing task id.

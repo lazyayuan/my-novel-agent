@@ -7,6 +7,7 @@
 ## Runtime Implementation
 
 - [x] Add a centralized lead tool allowlist containing only the coordinator tools defined in this change.
+- [x] Include `resolve_character_ids` in the lead story-context allowlist.
 - [x] Use the lead allowlist for the dynamic tool section in the lead system prompt.
 - [x] Use the same lead allowlist for the lead `client.messages.create(... tools=...)` call.
 - [x] Keep existing registered tool handlers available for teammates, subagents, and host commands where already supported.

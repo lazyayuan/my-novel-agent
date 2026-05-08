@@ -117,6 +117,7 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 - **GIVEN** `plan_agent` calls the model
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include outline, ledger, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for planning
+- **AND** it SHALL include exact character-name/alias ID resolution
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Writer agent tools
@@ -124,6 +125,7 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 - **GIVEN** `writer_agent` calls the model
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include outline, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for drafting
+- **AND** it SHALL include exact character-name/alias ID resolution
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Finalize agent tools
@@ -131,6 +133,7 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 - **GIVEN** `finalize_agent` calls the model
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include `draft_chapter_finalization`
+- **AND** it SHALL include exact character-name/alias ID resolution for reviewed context lookup
 - **AND** it SHALL NOT include `write_file`, `update_ledgers`, `update_character_cards`, or `update_graph`.
 
 ### Requirement: Role-Restricted File Writes

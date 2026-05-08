@@ -37,7 +37,9 @@ Canonical outline reads only use `planning/outlines/` paths. Existing `planning/
 
 ### 2. Character cards use base Markdown plus runtime assembly
 
-Base cards live under `characters/base/<character_id>.md`. Each card has YAML front matter for stable identity and Markdown sections for writing behavior. Required content includes: identity, narrative function, core desire, hidden need, wound/fear, decision rules, mask/private agenda, dark vectors, voice samples, forbidden voice, relationship vectors, and evolution log.
+Base cards live under `characters/base/<character_id>.md`. Each card has YAML front matter for stable identity and Markdown sections for writing behavior. Required content includes: identity, narrative function, core desire, hidden need, wound/fear, decision rules, mask/private agenda, dark vectors, voice samples, forbidden voice, relationship vectors, and evolution log. Front matter may also include optional `aliases` for exact nickname/common-name lookup.
+
+`resolve_character_ids` scans base-card front matter and resolves exact `name`/`aliases` values to the file-backed character ID used by `get_character_cards` and graph-explorer `character_ids`. It reports unresolved and ambiguous inputs instead of fuzzy matching or guessing.
 
 Runtime cards are rendered on demand and are not persisted by default. The renderer combines:
 

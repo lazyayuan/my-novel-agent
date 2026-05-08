@@ -49,6 +49,7 @@ from queue import Queue
 
 from anthropic import Anthropic
 from character_cards import get_character_cards as build_character_cards
+from character_cards import resolve_character_ids as build_character_id_resolution
 from character_cards import update_character_cards as apply_character_card_updates
 from character_cards import validate_character_card_updates as preview_character_card_updates
 from chapter_finalization import ChapterFinalizationError
@@ -238,6 +239,11 @@ def run_get_outline_brief(current_chapter: str, current_volume: str = None,
         current_volume=current_volume,
         recent_chapter_count=recent_chapter_count,
     )
+
+
+def run_resolve_character_ids(names: list) -> str:
+    result = build_character_id_resolution(WORKDIR, names=names)
+    return json.dumps(result, ensure_ascii=False, indent=2)
 
 
 def run_get_character_cards(character_ids: list) -> str:
@@ -602,6 +608,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
     termination_reason = "no_response"
+    tool_error_count = 0
+    max_tool_errors = 5
     log_event(
         "agent_loop_start",
         "subagent",
@@ -663,25 +671,15 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                 )
                 status = "ok"
                 output = None
+                tool_exc = None
                 try:
                     h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
                     output = str(h(**tool_input))
                 except Exception as exc:
                     status = "error"
+                    tool_error_count += 1
+                    tool_exc = exc
                     output = f"Error: {exc}"
-                    log_event(
-                        "tool_end",
-                        "subagent",
-                        {
-                            **round_log_ctx,
-                            "tool_name": b.name,
-                            "status": status,
-                            "duration_ms": int((time.time() - tool_started_at) * 1000),
-                            "tool_input": tool_input,
-                            "output": output,
-                        },
-                    )
-                    raise
                 log_event(
                     "tool_end",
                     "subagent",
@@ -694,7 +692,19 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                         "output": output,
                     },
                 )
-                results.append({"type": "tool_result", "tool_use_id": b.id, "content": str(output)[:50000]})
+                tool_result = {
+                    "type": "tool_result",
+                    "tool_use_id": b.id,
+                    "content": str(output)[:50000],
+                }
+                if status == "error":
+                    tool_result["is_error"] = True
+                results.append(tool_result)
+                if tool_exc is not None and tool_error_count > max_tool_errors:
+                    raise RuntimeError(
+                        f"Subagent tool failures exceeded limit ({max_tool_errors}). "
+                        f"Last error from {b.name}: {tool_exc}"
+                    ) from tool_exc
             sub_msgs.append({"role": "user", "content": results})
         else:
             termination_reason = "max_rounds"
@@ -1121,10 +1131,17 @@ class TeammateManager:
         tools = self.tools_for_agent(name)
         skip_work_once = start_in_idle
         round_index = 0
+        tool_error_count = 0
+        max_tool_errors = 5
         log_event(
             "agent_loop_start",
             "team",
-            {**base_log_ctx, "start_in_idle": bool(start_in_idle), "tool_count": len(tools)},
+            {
+                **base_log_ctx,
+                "start_in_idle": bool(start_in_idle),
+                "tool_count": len(tools),
+                "max_tool_errors": max_tool_errors,
+            },
         )
         try:
             while True:
@@ -1214,6 +1231,7 @@ class TeammateManager:
                             tool_log_ctx = {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input}
                             log_event("tool_start", "team", tool_log_ctx)
                             status = "ok"
+                            tool_exc = None
                             if block.name == "idle":
                                 idle_requested = True
                                 output = "Entering idle phase."
@@ -1222,34 +1240,9 @@ class TeammateManager:
                                     output = self._dispatch_tool(name, block.name, tool_input)
                                 except Exception as exc:
                                     status = "error"
+                                    tool_error_count += 1
+                                    tool_exc = exc
                                     output = f"Error: {exc}"
-                                    log_event(
-                                        "tool_end",
-                                        "team",
-                                        {
-                                            **tool_log_ctx,
-                                            "status": status,
-                                            "duration_ms": int((time.time() - tool_started_at) * 1000),
-                                            "output": output,
-                                        },
-                                    )
-                                    self._set_status(name, "shutdown")
-                                    log_event(
-                                        "agent_loop_error",
-                                        "team",
-                                        {
-                                            **base_log_ctx,
-                                            "phase": "work",
-                                            "error": str(exc),
-                                            "tool_name": block.name,
-                                        },
-                                    )
-                                    log_event(
-                                        "agent_shutdown",
-                                        "team",
-                                        {**base_log_ctx, "reason": "tool_error", "tool_name": block.name},
-                                    )
-                                    return
                             log_event(
                                 "tool_end",
                                 "team",
@@ -1261,7 +1254,36 @@ class TeammateManager:
                                 },
                             )
                             print(f"  [{name}] {block.name}: {str(output)[:120]}")
-                            results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
+                            tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
+                            if status == "error":
+                                tool_result["is_error"] = True
+                            results.append(tool_result)
+                            if tool_exc is not None and tool_error_count > max_tool_errors:
+                                self._set_status(name, "shutdown")
+                                log_event(
+                                    "agent_loop_error",
+                                    "team",
+                                    {
+                                        **base_log_ctx,
+                                        "phase": "work",
+                                        "error": str(tool_exc),
+                                        "tool_name": block.name,
+                                        "tool_error_count": tool_error_count,
+                                        "max_tool_errors": max_tool_errors,
+                                    },
+                                )
+                                log_event(
+                                    "agent_shutdown",
+                                    "team",
+                                    {
+                                        **base_log_ctx,
+                                        "reason": "tool_error_limit_exceeded",
+                                        "tool_name": block.name,
+                                        "tool_error_count": tool_error_count,
+                                        "max_tool_errors": max_tool_errors,
+                                    },
+                                )
+                                return
                         messages.append({"role": "user", "content": results})
                         if idle_requested:
                             break
@@ -1395,6 +1417,7 @@ TOOL_HANDLERS = {
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
     "get_outline_brief": lambda **kw: run_get_outline_brief(kw["current_chapter"], kw.get("current_volume"), kw.get("recent_chapter_count", 10)),
+    "resolve_character_ids": lambda **kw: run_resolve_character_ids(kw["names"]),
     "get_character_cards": lambda **kw: run_get_character_cards(kw["character_ids"]),
     "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
@@ -1436,19 +1459,36 @@ TOOLS = [
     {"name": "bash", "description": "Run a shell command.",
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
     {"name": "read_file", "description": "Read file contents.",
-     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path"]}},
+     "input_schema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "Workspace-relative or absolute file path to read."},
+         "limit": {"type": "integer", "description": "Optional maximum number of characters to return. Omit to read full file.", "minimum": 1}
+     }, "required": ["path"]}},
     {"name": "write_file", "description": "Write content to file.",
-     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
+     "input_schema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "Workspace-relative or absolute file path to write."},
+         "content": {"type": "string", "description": "Full text content that replaces the file contents."}
+     }, "required": ["path", "content"]}},
     {"name": "edit_file", "description": "Replace exact text in file.",
      "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
     {"name": "get_ledger_brief", "description": "Get active and locked novel ledgers as a planning brief.",
-     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "ledger_types": {"type": "array", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}}, "include_locked": {"type": "boolean"}, "max_items_per_type": {"type": "integer"}}, "required": ["current_chapter"]}},
+     "input_schema": {"type": "object", "properties": {
+         "current_chapter": {"type": "string", "description": "Current chapter ID in CH-### format, for example 'CH-002'."},
+         "ledger_types": {"type": "array", "description": "Optional ledger type filter. Omit to include all supported types.", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}},
+         "include_locked": {"type": "boolean", "description": "Whether to include locked ledgers together with active ledgers. Defaults to true.", "default": True},
+         "max_items_per_type": {"type": "integer", "description": "Maximum items to include per ledger type/state section. Defaults to 10.", "default": 10, "minimum": 1}
+     }, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "Apply validated novel ledger updates after chapter work.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
     {"name": "get_outline_brief", "description": "Load outline context from canonical planning/outlines files (global, volume, current chapter, and bounded recent chapters).",
-     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "current_volume": {"type": "string"}, "recent_chapter_count": {"type": "integer"}}, "required": ["current_chapter"]}},
+     "input_schema": {"type": "object", "properties": {
+         "current_chapter": {"type": "string", "description": "The target chapter ID in CH-### format, for example 'CH-001'."},
+         "current_volume": {"type": "string", "description": "Optional volume ID in VOL-### format, for example 'VOL-001'. Omit when volume context is unknown."},
+         "recent_chapter_count": {"type": "integer", "description": "How many prior chapter outlines to include in descending order from the current chapter. Defaults to 10 and must be >= 0.", "default": 10, "minimum": 0}
+     }, "required": ["current_chapter"]}},
+    {"name": "resolve_character_ids", "description": "Resolve exact character Chinese names or aliases to characters/base character IDs.",
+     "input_schema": {"type": "object", "properties": {"names": {"type": "array", "description": "Character display names or aliases to resolve.", "items": {"type": "string"}}}, "required": ["names"]}},
     {"name": "get_character_cards", "description": "Read raw Markdown character cards from characters/base by character IDs.",
-     "input_schema": {"type": "object", "properties": {"character_ids": {"type": "array", "items": {"type": "string"}}}, "required": ["character_ids"]}},
+     "input_schema": {"type": "object", "properties": {"character_ids": {"type": "array", "description": "Character IDs under characters/base, for example ['lin_muchen'].", "items": {"type": "string"}}}, "required": ["character_ids"]}},
     {"name": "validate_character_card_updates", "description": "Validate reviewed character card actions without writing base card files.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
     {"name": "update_character_cards", "description": "Apply reviewed character card add/update actions to characters/base markdown cards.",
@@ -1458,13 +1498,22 @@ TOOLS = [
     {"name": "update_graph", "description": "Apply controlled graph update actions. Supported ops: upsert_node, upsert_relationship, replace_current_state, record_belief, record_info_gap, link_ledger_ref.",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object"}}}, "required": ["actions"]}},
     {"name": "TodoWrite", "description": "Update task tracking list.",
-     "input_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
+     "input_schema": {"type": "object", "properties": {"items": {"type": "array", "description": "Ordered todo entries. Exactly one entry should be in_progress.", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "Human-readable todo content."}, "status": {"type": "string", "description": "Todo status.", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "Present-progressive verb phrase used when status is in_progress."}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
     {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}, "agent_type": {"type": "string", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
     {"name": "ask_graph_explorer", "description": "Delegate uncertain graph-backed facts to a short-lived graph explorer profile with read-only graph tools.",
-     "input_schema": {"type": "object", "properties": {"question": {"type": "string"}, "current_chapter": {"type": "string"}, "scene_id": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "ledger_ids": {"type": "array", "items": {"type": "string"}}, "context": {"type": "string"}, "source_paths": {"type": "array", "items": {"type": "string"}}, "max_rows": {"type": "integer"}}, "required": ["question"]}},
+     "input_schema": {"type": "object", "properties": {
+         "question": {"type": "string", "description": "Concrete graph question to investigate and answer."},
+         "current_chapter": {"type": "string", "description": "Optional chapter anchor in CH-### format."},
+         "scene_id": {"type": "string", "description": "Optional scene anchor ID within the chapter context."},
+         "character_ids": {"type": "array", "description": "Optional character IDs to focus the graph lookup.", "items": {"type": "string"}},
+         "ledger_ids": {"type": "array", "description": "Optional ledger IDs to prioritize, for example DES-001.", "items": {"type": "string"}},
+         "context": {"type": "string", "description": "Optional caller context or constraints for the explorer."},
+         "source_paths": {"type": "array", "description": "Optional workspace file paths related to this question.", "items": {"type": "string"}},
+         "max_rows": {"type": "integer", "description": "Row cap for graph query evidence. Runtime clamps to [1, 100]. Defaults to 25.", "default": 25, "minimum": 1, "maximum": 100}
+     }, "required": ["question"]}},
     {"name": "load_skill", "description": "Load specialized knowledge by name.",
-     "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+     "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Skill name from the available skills list in the current prompt context."}}, "required": ["name"]}},
     {"name": "compress", "description": "Manually compress conversation context.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "background_run", "description": "Run command in background thread.",
@@ -1472,11 +1521,20 @@ TOOLS = [
     {"name": "check_background", "description": "Check background task status.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}}}},
     {"name": "task_create", "description": "Create a persistent file task.",
-     "input_schema": {"type": "object", "properties": {"subject": {"type": "string"}, "description": {"type": "string"}, "owner": {"type": "string"}}, "required": ["subject"]}},
+     "input_schema": {"type": "object", "properties": {
+         "subject": {"type": "string", "description": "Short task title."},
+         "description": {"type": "string", "description": "Optional implementation details or acceptance notes."},
+         "owner": {"type": "string", "description": "Optional owner teammate name, such as plan_agent/writer_agent/finalize_agent."}
+     }, "required": ["subject"]}},
     {"name": "task_get", "description": "Get task details by ID.",
-     "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "Task ID returned by task_create.", "minimum": 1}}, "required": ["task_id"]}},
     {"name": "task_update", "description": "Update task status or dependencies.",
-     "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "deleted"]}, "add_blocked_by": {"type": "array", "items": {"type": "integer"}}, "remove_blocked_by": {"type": "array", "items": {"type": "integer"}}}, "required": ["task_id"]}},
+     "input_schema": {"type": "object", "properties": {
+         "task_id": {"type": "integer", "description": "Task ID to update.", "minimum": 1},
+         "status": {"type": "string", "description": "Optional task status transition.", "enum": ["pending", "in_progress", "completed", "deleted"]},
+         "add_blocked_by": {"type": "array", "description": "Optional task IDs to append into blockedBy.", "items": {"type": "integer"}},
+         "remove_blocked_by": {"type": "array", "description": "Optional task IDs to remove from blockedBy.", "items": {"type": "integer"}}
+     }, "required": ["task_id"]}},
     {"name": "task_list", "description": "List all tasks.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "draft_chapter_finalization", "description": "Create or replace a chapter finalization review draft JSON without applying mutations.",
@@ -1486,7 +1544,11 @@ TOOLS = [
     {"name": "list_teammates", "description": "List all teammates.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "send_message", "description": "Send a message to a teammate.",
-     "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "content": {"type": "string"}, "msg_type": {"type": "string", "enum": list(VALID_MSG_TYPES)}}, "required": ["to", "content"]}},
+     "input_schema": {"type": "object", "properties": {
+         "to": {"type": "string", "description": "Recipient teammate name."},
+         "content": {"type": "string", "description": "Message body to send."},
+         "msg_type": {"type": "string", "description": "Message type. Defaults to 'message'.", "enum": list(VALID_MSG_TYPES), "default": "message"}
+     }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "Read and drain the lead's inbox.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "broadcast", "description": "Send message to all teammates.",
@@ -1537,6 +1599,8 @@ LOGGER = RuntimeLogger.from_env(WORKDIR)
 # === SECTION: agent_loop ===
 def agent_loop(messages: list):
     rounds_without_todo = 0
+    tool_error_count = 0
+    max_tool_errors = 5
     while True:
         # s06: compression pipeline
         microcompact(messages)
@@ -1596,6 +1660,7 @@ def agent_loop(messages: list):
         results = []
         used_todo = False
         manual_compress = False
+        tool_error_limit_exceeded = False
         for block in response.content:
             if block.type == "tool_use":
                 tool_started_at = time.time()
@@ -1638,10 +1703,13 @@ def agent_loop(messages: list):
                     manual_compress = True
                 handler = TOOL_HANDLERS.get(block.name)
                 tool_status = "ok"
+                tool_exc = None
                 try:
                     output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
                 except Exception as e:
                     tool_status = "error"
+                    tool_error_count += 1
+                    tool_exc = e
                     output = f"Error: {e}"
                 hook_context["tool_output"] = output
                 post_result = HOOKS.run_hooks("PostToolUse", hook_context)
@@ -1655,7 +1723,10 @@ def agent_loop(messages: list):
                     output = str(output) + "\n" + "\n".join(hook_notes)
                 print(f"> {block.name}:")
                 print(str(output)[:200])
-                results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
+                tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
+                if tool_status == "error":
+                    tool_result["is_error"] = True
+                results.append(tool_result)
                 log_event(
                     "tool_end",
                     "tool",
@@ -1668,6 +1739,20 @@ def agent_loop(messages: list):
                         "hook_notes": hook_notes,
                     },
                 )
+                if tool_exc is not None and tool_error_count > max_tool_errors:
+                    tool_error_limit_exceeded = True
+                    log_event(
+                        "agent_loop_error",
+                        "lead_loop",
+                        {
+                            "phase": "tool_use",
+                            "tool_name": block.name,
+                            "error": str(tool_exc),
+                            "tool_error_count": tool_error_count,
+                            "max_tool_errors": max_tool_errors,
+                        },
+                    )
+                    break
                 if block.name == "TodoWrite":
                     used_todo = True
         # s03: nag reminder (only when todo workflow is active)
@@ -1677,6 +1762,17 @@ def agent_loop(messages: list):
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         messages.append({"role": "user", "content": results})
         log_event("tool_results_appended", "lead_loop", {"result_count": len(results)})
+        if tool_error_limit_exceeded:
+            log_event(
+                "turn_complete",
+                "lead_loop",
+                {
+                    "stop_reason": "tool_error_limit_exceeded",
+                    "tool_error_count": tool_error_count,
+                    "max_tool_errors": max_tool_errors,
+                },
+            )
+            return
         # s06: manual compress
         if manual_compress:
             print("[manual compact]")

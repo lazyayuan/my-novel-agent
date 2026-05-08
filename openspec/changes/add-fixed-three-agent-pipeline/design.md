@@ -37,9 +37,9 @@ These prompts use the existing prompt runtime front matter, shared sections, pla
 
 Prompt responsibilities:
 
-- `plan_agent`: load outline context, ledger brief, graph explorer facts, and relevant runtime character cards; produce a canonical chapter outline under `planning/outlines/chapters/CH-###.md`.
-- `writer_agent`: load the current volume/chapter outline, runtime character cards, and graph explorer facts; write the chapter file under `chapters/`; delegate unclear graph-backed facts before filling factual details.
-- `finalize_agent`: generate a chapter finalization draft for human review; never apply ledger, card, or graph mutations.
+- `plan_agent`: load outline context, ledger brief, graph explorer facts, resolve character names when needed, and relevant runtime character cards; produce a canonical chapter outline under `planning/outlines/chapters/CH-###.md`.
+- `writer_agent`: load the current volume/chapter outline, resolve character names when needed, runtime character cards, and graph explorer facts; write the chapter file under `chapters/`; delegate unclear graph-backed facts before filling factual details.
+- `finalize_agent`: resolve character names when needed and generate a chapter finalization draft for human review; never apply ledger, card, or graph mutations.
 
 ## Task Ownership
 
@@ -86,6 +86,7 @@ The fixed teammate tool sets are:
 - `get_outline_brief`
 - `get_ledger_brief`
 - `ask_graph_explorer`
+- `resolve_character_ids`
 - `get_character_cards`
 - `send_message`
 - `claim_task`
@@ -99,6 +100,7 @@ Write restriction: `write_file` may write only under `planning/outlines/chapters
 - `read_file`
 - `write_file`
 - `get_outline_brief`
+- `resolve_character_ids`
 - `get_character_cards`
 - `ask_graph_explorer`
 - `send_message`
@@ -114,6 +116,7 @@ Write restriction: `write_file` may write only under `chapters/`. Overwriting ex
 - `draft_chapter_finalization`
 - `get_ledger_brief`
 - `ask_graph_explorer`
+- `resolve_character_ids`
 - `send_message`
 - `claim_task`
 - `task_update`

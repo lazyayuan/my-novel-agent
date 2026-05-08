@@ -26,7 +26,7 @@ The lead agent is now a coordinator for the fixed novel pipeline instead of a br
 
 Lead model tools are narrowed to:
 
-- story-context reads: outline, ledger brief, graph-explorer delegation (`ask_graph_explorer`), and author-maintained character-card Markdown
+- story-context reads: outline, ledger brief, character name/alias ID resolution, graph-explorer delegation (`ask_graph_explorer`), and author-maintained character-card Markdown
 - coordination tools: persistent task create/get/update/list, teammate list/message/broadcast, lead inbox, shutdown request, and plan approval
 - local helper tools: `TodoWrite` for short coordination checklists and `load_skill` for procedural knowledge
 
@@ -51,6 +51,7 @@ Key boundaries:
 - fixed teammates cannot auto-claim ownerless public tasks
 - teammate `task_update` is owner-scoped (a teammate updates only its own tasks)
 - fixed teammate tools are role-specific and exclude `bash`
+- fixed teammates may call `resolve_character_ids` before ID-based character-card or graph-explorer requests
 - role-specific `write_file` restrictions are enforced in dispatch:
   - `plan_agent` -> `planning/outlines/chapters/`
   - `writer_agent` -> `chapters/`
@@ -176,6 +177,7 @@ Keep outline path rules and brief formatting here rather than in prompts or `s_f
 
 `character_cards.py` contains base-card read/update behavior. It owns:
 
+- exact Chinese display-name and alias resolution through `resolve_character_ids(...)`
 - ID-safe raw Markdown reads for `characters/base/<character_id>.md`
 - dry-run action validation through `validate_character_card_updates(...)`
 - staged `add`/`update` writes with full Markdown `content` via `update_character_cards(...)`
@@ -216,6 +218,7 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 `tests/test_character_cards.py` covers:
 
 - raw Markdown read behavior by requested character ID order
+- Chinese display-name and alias resolution, including unresolved and ambiguous names
 - invalid ID, missing card, and empty-ID read failures
 - full-content dry-run validation without mutation
 - staged full-content add/update success
@@ -287,7 +290,7 @@ The current graph contract is:
 2. Import deterministic CH-001 seed data with `import_graph_seed(...)`.
 3. Before writing or planning from factual memory, call `ask_graph_explorer(...)`.
 4. Graph explorer uses `graph_read_cypher` for project-scoped data reads and approved Neo4j metadata discovery.
-5. Use `get_character_cards(...)` only for raw role-card Markdown reads; request graph facts separately through `ask_graph_explorer(...)`.
+5. Use `resolve_character_ids(...)` when only Chinese display names or aliases are known, then use `get_character_cards(...)` only for raw role-card Markdown reads; request graph facts separately through `ask_graph_explorer(...)`.
 6. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
