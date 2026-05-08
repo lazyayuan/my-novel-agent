@@ -26,7 +26,7 @@ The lead agent is now a coordinator for the fixed novel pipeline instead of a br
 
 Lead model tools are narrowed to:
 
-- story-context reads: outline, ledger brief, graph-explorer delegation (`ask_graph_explorer`), and runtime character cards
+- story-context reads: outline, ledger brief, graph-explorer delegation (`ask_graph_explorer`), and author-maintained character-card Markdown
 - coordination tools: persistent task create/get/update/list, teammate list/message/broadcast, lead inbox, shutdown request, and plan approval
 - local helper tools: `TodoWrite` for short coordination checklists and `load_skill` for procedural knowledge
 
@@ -149,7 +149,6 @@ Keep story-ledger business logic here rather than growing it inside `s_full.py`.
 - canonical path resolution for `planning/outlines/global.md`, `planning/outlines/volumes/VOL-###.md`, and `planning/outlines/chapters/CH-###.md`
 - chapter/volume ID validation
 - workspace path-safety checks
-- read-only fallback loading from legacy `planning/chapter_N_plan.md`
 - bounded recent-chapter outline context rendering
 
 Keep outline path rules and brief formatting here rather than in prompts or `s_full.py`.
@@ -175,13 +174,12 @@ Keep outline path rules and brief formatting here rather than in prompts or `s_f
 
 ### Character Card Domain Module
 
-`character_cards.py` contains base-card and runtime-card behavior. It owns:
+`character_cards.py` contains base-card read/update behavior. It owns:
 
-- Markdown/YAML parsing for `characters/base/<character_id>.md`
-- required identity and section validation (voice, decision rules, dark vectors, relationships, forbidden voice, evolution history)
-- runtime card assembly from chapter outline context, ledger brief, caller-provided graph explorer context, and optional dark-vector activation
+- ID-safe raw Markdown reads for `characters/base/<character_id>.md`
 - dry-run action validation through `validate_character_card_updates(...)`
-- staged `add`/`update` writes and chapter-scoped evolution history updates via `update_character_cards(...)`
+- staged `add`/`update` writes with full Markdown `content` via `update_character_cards(...)`
+- any `Dark Vectors` or similar text remains ordinary Markdown authored content, without system semantics
 
 Keep character-card parsing, rendering, and mutation rules here rather than in `s_full.py`.
 
@@ -210,18 +208,17 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 `tests/test_novel_outlines.py` covers:
 
 - canonical outline loading
-- legacy chapter-plan fallback
+- canonical-only chapter loading when legacy chapter-plan files exist
 - recent-chapter limits
 - chapter/volume ID validation
 - workspace path-escape rejection
 
 `tests/test_character_cards.py` covers:
 
-- valid/invalid base-card parsing
-- runtime card rendering
-- dark-vector trigger constraints
-- dry-run validation without mutation
-- staged update success
+- raw Markdown read behavior by requested character ID order
+- invalid ID, missing card, and empty-ID read failures
+- full-content dry-run validation without mutation
+- staged full-content add/update success
 - invalid-batch no-mutation behavior
 
 `tests/test_prompt_runtime.py` covers:
@@ -290,7 +287,7 @@ The current graph contract is:
 2. Import deterministic CH-001 seed data with `import_graph_seed(...)`.
 3. Before writing or planning from factual memory, call `ask_graph_explorer(...)`.
 4. Graph explorer uses `graph_read_cypher` for project-scoped data reads and approved Neo4j metadata discovery.
-5. Pass graph explorer output into `get_character_cards(...)` as `graph_context` when runtime cards need graph facts.
+5. Use `get_character_cards(...)` only for raw role-card Markdown reads; request graph facts separately through `ask_graph_explorer(...)`.
 6. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.

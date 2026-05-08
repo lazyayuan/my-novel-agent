@@ -32,14 +32,15 @@ class NovelOutlinesTests(unittest.TestCase):
         self.assertIn("# Chapter 3", brief)
         self.assertIn("### CH-002 (canonical)", brief)
 
-    def test_uses_legacy_chapter_fallback_when_canonical_missing(self):
+    def test_does_not_use_legacy_chapter_fallback_when_canonical_missing(self):
         self.write("planning/outlines/global.md", "# Global")
         self.write("planning/chapter_2_plan.md", "# Legacy Chapter 2")
 
         brief = get_outline_brief(self.root, "CH-002", current_volume="VOL-001")
 
-        self.assertIn("Source: legacy fallback", brief)
-        self.assertIn("# Legacy Chapter 2", brief)
+        self.assertIn("- Missing: planning/outlines/chapters/CH-002.md", brief)
+        self.assertNotIn("# Legacy Chapter 2", brief)
+        self.assertNotIn("legacy fallback", brief)
 
     def test_recent_chapter_context_is_bounded(self):
         self.write("planning/outlines/global.md", "# Global")

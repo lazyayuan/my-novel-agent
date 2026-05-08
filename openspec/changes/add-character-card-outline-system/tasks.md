@@ -1,9 +1,9 @@
 ## 1. Outline Domain
 
 - [x] 1.1 Add `novel_outlines.py` with canonical path resolution for `planning/outlines/global.md`, `planning/outlines/volumes/<VOL-ID>.md`, and `planning/outlines/chapters/<CH-ID>.md`.
-- [x] 1.2 Implement chapter id, volume id, and workspace path validation, including read-only fallback to legacy `planning/chapter_N_plan.md` files.
+- [x] 1.2 Implement chapter id, volume id, and workspace path validation with canonical `planning/outlines/` loading only.
 - [x] 1.3 Implement `get_outline_brief(...)` rendering with global, current volume, current chapter, and bounded recent chapter sections.
-- [x] 1.4 Add `tests/test_novel_outlines.py` for canonical loading, legacy fallback, recent chapter limits, invalid ids, and path escape rejection.
+- [x] 1.4 Add `tests/test_novel_outlines.py` for canonical loading, canonical-only behavior when legacy files exist, recent chapter limits, invalid ids, and path escape rejection.
 
 ## 2. Character Card Domain
 

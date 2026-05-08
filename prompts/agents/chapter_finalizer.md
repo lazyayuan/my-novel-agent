@@ -24,7 +24,7 @@ Rules:
 - Use empty arrays when no action is needed.
 - Prefer precise, reviewable actions over broad guesses.
 - Put character-base-card edits in `card_actions`; do not mix them into `graph_actions`.
-- Keep `card_actions` to `add`/`update` actions with chapter-scoped evolution notes.
+- Keep `card_actions` to `add`/`update` actions that include full Markdown `content` for each target card.
 - Keep graph action IDs stable, chapter-scoped, and source fields tied to the supplied `chapter_id`.
 - Include main timeline actions in `graph_actions`: create chapter `TimePoint` nodes, attach them to `TL-MAIN` with `HAS_TIMEPOINT`, and link new `Scene`/`Event` nodes with `AT_TIME`. Use `TimeSpan` and `DURING` only when the chapter clearly describes a duration.
 - Link state and cognition changes to time when clear: `VALID_FROM` for `State`, `FORMED_AT` for `Belief`, and `ESTABLISHED_AT` for `Truth`.

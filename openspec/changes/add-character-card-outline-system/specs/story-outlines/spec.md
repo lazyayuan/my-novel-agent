@@ -7,9 +7,9 @@ The system SHALL treat Markdown files as the authoritative source for global out
 - **WHEN** the host requests outline context for `CH-003` in `VOL-001`
 - **THEN** the system SHALL read the global outline, `VOL-001` volume outline, and `CH-003` chapter outline from the canonical outline tree when those files exist.
 
-#### Scenario: Use legacy chapter plan fallback
+#### Scenario: Ignore legacy chapter plan paths
 - **WHEN** the canonical chapter outline for a requested chapter does not exist and a legacy `planning/chapter_N_plan.md` file exists
-- **THEN** the system SHALL read the legacy chapter plan as a fallback without moving or rewriting it.
+- **THEN** the system SHALL NOT read the legacy chapter plan path and SHALL treat the chapter outline as missing.
 
 ### Requirement: Outline brief assembly
 The system SHALL provide a read-only outline brief for planning and writing that combines global, volume, current chapter, and recent chapter outline context.

@@ -4,6 +4,12 @@ import unittest
 from graph_seed import CHAPTER_1_GRAPH_SEED
 from novel_graph import NODE_KINDS, NovelGraphStore
 
+LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
+
+
+def _neo4j_live_ready() -> bool:
+    return os.getenv(LIVE_SMOKE_ENV) == "1" and bool(os.getenv("NEO4J_PASSWORD"))
+
 
 class FakeSession:
     def __init__(self, driver):
@@ -227,8 +233,8 @@ class NovelGraphTests(unittest.TestCase):
         self.assertIn("MERGE (a)-[r:CREATES_LEDGER]->(b)", cyphers)
 
 @unittest.skipUnless(
-    os.getenv("RUN_NEO4J_LIVE") == "1" and os.getenv("NEO4J_PASSWORD"),
-    "Set RUN_NEO4J_LIVE=1 and Neo4j environment variables to run the remote smoke test.",
+    _neo4j_live_ready(),
+    "Set RUN_LIVE_SMOKE=1 and Neo4j environment variables to run the remote smoke test.",
 )
 class Neo4jLiveSmokeTests(unittest.TestCase):
     def test_remote_seed_read_cypher_smoke(self):

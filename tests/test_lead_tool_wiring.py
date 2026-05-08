@@ -1,22 +1,38 @@
 import importlib
 import json
 import os
+import time
 import unittest
 from pathlib import Path
 
 
-def _ask_graph_explorer_live_ready() -> bool:
-    if os.getenv("RUN_ASK_GRAPH_EXPLORER_LIVE") != "1":
-        return False
-    if not os.getenv("MODEL_ID"):
-        return False
-    if not os.getenv("NEO4J_PASSWORD"):
-        return False
+LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
+
+
+def _live_smoke_enabled() -> bool:
+    return os.getenv(LIVE_SMOKE_ENV) == "1"
+
+
+def _auth_or_base_url_ready() -> bool:
     return bool(
         os.getenv("ANTHROPIC_API_KEY")
         or os.getenv("ANTHROPIC_AUTH_TOKEN")
         or os.getenv("ANTHROPIC_BASE_URL")
     )
+
+
+def _graph_live_ready() -> bool:
+    if not _live_smoke_enabled():
+        return False
+    return bool(os.getenv("NEO4J_PASSWORD"))
+
+
+def _ask_graph_explorer_live_ready() -> bool:
+    if not _graph_live_ready():
+        return False
+    if not os.getenv("MODEL_ID"):
+        return False
+    return _auth_or_base_url_ready()
 
 
 class LeadToolWiringTests(unittest.TestCase):
@@ -56,6 +72,23 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"name": "get_graph_context"', tools_block)
         self.assertNotIn('"name": "lookup_graph"', tools_block)
 
+    def test_get_character_cards_schema_is_minimal(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        card_block = source.split('{"name": "get_character_cards"', 1)[1].split(
+            '{"name": "validate_character_card_updates"', 1
+        )[0]
+        self.assertIn('"character_ids"', card_block)
+        self.assertIn('"required": ["character_ids"]', card_block)
+        self.assertNotIn('"current_chapter"', card_block)
+        self.assertNotIn('"current_volume"', card_block)
+        self.assertNotIn('"chapter_outline"', card_block)
+        self.assertNotIn('"ledger_brief"', card_block)
+        self.assertNotIn('"graph_context"', card_block)
+        self.assertNotIn('"dark_vector_activation"', card_block)
+        self.assertNotIn('"include_dark_vectors"', card_block)
+
     def test_finalization_drafting_uses_graph_explorer_context(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -70,7 +103,7 @@ class LeadToolWiringTests(unittest.TestCase):
 
 @unittest.skipUnless(
     _ask_graph_explorer_live_ready(),
-    "Set RUN_ASK_GRAPH_EXPLORER_LIVE=1 with MODEL_ID, NEO4J_PASSWORD, and Anthropic auth/base URL to run live smoke.",
+    "Set RUN_LIVE_SMOKE=1 with MODEL_ID, NEO4J_PASSWORD, and Anthropic auth/base URL to run live smoke.",
 )
 class AskGraphExplorerLiveSmokeTests(unittest.TestCase):
     def test_run_ask_graph_explorer_live_roundtrip(self):
@@ -90,6 +123,88 @@ class AskGraphExplorerLiveSmokeTests(unittest.TestCase):
         self.assertTrue(answer.strip(), answer)
         self.assertNotIn("Error:", answer)
         self.assertIn("DES-001", answer.upper(), answer)
+
+
+@unittest.skipUnless(
+    _ask_graph_explorer_live_ready(),
+    "Set RUN_LIVE_SMOKE=1 with MODEL_ID, NEO4J_PASSWORD, and Anthropic auth/base URL to run live smoke.",
+)
+class PlanAgentLiveSmokeTests(unittest.TestCase):
+    def test_plan_agent_live_roundtrip_with_graph_explorer(self):
+        s_full = importlib.import_module("s_full")
+        s_full.TEAM.ensure_fixed_teammates()
+
+        chapter_id = "CH-002"
+        outline_rel_path = f"planning/outlines/chapters/{chapter_id}.md"
+        outline_path = Path(s_full.WORKDIR) / outline_rel_path
+        outline_path.parent.mkdir(parents=True, exist_ok=True)
+        outline_path.unlink(missing_ok=True)
+
+        ask_calls = []
+        lead_messages = []
+        task_id = None
+        original_ask = s_full.TOOL_HANDLERS["ask_graph_explorer"]
+
+        def tracked_ask_graph_explorer(**kw):
+            ask_calls.append(dict(kw))
+            return original_ask(**kw)
+
+        s_full.TOOL_HANDLERS["ask_graph_explorer"] = tracked_ask_graph_explorer
+        try:
+            task = json.loads(
+                s_full.TASK_MGR.create(
+                    subject=f"[live-smoke] plan outline for {chapter_id}",
+                    description=(
+                        "先调用ask_graph_explorer，问题中必须包含DES-001与CH-001。"
+                        f"然后写入 {outline_rel_path}，包含标题 '# {chapter_id} Live Smoke Outline'。"
+                        "末尾追加一行 'GraphCheck: DES-001'。"
+                        "完成后send_message给lead并把任务更新为completed。"
+                    ),
+                    owner="plan_agent",
+                )
+            )
+            task_id = int(task["id"])
+
+            deadline = time.time() + 240
+            while time.time() < deadline:
+                time.sleep(2)
+                lead_messages.extend(s_full.BUS.read_inbox("lead"))
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                has_outline = outline_path.exists() and bool(outline_path.read_text(encoding="utf-8").strip())
+                if current_task.get("status") == "completed" and ask_calls and has_outline:
+                    break
+            else:
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                outline_preview = ""
+                if outline_path.exists():
+                    outline_preview = outline_path.read_text(encoding="utf-8")[:500]
+                self.fail(
+                    "plan_agent live smoke timeout. "
+                    f"task={current_task}, ask_calls={len(ask_calls)}, "
+                    f"outline_exists={outline_path.exists()}, outline_preview={outline_preview!r}, "
+                    f"lead_messages={lead_messages[-5:]}"
+                )
+
+            final_task = s_full.TASK_MGR.load_task(task_id)
+            outline_text = outline_path.read_text(encoding="utf-8")
+            self.assertEqual("completed", final_task.get("status"), final_task)
+            self.assertGreater(len(ask_calls), 0, "plan_agent did not call ask_graph_explorer")
+            self.assertIn("DES-001", json.dumps(ask_calls, ensure_ascii=False), ask_calls)
+            self.assertIn("# CH-998 Live Smoke Outline", outline_text, outline_text)
+            self.assertIn("GraphCheck: DES-001", outline_text, outline_text)
+            self.assertTrue(
+                any(str(msg.get("from")) == "plan_agent" for msg in lead_messages),
+                lead_messages,
+            )
+        finally:
+            s_full.TOOL_HANDLERS["ask_graph_explorer"] = original_ask
+            if task_id is not None:
+                try:
+                    s_full.TASK_MGR.update(task_id, status="deleted")
+                except Exception:
+                    pass
+            outline_path.unlink(missing_ok=True)
+            s_full.BUS.read_inbox("lead")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `novel_ledgers.py` - ledger parsing, validation, dry-run validation, rendering, ID generation, and updates
 - `novel_outlines.py` - canonical outline path resolution, fallback loading, validation, and brief assembly
 - `novel_graph.py` - Neo4j graph schema, project reset, action preflight, structured writes, lookup, and context rendering
-- `character_cards.py` - base-card parsing, runtime card assembly, dry-run validation, and reviewed updates
+- `character_cards.py` - raw card reading by ID, full-content dry-run validation, and reviewed updates
 - `teammate_policy.py` - fixed teammate roles, tool policy, ownership checks, and write path restrictions
 - `prompts/agents/graph_explorer.md` - specialist short-lived graph investigation prompt
 - `graph_seed.py` - hand-curated CH-001 graph seed actions
@@ -60,7 +60,7 @@ Unreviewed automatic chapter-to-graph extraction is still future work. New chapt
 - `tests/test_novel_ledgers.py` - regression tests for ledger behavior
 - `tests/test_novel_outlines.py` - regression tests for canonical/legacy outline brief behavior
 - `tests/test_novel_graph.py` - regression tests for graph behavior
-- `tests/test_character_cards.py` - regression tests for base cards, runtime cards, and reviewed updates
+- `tests/test_character_cards.py` - regression tests for raw card reading and full-content reviewed updates
 - `tests/test_chapter_finalization.py` - regression tests for chapter finalization status and apply flow
 - `tests/test_teammate_policy.py` - fixed teammate role policy and ownership/write restriction tests
 - `tests/test_lead_tool_wiring.py` - narrowed lead model tool wiring and graph-explorer boundary tests
@@ -163,7 +163,7 @@ python -m unittest tests.test_lead_tool_wiring -v
 Optional live Neo4j smoke test:
 
 ```powershell
-$env:RUN_NEO4J_LIVE='1'
+$env:RUN_LIVE_SMOKE='1'
 python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```
 
@@ -190,7 +190,7 @@ planning/outlines/volumes/VOL-###.md
 planning/outlines/chapters/CH-###.md
 ```
 
-Legacy `planning/chapter_N_plan.md` files are read-only fallback for chapter outline loading.
+Chapter outline loading is canonical-only and reads `planning/outlines/chapters/CH-###.md`.
 
 Character base cards live under:
 
@@ -198,7 +198,8 @@ Character base cards live under:
 characters/base/<character_id>.md
 ```
 
-Runtime cards are assembled on demand and are not written as persistent runtime artifacts.
+Character cards are read as author-maintained raw Markdown and are not rewritten on read.
+Existing `Dark Vectors` headings or prose are treated as ordinary Markdown text, not a system-recognized field.
 
 ## Graph Storage
 
@@ -210,7 +211,7 @@ Graph contract and specialist read workflow:
 
 - `ask_graph_explorer(...)` delegates to a short-lived graph profile with generated graph contract context in the task packet.
 - guarded `graph_read_cypher` is available only inside the graph explorer profile, not lead/fixed teammate global tool lists.
-- `get_graph_context` and `lookup_graph` are not public model tools; pass `ask_graph_explorer` output into callers such as `get_character_cards` when graph context is needed.
+- `get_graph_context` and `lookup_graph` are not public model tools; use `ask_graph_explorer` directly when graph facts are needed.
 
 ## Chapter Finalization
 

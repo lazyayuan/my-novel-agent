@@ -240,27 +240,8 @@ def run_get_outline_brief(current_chapter: str, current_volume: str = None,
     )
 
 
-def run_get_character_cards(current_chapter: str, character_ids: list,
-                            current_volume: str = None, chapter_outline: str = None,
-                            ledger_brief: str = None, graph_context: str = None,
-                            dark_vector_activation: dict = None,
-                            include_dark_vectors: bool = True) -> str:
-    outline = chapter_outline if chapter_outline is not None else run_get_outline_brief(
-        current_chapter=current_chapter,
-        current_volume=current_volume,
-        recent_chapter_count=10,
-    )
-    ledger = ledger_brief if ledger_brief is not None else run_get_ledger_brief(current_chapter)
-    return build_character_cards(
-        WORKDIR,
-        chapter_id=current_chapter,
-        character_ids=character_ids,
-        chapter_outline=outline,
-        ledger_brief=ledger,
-        graph_context=graph_context or "",
-        dark_vector_activation=dark_vector_activation,
-        include_dark_vectors=include_dark_vectors,
-    )
+def run_get_character_cards(character_ids: list) -> str:
+    return build_character_cards(WORKDIR, character_ids=character_ids)
 
 
 def run_validate_character_card_updates(chapter_id: str, actions: list) -> str:
@@ -1414,16 +1395,7 @@ TOOL_HANDLERS = {
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
     "get_outline_brief": lambda **kw: run_get_outline_brief(kw["current_chapter"], kw.get("current_volume"), kw.get("recent_chapter_count", 10)),
-    "get_character_cards": lambda **kw: run_get_character_cards(
-        kw["current_chapter"],
-        kw["character_ids"],
-        kw.get("current_volume"),
-        kw.get("chapter_outline"),
-        kw.get("ledger_brief"),
-        kw.get("graph_context"),
-        kw.get("dark_vector_activation"),
-        kw.get("include_dark_vectors", True),
-    ),
+    "get_character_cards": lambda **kw: run_get_character_cards(kw["character_ids"]),
     "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
@@ -1473,10 +1445,10 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "ledger_types": {"type": "array", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}}, "include_locked": {"type": "boolean"}, "max_items_per_type": {"type": "integer"}}, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "Apply validated novel ledger updates after chapter work.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "get_outline_brief", "description": "Get story outline context from canonical planning/outlines files with legacy chapter fallback.",
+    {"name": "get_outline_brief", "description": "Load outline context from canonical planning/outlines files (global, volume, current chapter, and bounded recent chapters).",
      "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "current_volume": {"type": "string"}, "recent_chapter_count": {"type": "integer"}}, "required": ["current_chapter"]}},
-    {"name": "get_character_cards", "description": "Render runtime character cards from base cards plus chapter outline, ledger pressure, graph context, and optional dark-vector activation.",
-     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "current_volume": {"type": "string"}, "chapter_outline": {"type": "string"}, "ledger_brief": {"type": "string"}, "graph_context": {"type": "string"}, "dark_vector_activation": {"type": "object"}, "include_dark_vectors": {"type": "boolean"}}, "required": ["current_chapter", "character_ids"]}},
+    {"name": "get_character_cards", "description": "Read raw Markdown character cards from characters/base by character IDs.",
+     "input_schema": {"type": "object", "properties": {"character_ids": {"type": "array", "items": {"type": "string"}}}, "required": ["character_ids"]}},
     {"name": "validate_character_card_updates", "description": "Validate reviewed character card actions without writing base card files.",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
     {"name": "update_character_cards", "description": "Apply reviewed character card add/update actions to characters/base markdown cards.",

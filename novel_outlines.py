@@ -48,7 +48,6 @@ def resolve_outline_paths(workdir: Path, chapter_id: str, volume_id: Optional[st
             workdir,
             Path("planning") / "outlines" / "chapters" / f"{normalized_chapter}.md",
         ),
-        "legacy_chapter": safe_workspace_path(workdir, Path("planning") / f"chapter_{chapter_number}_plan.md"),
     }
     if normalized_volume:
         paths["volume"] = safe_workspace_path(
@@ -69,9 +68,6 @@ def _load_chapter_outline(workdir: Path, chapter_id: str) -> Tuple[Optional[str]
     canonical = _read_text(paths["chapter"])
     if canonical:
         return canonical, "canonical"
-    legacy = _read_text(paths["legacy_chapter"])
-    if legacy:
-        return legacy, "legacy"
     return None, "missing"
 
 
@@ -122,13 +118,11 @@ def get_outline_brief(
     lines.append(f"## Current Chapter Outline ({chapter_id})")
     chapter_text, chapter_source = _load_chapter_outline(workdir, chapter_id)
     if chapter_text:
-        source_text = "canonical" if chapter_source == "canonical" else "legacy fallback"
-        lines.append(f"Source: {source_text}")
+        lines.append(f"Source: {chapter_source}")
         lines.append("")
         lines.append(chapter_text)
     else:
         lines.append(f"- Missing: planning/outlines/chapters/{chapter_id}.md")
-        lines.append(f"- Fallback missing: planning/chapter_{chapter_number}_plan.md")
     lines.append("")
 
     lines.append(f"## Recent Chapter Outlines (max {int(recent_chapter_count)})")

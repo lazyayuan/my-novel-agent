@@ -36,7 +36,7 @@ The fourth implemented slice is the chapter finalization gate:
 
 The fifth implemented slice is the outline and character-card assembly layer:
 
-- canonical global/volume/chapter outline loading with legacy chapter-plan fallback
+- canonical global/volume/chapter outline loading
 - base character card parsing and required-section validation
 - chapter runtime character-card rendering from outline + ledger + graph context
 - reviewed character card actions in chapter finalization drafts
@@ -97,7 +97,7 @@ The codebase uses:
   - Owns ledger storage rules, Markdown/YAML parsing, validation, dry-run validation, ID generation, warnings, brief rendering, and update application.
   - Keep ledger business logic here, not in `s_full.py`.
 - `novel_outlines.py`
-  - Owns canonical outline path resolution, chapter/volume id validation, workspace path-safety checks, legacy chapter-plan fallback loading, and outline brief rendering.
+  - Owns canonical outline path resolution, chapter/volume id validation, workspace path-safety checks, and outline brief rendering.
   - Keep outline path and rendering rules here, not in `s_full.py`.
 - `novel_graph.py`
   - Owns Neo4j connection/config, schema initialization, project-scoped reset, controlled graph updates, action preflight, structured lookup, main timeline support, and context brief rendering.
@@ -127,7 +127,7 @@ The codebase uses:
 - `tests/test_novel_graph.py`
   - Regression suite for graph schema/reset, action validation, seed coverage, and guarded read-only Cypher behavior.
 - `tests/test_novel_outlines.py`
-  - Regression suite for canonical outline loading, legacy chapter-plan fallback, recent chapter limits, invalid ids, and path escape rejection.
+  - Regression suite for canonical outline loading, canonical-only behavior when legacy chapter-plan files exist, recent chapter limits, invalid ids, and path escape rejection.
 - `tests/test_character_cards.py`
   - Regression suite for base-card validation, runtime card rendering, dark-vector constraints, dry-run review, staged apply, and invalid-batch no-mutation behavior.
 - `tests/test_chapter_finalization.py`
@@ -265,7 +265,7 @@ When changing outline behavior, preserve these invariants unless the spec is int
 - Chapter IDs must be validated in `CH-###` format.
 - Volume IDs must be validated in `VOL-###` format.
 - Outline path resolution must reject workspace path escape attempts.
-- Legacy `planning/chapter_N_plan.md` files are read-only fallback and should not be auto-rewritten.
+- Legacy `planning/chapter_N_plan.md` files are not used by runtime outline loading and should not be auto-rewritten.
 - `get_outline_brief(...)` is the read path for planning/writing outline context.
 
 ## Character Card Rules
@@ -388,7 +388,7 @@ Run `python -m unittest tests.test_teammate_policy -v` and `python -m unittest t
 Only run the live Neo4j smoke test when explicitly needed:
 
 ```powershell
-$env:RUN_NEO4J_LIVE='1'
+$env:RUN_LIVE_SMOKE='1'
 python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```
 

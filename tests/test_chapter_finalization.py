@@ -19,34 +19,7 @@ def finalizer_payload(summary="Chapter summary", ledger_actions=None, card_actio
 
 
 def base_card_text(character_id: str, name: str = "Alice", role: str = "deuteragonist") -> str:
-    return "\n".join(
-        [
-            "---",
-            f"id: {character_id}",
-            f"name: {name}",
-            f"role: {role}",
-            "---",
-            "",
-            "## Voice",
-            "- clipped and careful",
-            "",
-            "## Decision Rules",
-            "- protect leverage before pride",
-            "",
-            "## Dark Vectors",
-            "- transactional kindness under threat",
-            "",
-            "## Relationships",
-            "- to PROTAGONIST: wary trust",
-            "",
-            "## Forbidden Voice",
-            "- no omniscient exposition",
-            "",
-            "## Evolution History",
-            "- CH-001: baseline card created",
-            "",
-        ]
-    )
+    return "\n".join([f"# {name} ({character_id})", "", f"- role: {role}", "", "Author maintained freeform markdown."])
 
 
 class ChapterFinalizationTests(unittest.TestCase):
@@ -81,8 +54,7 @@ class ChapterFinalizationTests(unittest.TestCase):
         return {
             "op": "update",
             "id": "alice",
-            "sections": {"relationships": "- to PROTAGONIST: wary trust hardens into suspicion"},
-            "evolution_note": "trust hardens into suspicion after chapter fallout",
+            "content": "# Alice\n\n- relationships: wary trust hardens into suspicion",
         }
 
     def graph_action(self):
@@ -281,7 +253,7 @@ class ChapterFinalizationTests(unittest.TestCase):
             lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
         )
         draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
-        plan["card_actions"] = [{"op": "update", "id": "ghost", "sections": {"voice": "- test"}}]
+        plan["card_actions"] = [{"op": "update", "id": "ghost", "content": "# ghost"}]
         draft_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
         result = self.manager.apply_chapter("CH-002")
@@ -290,6 +262,24 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertEqual("draft_invalid", result["plan"]["status"])
         self.assertIn("missing card", result["errors"][0])
         self.assertEqual([], list(self.ledger_root.rglob("*.md")))
+
+    def test_card_validation_rejects_missing_content(self):
+        self.write_chapter(2)
+        self.write_base_card("alice")
+        plan = self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
+        )
+        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        plan["card_actions"] = [{"op": "update", "id": "alice", "sections": {"voice": "- old shape"}}]
+        draft_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        result = self.manager.apply_chapter("CH-002")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual("draft_invalid", result["plan"]["status"])
+        self.assertIn("content", result["errors"][0].lower())
 
     def test_graph_failure_leaves_pending_and_retry_can_finalize(self):
         self.write_chapter(2)

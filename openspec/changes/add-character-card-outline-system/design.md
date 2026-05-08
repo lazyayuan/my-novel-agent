@@ -21,7 +21,7 @@ V1 的目标是补上 Planner/Writer 之间的“干净上下文层”：大纲�
 - 不在 V1 拆分常驻 `plan_agent`、`writer_agent`、`finalize_agent`。
 - 不把大纲全文迁入 Neo4j，也不把角色基础卡做成纯图谱节点。
 - 不自动从正文无审阅更新角色卡。
-- 不重排现有 `planning/chapter_*.md` 文件；只提供 canonical path 和兼容读取策略。
+- 不重排现有 `planning/chapter_*.md` 文件；只提供 canonical path，不提供旧路径兼容读取。
 
 ## Decisions
 
@@ -33,7 +33,7 @@ Canonical outline files live under `planning/outlines/`:
 - `planning/outlines/volumes/<VOL-ID>.md`
 - `planning/outlines/chapters/<CH-ID>.md`
 
-Existing `planning/chapter_N_plan.md` files are treated as legacy read fallbacks only. New writes and generated examples use the canonical tree. This keeps human editing simple while leaving the graph focused on factual state and cognition.
+Canonical outline reads only use `planning/outlines/` paths. Existing `planning/chapter_N_plan.md` files are treated as deprecated and are not loaded by runtime tools. This keeps path semantics explicit while leaving the graph focused on factual state and cognition.
 
 ### 2. Character cards use base Markdown plus runtime assembly
 
@@ -68,7 +68,7 @@ Add `novel_outlines.py` for outline parsing/rendering and `character_cards.py` f
 - Card files may drift from graph facts → runtime cards always inject graph context separately, and finalization card actions are reviewable.
 - Runtime cards may become too long → renderers should cap recent logs, include only requested characters, and keep graph sections bounded to the caller-provided graph explorer brief.
 - Finalization becomes more complex → card validation stays independent and staged writes mirror the ledger pattern.
-- Legacy chapter plans may confuse path resolution → canonical files win; legacy paths are read-only fallback until manually migrated.
+- Legacy chapter plans may confuse path resolution → runtime reads canonical files only; legacy files require manual migration if still needed.
 
 ## Migration Plan
 

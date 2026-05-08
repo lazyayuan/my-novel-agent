@@ -153,7 +153,7 @@ Graph smoke test:
 Optional automated live smoke test:
 
 ```powershell
-$env:RUN_NEO4J_LIVE='1'
+$env:RUN_LIVE_SMOKE='1'
 python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```
 
@@ -161,8 +161,9 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 
 - Ledger directories are created automatically when the ledger module is first used.
 - `ledgers/` is project data, not just disposable runtime output.
-- Story outline markdown is maintained under `planning/outlines/`; legacy `planning/chapter_N_plan.md` is read-only fallback.
-- Character base cards are maintained under `characters/base/`; runtime cards are assembled on demand.
+- Story outline markdown is maintained under canonical `planning/outlines/` paths only.
+- Character base cards are maintained under `characters/base/` and read as author-maintained raw Markdown.
+- Existing `Dark Vectors` wording in role cards is plain Markdown content; the runtime does not activate or validate it.
 - `.tasks/`, `.team/`, `.transcripts/`, and `.logs/` are runtime support directories.
 - Runtime logs are written to `.logs/session_<timestamp>_<pid>.jsonl` by default.
 - Runtime log coverage includes lead-loop flow, teammate internals (fixed and generic), `task` subagent internals, and chapter finalization command outcomes.
