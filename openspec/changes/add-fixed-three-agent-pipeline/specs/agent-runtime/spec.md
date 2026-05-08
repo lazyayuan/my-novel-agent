@@ -116,14 +116,14 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 
 - **GIVEN** `plan_agent` calls the model
 - **WHEN** tools are passed to the model
-- **THEN** the list SHALL include outline, ledger, graph context, lookup, character card, messaging, task, idle, read, and write tools needed for planning
+- **THEN** the list SHALL include outline, ledger, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for planning
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Writer agent tools
 
 - **GIVEN** `writer_agent` calls the model
 - **WHEN** tools are passed to the model
-- **THEN** the list SHALL include outline, graph context, lookup, character card, messaging, task, idle, read, and write tools needed for drafting
+- **THEN** the list SHALL include outline, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for drafting
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Finalize agent tools

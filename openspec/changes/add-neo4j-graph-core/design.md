@@ -32,9 +32,9 @@
 
 `import_graph_seed(reset_project=False)` imports the hand-curated CH-001 seed. If reset is enabled, it first resets only the configured project namespace.
 
-`get_graph_context(current_chapter, scene_id=None, character_ids=None, ledger_ids=None, max_events=10)` returns a Markdown brief grouped into chapter context, current states, cognition locks, causal threads, and ledger mapping.
+Public model-facing graph fact reads go through `ask_graph_explorer`. The graph explorer profile directly receives only `graph_read_cypher`, whose guard enforces read-only behavior, project scoping, metadata-query allowlisting, bounded limits, and JSON-safe rows.
 
-`lookup_graph(query)` supports structured lookup by kind, IDs, text, chapter, and limit.
+Legacy `get_graph_context(...)` and `lookup_graph(...)` helpers may remain inside `novel_graph.py` for compatibility or migration, but they are not the recommended public tool surface for lead, fixed teammates, or graph explorer.
 
 `update_graph(actions)` accepts only:
 

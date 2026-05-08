@@ -13,14 +13,14 @@ The implementation SHALL reuse the existing short-lived subagent mechanism rathe
 - **GIVEN** the lead model is called
 - **WHEN** tools are passed to the lead
 - **THEN** the tool list SHALL include `ask_graph_explorer`
-- **AND** it SHALL NOT include direct `graph_read_cypher`.
+- **AND** it SHALL NOT include direct `graph_read_cypher`, `get_graph_context`, or `lookup_graph`.
 
 #### Scenario: Fixed teammates can delegate graph investigation
 
 - **GIVEN** `plan_agent`, `writer_agent`, or `finalize_agent` calls the model
 - **WHEN** tools are passed to that fixed teammate
 - **THEN** the tool list SHALL include `ask_graph_explorer`
-- **AND** it SHALL NOT include direct `graph_read_cypher`.
+- **AND** it SHALL NOT include direct `graph_read_cypher`, `get_graph_context`, or `lookup_graph`.
 
 #### Scenario: Delegation uses a bounded task packet
 
@@ -31,19 +31,20 @@ The implementation SHALL reuse the existing short-lived subagent mechanism rathe
 
 ### Requirement: Graph Explorer Tool Isolation
 
-The system SHALL run graph explorer with only read-oriented graph investigation tools.
+The system SHALL run graph explorer with only the direct read primitive needed for graph investigation.
 
-#### Scenario: Graph explorer receives graph read tools
+#### Scenario: Graph explorer receives only graph_read_cypher
 
 - **GIVEN** `ask_graph_explorer` starts a graph explorer run
 - **WHEN** graph explorer tools are passed to the model
-- **THEN** the list SHALL include `graph_read_cypher`, `get_graph_contract`, `get_graph_context`, `lookup_graph`, and `read_file`.
+- **THEN** the list SHALL include `graph_read_cypher`
+- **AND** it SHALL NOT include `get_graph_contract`, `get_graph_context`, `lookup_graph`, or `read_file`.
 
 #### Scenario: Graph explorer cannot mutate state
 
 - **GIVEN** `ask_graph_explorer` starts a graph explorer run
 - **WHEN** graph explorer tools are passed to the model
-- **THEN** the list SHALL NOT include `bash`, `write_file`, `edit_file`, `update_graph`, ledger mutation tools, character-card mutation tools, teammate tools, or background command tools.
+- **THEN** the list SHALL NOT include `bash`, `read_file`, `write_file`, `edit_file`, `update_graph`, ledger mutation tools, character-card mutation tools, teammate tools, or background command tools.
 
 ### Requirement: Hard Graph-Check Workflow
 
@@ -54,7 +55,7 @@ The system SHALL instruct lead and fixed novel teammates to verify unclear graph
 - **GIVEN** an agent is planning, writing, or finalizing chapter work
 - **AND** a fact about timeline order, current state, cognition, relationships, graph IDs, or ledger mapping is unclear
 - **WHEN** the agent needs that fact to proceed
-- **THEN** the prompt SHALL require the agent to use available graph read tools or delegate to `ask_graph_explorer`
+- **THEN** the prompt SHALL require the agent to delegate to `ask_graph_explorer`
 - **AND** the agent SHALL NOT invent the missing graph fact.
 
 #### Scenario: Graph explorer reports evidence status

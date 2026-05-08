@@ -216,7 +216,7 @@ sections:
 ### 三、 怎么知道当前图谱和账本有什么老数据？
 在向大模型发起调用的最后一秒（位于 `s_full.py` 内部 `run_chapter_finalizer` 组装层），Python 代码做了三步打包：
 1. 跑一遍 `get_ledger_brief()`，提炼出现有的世界观账本摘要。
-2. 跑一遍 `get_graph_context()`，去 Neo4j 拉取了当前卷/当前场景下活跃的人物认知、当前存留的历史真相以及活跃挂载的世界状态。
+2. 通过 `ask_graph_explorer` 委托 graph explorer，用只读 `graph_read_cypher` 去 Neo4j 拉取当前章节相关的人物认知、历史真相、时间线、关系和世界状态。
 3. 读取这一章节的全文本。
 
 这三样东西被打包成一个巨大的 JSON 对象（`finalizer_input`），通过一句话："Return only the chapter finalization JSON object for this payload\n\n {打包内容}" 直接塞到 User 消息里面。
@@ -228,11 +228,11 @@ sections:
 从具体的 Python 代码中，我们可以清晰地看到这个“上下文全量灌注 + 强制抽取”的过程：
 
 **1. 组装输入上下文数据 (位于 `chapter_finalization.py` 的 `draft_chapter`)**
-系统在调用 LLM 之前，先利用本地环境和 Neo4j 取出现有的账本和图谱快照，并将章节正文打包成一个 Python 字典：
+系统在调用 LLM 之前，先利用本地环境取出现有账本，并通过 graph explorer 获取图谱事实摘要，再将章节正文打包成一个 Python 字典：
 ```python
-        # 通过查询本地 Markdown 账本和 Neo4j 数据库拉取当前上下文
+        # 通过查询本地 Markdown 账本和 graph explorer 拉取当前上下文
         ledger_brief = get_ledger_brief(self.ledger_root, chapter_id)
-        graph_context = graph_context_provider(chapter_id) # 实际调用 store.get_graph_context
+        graph_context = graph_context_provider(chapter_id) # 实际调用 ask_graph_explorer -> graph_read_cypher
 
         # 将所有的上下文、设定、正文打包到一个字典里
         finalizer_input = {
@@ -249,7 +249,7 @@ sections:
 除了在 YAML 中导入了 `novel_graph` 关系约束和限制外，直接在提示词核心里锁死了合法 JSON 的输出项：
 ```markdown
 You are a short-lived chapter finalization extractor.
-Read the supplied chapter text, ledger brief, and graph context. Return only one JSON object with these fields:
+Read the supplied chapter text, ledger brief, and graph explorer context. Return only one JSON object with these fields:
 
 - `summary`: short chapter outcome summary.
 - `ledger_actions`: array of `update_ledgers` actions needed after this chapter.
@@ -292,15 +292,13 @@ def run_chapter_finalizer(finalizer_input: dict) -> str:
 
 ## 7. LLM 在工具调用中如何获取精确的实体 ID？
 
-**问题：** 像 `get_graph_context` 这样的方法需要传入各种具体的 ID (`scene_id`, `character_ids`, `ledger_ids`)，LLM 怎么知道这些精确的 ID 的？
+**问题：** 现在 lead / 固定队友不直接拿 `get_graph_context` 和 `lookup_graph`，那 LLM 怎么知道精确的图谱 ID？
 
 **解答：**
-LLM 并不能凭空“猜”出这些 ID，它是通过**配合调用其他工具**或**依赖上下文状态**来一步步获知这些 ID 的，遵循“先检索，后提取”的策略：
+LLM 并不能凭空“猜”出这些 ID。现在策略是：凡是需要图谱事实、ID、关系、状态、认知锁或时间线，lead / 固定队友统一调用 `ask_graph_explorer`，由 graph explorer 直接用只读 Cypher 查询 Neo4j 后返回证据摘要。
 
-1. **通过 `lookup_graph` 工具搜索 (模糊/分类查询)**
-   当 LLM 想要获取某个角色（比如“李四”）的 ID 时，它会先调用 `lookup_graph` 工具：
-   `lookup_graph({"query": {"kind": "Character", "name_contains": "李四"}})`
-   这个搜索工具会返回包含“李四”的角色节点信息，里面就有确切的 `id`（例如 `char_lisi`）。拿到 ID 后，LLM 再用它去调用 `get_graph_context` 等工具。
+1. **通过 `ask_graph_explorer` 委托查询**
+   当 LLM 想要获取某个角色（比如“李四”）的 ID 时，它会提问 graph explorer，例如“查找名为李四的 Character 节点及其关系”。graph explorer 用 `graph_read_cypher` 执行项目级只读查询，并返回确切 ID、关系类型、证据状态和未知项。
 
 2. **通过 `get_ledger_brief` 工具获知 (`ledger_ids`)**
    对于账本 ID，LLM 可以通过调用 `get_ledger_brief`。这个工具会返回当前所有活跃（active）和锁定（locked）状态的账本列表，格式中直接包含了精确的 ID（例如 `COST-001`, `DES-002`）。

@@ -65,24 +65,24 @@ The system SHALL provide a deterministic hand-curated CH-001 graph seed.
 - **WHEN** `import_graph_seed` runs
 - **THEN** it SHALL create CH-001 text structure, key events, principal characters, locations, current states, beliefs, info gaps, and ledger references.
 
-### Requirement: Graph Context Brief
+### Requirement: Graph Explorer Read Path
 
-The system SHALL expose a writer-safe graph context read path.
+The system SHALL route model-facing graph fact reads through graph explorer.
 
-#### Scenario: Writer requests chapter context
+#### Scenario: Graph facts are requested through delegation
 
 - **GIVEN** CH-001 graph seed is imported
-- **WHEN** the agent calls `get_graph_context(current_chapter="CH-001")`
-- **THEN** the tool SHALL return Markdown grouped by chapter context, current states, cognition locks, causal threads, and ledger mappings
-- **AND** it SHALL NOT return raw Cypher or the full graph.
+- **WHEN** lead, planner, writer, or finalizer needs chapter context, current states, cognition locks, causal threads, or ledger mappings
+- **THEN** the role SHALL call `ask_graph_explorer`
+- **AND** it SHALL NOT receive direct `get_graph_context` or `lookup_graph` tools.
 
-### Requirement: Structured Graph Lookup
+### Requirement: Guarded Direct Read Primitive
 
-The system SHALL expose structured graph lookup without accepting raw Cypher.
+The system SHALL expose direct Neo4j reads only to graph explorer through a guarded primitive.
 
-#### Scenario: Lookup by kind and text
+#### Scenario: Project-scoped Cypher read
 
 - **GIVEN** graph nodes exist for the configured project
-- **WHEN** the agent calls `lookup_graph` with `kind` and `name_contains`
-- **THEN** the host SHALL query only matching project nodes
-- **AND** it SHALL enforce a bounded limit.
+- **WHEN** graph explorer calls `graph_read_cypher`
+- **THEN** the host SHALL execute only read-only project-scoped data queries or approved metadata queries
+- **AND** it SHALL enforce a bounded limit and return JSON-safe rows.

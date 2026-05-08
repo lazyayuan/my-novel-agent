@@ -1,5 +1,6 @@
 # AGENTS.md
-
+##重要
+除了代码 都必须用中文
 ## Project Summary
 
 This repository is a Python 3.9+ novel-agent prototype centered on a single runnable REPL in `s_full.py`, dedicated ledger/outline/character-card domain modules in `novel_ledgers.py`, `novel_outlines.py`, and `character_cards.py`, a Neo4j graph domain module in `novel_graph.py`, and a Markdown-driven prompt, lead-hook runtime, chapter finalization gate runtime, and local runtime logging module.
@@ -61,7 +62,7 @@ The eighth implemented slice is the graph-explorer subagent profile:
 
 - `ask_graph_explorer` as the public delegation tool for lead and fixed teammates
 - dedicated `prompts/agents/graph_explorer.md` specialist prompt
-- guarded read-only `graph_read_cypher` and generated `get_graph_contract(...)`
+- guarded read-only `graph_read_cypher` and generated graph contract context in the delegation packet
 - reuse of the existing short-lived subagent loop rather than adding a persistent teammate
 
 The codebase uses:
@@ -124,7 +125,7 @@ The codebase uses:
   - Main regression suite for ledger behavior.
   - Treat these tests as the executable contract for current ledger features.
 - `tests/test_novel_graph.py`
-  - Regression suite for graph schema/reset, action validation, seed coverage, and context rendering.
+  - Regression suite for graph schema/reset, action validation, seed coverage, and guarded read-only Cypher behavior.
 - `tests/test_novel_outlines.py`
   - Regression suite for canonical outline loading, legacy chapter-plan fallback, recent chapter limits, invalid ids, and path escape rejection.
 - `tests/test_character_cards.py`
@@ -289,7 +290,9 @@ When changing graph behavior, preserve these invariants unless the spec is inten
 - Raw Cypher mutation tools must not be exposed to the REPL.
 - Supported graph mutations must go through `update_graph(...)` controlled actions.
 - Use `validate_graph_actions(...)` for non-mutating graph action preflight before reviewed application.
-- `get_graph_context(...)` is the writer/planner read path for factual memory and cognition locks.
+- Graph fact reads for lead and fixed teammates must go through `ask_graph_explorer`.
+- `graph_read_cypher` is only exposed inside the graph explorer profile.
+- `get_graph_context(...)` and `lookup_graph(...)` are not public model tools for lead, fixed teammates, or graph explorer.
 - Timeline v1 is main timeline only: `Timeline`, `TimePoint`, `TimeSpan`, and relationships such as `HAS_TIMEPOINT` / `AT_TIME`.
 - CH-001 seed data belongs in `graph_seed.py`; automatic extraction and Evidence nodes are not implemented yet.
 
@@ -313,7 +316,7 @@ When changing chapter finalization behavior, preserve these invariants unless th
 - Do not reintroduce hardcoded lead/teammate/subagent system prompts in Python unless the spec explicitly requires it.
 - Keep parsing, validation, formatting, and ledger state transitions in `novel_ledgers.py`.
 - Keep outline path validation and brief rendering in `novel_outlines.py`.
-- Keep Neo4j schema, validation, update actions, and context rendering in `novel_graph.py`.
+- Keep Neo4j schema, validation, update actions, graph contract rendering, and guarded read-only Cypher behavior in `novel_graph.py`.
 - Keep base-card parsing, runtime rendering, and reviewed mutation logic in `character_cards.py`.
 - Keep hook trust, matcher, and exit-code semantics in `hook_runtime.py`.
 - Keep chapter completion state, stale checks, and next-chapter guard behavior in `chapter_finalization.py`.

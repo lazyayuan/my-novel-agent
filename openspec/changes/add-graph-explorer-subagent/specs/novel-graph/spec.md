@@ -2,21 +2,21 @@
 
 ## ADDED Requirements
 
-### Requirement: Graph Contract Read Path
+### Requirement: Graph Contract Delegation Context
 
-The system SHALL expose a generated graph contract for agent guidance.
+The system SHALL provide a generated graph contract inside graph explorer delegation context.
 
 #### Scenario: Contract includes supported graph vocabulary
 
 - **GIVEN** graph constants define supported node kinds, relationship types, and action ops
-- **WHEN** `get_graph_contract` is called
+- **WHEN** `ask_graph_explorer` builds the graph investigation task packet
 - **THEN** the returned contract SHALL include supported node kinds, relationship types, controlled update ops, namespace identity rules, and timeline rules
 - **AND** it SHALL be generated from the graph module's source-of-truth constants rather than manually duplicated prompt text.
 
 #### Scenario: Contract includes current boundaries
 
 - **GIVEN** Timeline v1 and graph core boundaries are active
-- **WHEN** `get_graph_contract` is called
+- **WHEN** `ask_graph_explorer` builds the graph investigation task packet
 - **THEN** the returned contract SHALL state that `TL-MAIN` is the primary timeline
 - **AND** it SHALL state that Evidence nodes and automatic extraction flows are not implemented.
 

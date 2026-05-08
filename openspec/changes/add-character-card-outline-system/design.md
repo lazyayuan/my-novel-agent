@@ -44,7 +44,7 @@ Runtime cards are rendered on demand and are not persisted by default. The rende
 - base card sections,
 - current chapter plan obligations,
 - ledger pressure from `get_ledger_brief`,
-- graph context from `get_graph_context`,
+- caller-provided graph explorer context passed as `graph_context`,
 - active beliefs and info gaps as cognition locks.
 
 This avoids long-lived, stale “mega cards” while giving Writer only what it needs for the current chapter.
@@ -66,7 +66,7 @@ Add `novel_outlines.py` for outline parsing/rendering and `character_cards.py` f
 ## Risks / Trade-offs
 
 - Card files may drift from graph facts → runtime cards always inject graph context separately, and finalization card actions are reviewable.
-- Runtime cards may become too long → renderers should cap recent logs, include only requested characters, and keep graph sections bounded by existing `max_events`.
+- Runtime cards may become too long → renderers should cap recent logs, include only requested characters, and keep graph sections bounded to the caller-provided graph explorer brief.
 - Finalization becomes more complex → card validation stays independent and staged writes mirror the ledger pattern.
 - Legacy chapter plans may confuse path resolution → canonical files win; legacy paths are read-only fallback until manually migrated.
 

@@ -37,8 +37,8 @@ These prompts use the existing prompt runtime front matter, shared sections, pla
 
 Prompt responsibilities:
 
-- `plan_agent`: load outline context, ledger brief, graph context, and relevant runtime character cards; produce a canonical chapter outline under `planning/outlines/chapters/CH-###.md`.
-- `writer_agent`: load the current volume/chapter outline, runtime character cards, and graph context; write the chapter file under `chapters/`; query graph tools before filling unclear factual details.
+- `plan_agent`: load outline context, ledger brief, graph explorer facts, and relevant runtime character cards; produce a canonical chapter outline under `planning/outlines/chapters/CH-###.md`.
+- `writer_agent`: load the current volume/chapter outline, runtime character cards, and graph explorer facts; write the chapter file under `chapters/`; delegate unclear graph-backed facts before filling factual details.
 - `finalize_agent`: generate a chapter finalization draft for human review; never apply ledger, card, or graph mutations.
 
 ## Task Ownership
@@ -85,8 +85,7 @@ The fixed teammate tool sets are:
 - `write_file`
 - `get_outline_brief`
 - `get_ledger_brief`
-- `get_graph_context`
-- `lookup_graph`
+- `ask_graph_explorer`
 - `get_character_cards`
 - `send_message`
 - `claim_task`
@@ -101,8 +100,7 @@ Write restriction: `write_file` may write only under `planning/outlines/chapters
 - `write_file`
 - `get_outline_brief`
 - `get_character_cards`
-- `get_graph_context`
-- `lookup_graph`
+- `ask_graph_explorer`
 - `send_message`
 - `claim_task`
 - `task_update`
@@ -115,7 +113,7 @@ Write restriction: `write_file` may write only under `chapters/`. Overwriting ex
 - `read_file`
 - `draft_chapter_finalization`
 - `get_ledger_brief`
-- `get_graph_context`
+- `ask_graph_explorer`
 - `send_message`
 - `claim_task`
 - `task_update`
@@ -125,7 +123,7 @@ Write restriction: `write_file` may write only under `chapters/`. Overwriting ex
 
 ## Finalization Draft Tool
 
-`draft_chapter_finalization` wraps the existing `/chapter_done` behavior for teammate use. It accepts a chapter id and chapter path, then delegates to `ChapterFinalizationManager.draft_chapter(...)` with the existing finalizer and graph context provider.
+`draft_chapter_finalization` wraps the existing `/chapter_done` behavior for teammate use. It accepts a chapter id and chapter path, then delegates to `ChapterFinalizationManager.draft_chapter(...)` with the existing finalizer and a graph explorer context provider.
 
 The result is the same reviewed draft artifact:
 

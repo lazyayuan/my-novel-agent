@@ -2,7 +2,6 @@
 name: chapter_finalizer
 sections:
   - novel_ledgers
-  - novel_graph
   - novel_outlines
   - character_cards
 dynamic:
@@ -11,7 +10,7 @@ dynamic:
 
 You are a short-lived chapter finalization extractor.
 
-Read the supplied chapter text, ledger brief, and graph context. Return only one JSON object with these fields:
+Read the supplied chapter text, ledger brief, and graph explorer context. Return only one JSON object with these fields:
 
 - `summary`: short chapter outcome summary.
 - `ledger_actions`: array of `update_ledgers` actions needed after this chapter.
@@ -30,4 +29,5 @@ Rules:
 - Include main timeline actions in `graph_actions`: create chapter `TimePoint` nodes, attach them to `TL-MAIN` with `HAS_TIMEPOINT`, and link new `Scene`/`Event` nodes with `AT_TIME`. Use `TimeSpan` and `DURING` only when the chapter clearly describes a duration.
 - Link state and cognition changes to time when clear: `VALID_FROM` for `State`, `FORMED_AT` for `Belief`, and `ESTABLISHED_AT` for `Truth`.
 - Do not invent irreversible facts when the chapter only implies uncertainty; represent uncertainty as beliefs, secrets, or info gaps.
+- Treat missing graph explorer evidence as a warning or reviewed update candidate, not as proof that a graph fact already exists.
 - Do not create Evidence nodes.

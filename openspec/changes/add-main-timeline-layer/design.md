@@ -56,8 +56,8 @@ Timeline v1 只落地主时间线。它负责故事内顺序和时间锚点，�
 
 The host validates these relationship names through the existing controlled `upsert_relationship` action. It does not infer missing timeline relationships during apply.
 
-## Context Rendering
+## Timeline Read Path
 
-`get_graph_context(current_chapter, ...)` adds a `Timeline` section before chapter events. It renders bounded rows for the requested chapter, ordered by `global_order` then `local_order`, and includes linked scenes/events when present.
+Graph explorer reads timeline anchors through guarded `graph_read_cypher` queries. It should order `TimePoint` rows for the requested chapter by `global_order` then `local_order`, and include linked scenes/events when present.
 
-The context brief remains writer-safe: it shows time order, not raw Cypher or the full graph.
+If legacy context brief helpers remain available internally, they may render the same timeline summary, but lead and fixed teammates should request timeline facts through `ask_graph_explorer`.

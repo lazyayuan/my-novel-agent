@@ -208,9 +208,9 @@ The first graph seed covers CH-001, the current ledger set, and the primary `TL-
 
 Graph contract and specialist read workflow:
 
-- `get_graph_contract(detail="summary"|"full")` returns generated graph vocabulary and boundaries.
-- `ask_graph_explorer(...)` delegates to a short-lived graph profile that uses read-only graph tools.
+- `ask_graph_explorer(...)` delegates to a short-lived graph profile with generated graph contract context in the task packet.
 - guarded `graph_read_cypher` is available only inside the graph explorer profile, not lead/fixed teammate global tool lists.
+- `get_graph_context` and `lookup_graph` are not public model tools; pass `ask_graph_explorer` output into callers such as `get_character_cards` when graph context is needed.
 
 ## Chapter Finalization
 

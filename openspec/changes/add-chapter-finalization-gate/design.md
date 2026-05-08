@@ -9,7 +9,7 @@ CH-001 remains a legacy baseline because this repository already contains hand-c
 ## Flow
 
 1. User finishes a chapter and runs `/chapter_done CH-### chapters/chapter_N.md`.
-2. The host reads the chapter file, computes a SHA-256 hash, gathers ledger brief and best-effort graph context.
+2. The host reads the chapter file, computes a SHA-256 hash, gathers ledger brief and graph explorer context.
 3. The host calls the short-lived `chapter_finalizer` prompt with no mutation tools.
 4. The host validates `ledger_actions` and `graph_actions`, writes `planning/finalizations/CH-###.json`, and waits for review.
 5. User runs `/finalize_apply CH-###`.

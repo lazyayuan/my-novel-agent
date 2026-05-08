@@ -26,7 +26,7 @@ The lead agent is now a coordinator for the fixed novel pipeline instead of a br
 
 Lead model tools are narrowed to:
 
-- story-context reads: outline, ledger brief, graph context, graph lookup, runtime character cards, and graph-explorer delegation (`ask_graph_explorer`)
+- story-context reads: outline, ledger brief, graph-explorer delegation (`ask_graph_explorer`), and runtime character cards
 - coordination tools: persistent task create/get/update/list, teammate list/message/broadcast, lead inbox, shutdown request, and plan approval
 - local helper tools: `TodoWrite` for short coordination checklists and `load_skill` for procedural knowledge
 
@@ -56,14 +56,14 @@ Key boundaries:
   - `writer_agent` -> `chapters/`
   - `finalize_agent` -> no `write_file`
 - `finalize_agent` uses `draft_chapter_finalization` to create review JSON and does not apply mutations
-- fixed teammates may call `ask_graph_explorer`, but they do not receive direct `graph_read_cypher`
+- fixed teammates may call `ask_graph_explorer`, but they do not receive direct `graph_read_cypher`, `get_graph_context`, or `lookup_graph`
 
 ### Graph Explorer Subagent Profile
 
 The runtime reuses the existing short-lived subagent loop with a named `graph_explorer` profile:
 
 - prompt: `prompts/agents/graph_explorer.md`
-- tools: `graph_read_cypher`, `get_graph_contract`, `get_graph_context`, `lookup_graph`, `read_file`
+- tools: `graph_read_cypher`
 - excluded: shell, file writes/edits, graph mutation, teammate/task/background control tools
 
 This keeps graph investigation specialized without introducing a second subagent runtime.
@@ -165,10 +165,10 @@ Keep outline path rules and brief formatting here rather than in prompts or `s_f
 - supported node and relationship validation
 - graph action preflight validation
 - controlled graph update actions
-- structured lookup
+- legacy structured lookup helpers inside the graph module
 - graph contract rendering from source-of-truth constants
 - guarded read-only Cypher validation and execution for graph exploration
-- writer-safe context brief rendering
+- legacy writer-safe context brief rendering inside the graph module
 - main timeline context through `Timeline`, `TimePoint`, and `TimeSpan`
 
 `graph_seed.py` contains the hand-curated CH-001 graph seed, including the primary `TL-MAIN` timeline. It is deterministic seed data, not an automatic extractor.
@@ -179,7 +179,7 @@ Keep outline path rules and brief formatting here rather than in prompts or `s_f
 
 - Markdown/YAML parsing for `characters/base/<character_id>.md`
 - required identity and section validation (voice, decision rules, dark vectors, relationships, forbidden voice, evolution history)
-- runtime card assembly from chapter outline context, ledger brief, graph context, and optional dark-vector activation
+- runtime card assembly from chapter outline context, ledger brief, caller-provided graph explorer context, and optional dark-vector activation
 - dry-run action validation through `validate_character_card_updates(...)`
 - staged `add`/`update` writes and chapter-scoped evolution history updates via `update_character_cards(...)`
 
@@ -268,7 +268,7 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 
 - lead model calls using the narrowed lead tool schema list
 - graph explorer profile reuse of the short-lived subagent loop
-- `graph_read_cypher` and `get_graph_contract` staying out of the global lead/fixed teammate tool list
+- `graph_read_cypher` staying out of the global lead/fixed teammate tool list and only appearing in the graph explorer profile
 
 ## Three-Ledger Workflow
 
@@ -288,11 +288,10 @@ The current graph contract is:
 
 1. Initialize schema with `init_graph_schema(...)`.
 2. Import deterministic CH-001 seed data with `import_graph_seed(...)`.
-3. Before writing or planning from factual memory, call `get_graph_context(...)`.
-4. Use `lookup_graph(...)` for bounded structured search.
-5. Use `get_graph_contract(...)` when schema/relationship/update boundaries are unclear.
-6. Delegate unresolved graph-backed facts through `ask_graph_explorer(...)` when direct reads are not enough.
-7. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
+3. Before writing or planning from factual memory, call `ask_graph_explorer(...)`.
+4. Graph explorer uses `graph_read_cypher` for project-scoped data reads and approved Neo4j metadata discovery.
+5. Pass graph explorer output into `get_character_cards(...)` as `graph_context` when runtime cards need graph facts.
+6. Use `update_graph(...)` for explicit state, event, belief, info-gap, ledger-reference, and main timeline updates.
 
 The REPL does not expose raw Cypher as a graph tool. Graph mutations must use controlled actions.
 After chapter finalization, reviewed updates apply in this order:
@@ -418,24 +417,15 @@ Creates constraints and indexes. If `reset_project=true`, it deletes only nodes 
 
 Imports the hand-curated CH-001 graph seed. If `reset_project=true`, it first performs project-scoped reset.
 
-### `get_graph_context`
+### `ask_graph_explorer`
 
-Inputs:
+Delegates graph-backed fact questions to the short-lived graph explorer profile. Use it for factual memory, state, cognition locks, timeline anchors, relationships, graph IDs, and ledger mappings.
 
-- `current_chapter`
-- optional `scene_id`
-- optional `character_ids`
-- optional `ledger_ids`
-- optional `max_events`
+Lead and fixed teammates do not receive direct `graph_read_cypher`, `get_graph_context`, or `lookup_graph`.
 
-Behavior:
+### `graph_read_cypher` (graph explorer only)
 
-- returns Markdown grouped by timeline, chapter context, current states, cognition locks, causal threads, and ledger mappings
-- does not return raw Cypher or the full graph
-
-### `lookup_graph`
-
-Runs bounded structured lookup by kind, IDs, text, or chapter.
+Executes guarded read-only Cypher with project scoping, bounded limits, approved Neo4j metadata discovery, and JSON-safe row conversion.
 
 ### `update_graph`
 

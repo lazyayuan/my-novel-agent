@@ -16,7 +16,12 @@ The system SHALL render chapter-specific runtime character cards from base cards
 
 #### Scenario: Assemble runtime cards for chapter cast
 - **WHEN** the planner or writer requests cards for a set of character ids and a current chapter
-- **THEN** the system SHALL return bounded runtime cards containing each character's base writing constraints, current chapter task, active ledger pressure, graph current state, and cognition locks.
+- **THEN** the system SHALL return bounded runtime cards containing each character's base writing constraints, current chapter task, active ledger pressure, and any caller-provided graph explorer context.
+
+#### Scenario: Runtime cards do not implicitly read graph
+- **WHEN** runtime cards are assembled without supplied `graph_context`
+- **THEN** the system SHALL render that no graph context was provided
+- **AND** it SHALL NOT call Neo4j or graph context wrappers implicitly.
 
 #### Scenario: Runtime cards are not persisted by default
 - **WHEN** runtime character cards are assembled
@@ -37,7 +42,7 @@ The system SHALL support dark vectors that make non-protagonist behavior less ge
 The system SHALL inject writer-safe cognition-lock context into runtime character cards.
 
 #### Scenario: Include active beliefs and info gaps
-- **WHEN** graph context contains active beliefs or info gaps for a requested character
+- **WHEN** supplied graph explorer context contains active beliefs or info gaps for a requested character
 - **THEN** the runtime card SHALL identify what the character believes, misjudges, knows, and does not know for the current chapter.
 
 #### Scenario: Prevent omniscient viewpoint leakage

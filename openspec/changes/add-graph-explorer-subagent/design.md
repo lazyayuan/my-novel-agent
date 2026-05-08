@@ -8,7 +8,7 @@ The graph explorer is not a new agent mechanism. It should reuse the existing sh
 
 The implementation must keep the current root-level module structure clear:
 
-- `novel_graph.py` owns Neo4j configuration, graph constants, graph contract rendering, and Cypher read validation.
+- `novel_graph.py` owns Neo4j configuration, graph constants, graph contract rendering for delegation packets, and Cypher read validation.
 - `s_full.py` owns orchestration, tool dispatch, and the shared short-lived subagent runner only.
 - `teammate_policy.py` or a small adjacent policy helper owns which roles receive `ask_graph_explorer`.
 - `prompts/agents/graph_explorer.md` owns specialist behavior.
@@ -28,10 +28,10 @@ Inputs:
 - `character_ids`: optional list of character IDs.
 - `ledger_ids`: optional list of ledger IDs.
 - `context`: optional concise caller-supplied uncertainty, draft claim, or excerpt.
-- `source_paths`: optional workspace-relative files the graph explorer may inspect with `read_file`.
+- `source_paths`: optional workspace-relative anchors supplied by the caller for traceability. The graph explorer does not receive a file-read tool.
 - `max_rows`: optional result cap, bounded by the host.
 
-The tool should create a task packet for the graph explorer instead of forwarding the caller's whole conversation. The packet includes the question, supplied anchors, small caller context, source paths, graph contract reminder, and expected output format.
+The tool should create a task packet for the graph explorer instead of forwarding the caller's whole conversation. The packet includes the question, supplied anchors, small caller context, source path anchors, graph contract reminder, and expected output format.
 
 Output should be concise and evidence-focused:
 
@@ -44,24 +44,24 @@ Output should be concise and evidence-focused:
 
 ## Graph Explorer Profile
 
-The graph explorer is a profile of the existing short-lived subagent runner, not a teammate and not a separate runtime. It runs with a dedicated prompt and a narrow tool surface:
+The graph explorer is a profile of the existing short-lived subagent runner, not a teammate and not a separate runtime. It runs with a dedicated prompt and a single direct graph read primitive:
 
 - `graph_read_cypher`
-- `get_graph_contract`
-- `get_graph_context`
-- `lookup_graph`
-- `read_file`
 
 It must not receive:
 
 - `bash`
+- `read_file`
 - `write_file`
 - `edit_file`
 - `update_graph`
+- `get_graph_contract`
+- `get_graph_context`
+- `lookup_graph`
 - ledger/card mutation tools
 - task, teammate, background, or shutdown tools
 
-The graph explorer may inspect supplied source paths when the caller provides them, but graph database evidence remains the source of truth for existing story facts. If source text and graph data disagree, the explorer reports the conflict instead of resolving it silently.
+Graph database evidence remains the source of truth for existing story facts. If caller-supplied context and graph data disagree, the explorer reports the conflict instead of resolving it silently.
 
 ## Read-Only Cypher
 
@@ -82,7 +82,7 @@ Metadata queries may be unscoped because labels, relationship types, and propert
 
 ## Graph Contract
 
-Add `get_graph_contract(detail="summary")` for graph explorer and prompt/tool tests.
+Keep generated graph contract rendering for the `ask_graph_explorer` task packet. Do not expose a separate `get_graph_contract` model tool to lead, fixed teammates, or graph explorer.
 
 The contract should be generated from existing source-of-truth constants and current rules, not manually duplicated across multiple prompts:
 
@@ -93,7 +93,7 @@ The contract should be generated from existing source-of-truth constants and cur
 - main timeline rules including `TL-MAIN`, `Timeline`, `TimePoint`, `TimeSpan`, and allowed timeline relationships;
 - reminder that Evidence nodes and automatic extraction are not implemented.
 
-The summary form should be compact enough for frequent prompt use. A detailed form may include grouped lists for debugging and graph explorer work.
+The summary form should be compact enough for frequent delegation use. If graph explorer needs live schema discovery, it should use approved Neo4j metadata read queries through `graph_read_cypher`.
 
 ## Role Policy
 
@@ -104,7 +104,7 @@ Expose `ask_graph_explorer` by default to:
 - `writer_agent`
 - `finalize_agent`
 
-Do not expose `graph_read_cypher` directly to those roles. Fixed teammate write restrictions and mutation exclusions remain unchanged.
+Do not expose `graph_read_cypher`, `get_graph_context`, or `lookup_graph` directly to those roles. Fixed teammate write restrictions and mutation exclusions remain unchanged.
 
 This policy should be centralized with existing tool policy helpers so future specialist tools and subagent profiles can be added by extending policy data rather than editing several loops.
 
@@ -119,11 +119,11 @@ Add a graph explorer prompt that requires:
 - never invent missing graph facts;
 - never propose mutation as if it has been applied.
 
-Update lead and fixed teammate prompt guidance so unclear graph-backed facts must trigger either direct graph read tools already available to the role or `ask_graph_explorer`. The hard rule applies especially to cognition locks, timeline order, current states, relationship claims, and finalization graph action candidates.
+Update lead and fixed teammate prompt guidance so unclear graph-backed facts must trigger `ask_graph_explorer`. The hard rule applies especially to cognition locks, timeline order, current states, relationship claims, ledger mappings, and finalization graph action candidates.
 
 ## Compatibility
 
-Existing `get_graph_context` and `lookup_graph` keep their current behavior. `graph_read_cypher` is additive and limited to the graph explorer path.
+Public graph fact reads converge on `ask_graph_explorer`. `graph_read_cypher` is limited to the graph explorer path, and legacy `get_graph_context` / `lookup_graph` wrappers are no longer recommended model tools.
 
 Existing review-before-mutation remains unchanged:
 

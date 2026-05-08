@@ -12,30 +12,32 @@ except ImportError:  # pragma: no cover - exercised only when dependency is abse
     GraphDatabase = None
 
 
-NODE_KINDS = {
-    "Novel",
-    "Volume",
-    "Chapter",
-    "Scene",
-    "Timeline",
-    "TimePoint",
-    "TimeSpan",
-    "Event",
-    "Character",
-    "Faction",
-    "Location",
-    "Item",
-    "Concept",
-    "WorldRule",
-    "State",
-    "Truth",
-    "Belief",
-    "Secret",
-    "InfoGap",
-    "LedgerRef",
-    "Hook",
-    "Payoff",
+NODE_KIND_DESCRIPTIONS = {
+    "Novel": "作品根节点，承载全书范围上下文。",
+    "Volume": "卷级结构节点，用于组织章节。",
+    "Chapter": "章节节点，对应 CH-### 叙事单元。",
+    "Scene": "场景节点，承载章节内局部事件上下文。",
+    "Timeline": "时间线节点，主时间线通常为 TL-MAIN。",
+    "TimePoint": "时间点节点，锚定事件与状态时间位置。",
+    "TimeSpan": "时间段节点，表示持续区间。",
+    "Event": "事件节点，记录剧情动作与发生事实。",
+    "Character": "角色节点，表示人物主体。",
+    "Faction": "组织节点，表示阵营或团体。",
+    "Location": "地点节点，表示空间场所。",
+    "Item": "物件节点，表示关键道具或资源。",
+    "Concept": "概念节点，表示抽象设定或命题。",
+    "WorldRule": "规则节点，表示世界观约束。",
+    "State": "状态节点，表示主体在某时段的状态值。",
+    "Truth": "真相节点，表示客观事实断言。",
+    "Belief": "认知节点，表示角色主观信念。",
+    "Secret": "秘密节点，表示尚未公开的信息。",
+    "InfoGap": "信息缺口节点，表示待补齐的问题位。",
+    "LedgerRef": "台账引用节点，连接图与三类台账条目。",
+    "Hook": "钩子节点，表示伏笔触发点。",
+    "Payoff": "回收节点，表示伏笔兑现点。",
 }
+
+NODE_KINDS = set(NODE_KIND_DESCRIPTIONS)
 
 ENTITY_KINDS = {"Character", "Faction", "Location", "Item", "Concept", "WorldRule"}
 
@@ -404,6 +406,7 @@ class NovelGraphStore:
             self.upsert_relationship(action["event_id"], ledger["id"], relationship)
 
     def lookup_graph(self, query: Dict[str, Any]) -> Dict[str, Any]:
+        """Legacy structured lookup helper; do not expose as a model tool."""
         kind = query.get("kind")
         if kind:
             _require_kind(kind)
@@ -451,6 +454,7 @@ class NovelGraphStore:
         ledger_ids: Optional[Iterable[str]] = None,
         max_events: int = 10,
     ) -> str:
+        """Legacy context brief helper; graph fact reads should use graph explorer."""
         params = {
             "project_id": self.project_id,
             "chapter_uid": self.uid(chapter_id),
@@ -703,36 +707,21 @@ def build_graph_contract(project_id: str, detail: str = "summary") -> Dict[str, 
     mode = str(detail or "summary").strip().lower()
     if mode not in {"summary", "full"}:
         raise ValueError("detail must be 'summary' or 'full'")
-    contract = {
-        "project_namespace": {
-            "project_id": str(project_id),
-            "required_node_labels": ["GraphNode"],
-            "required_node_fields": ["project_id", "id", "kind", "uid"],
-            "uid_format": "{project_id}:{id}",
-        },
-        "supported": {
-            "node_kinds": sorted(NODE_KINDS),
-            "relationship_types": sorted(RELATIONSHIP_TYPES),
-            "update_ops": sorted(ACTION_TYPES),
-        },
-        "timeline": {
-            "primary_timeline_id": "TL-MAIN",
-            "node_kinds": list(TIMELINE_NODE_KINDS),
-            "relationship_types": list(TIMELINE_RELATIONSHIP_TYPES),
-        },
-        "boundaries": {
-            "evidence_nodes_supported": False,
-            "automatic_extraction_supported": False,
-            "raw_cypher_mutation_tool_exposed": False,
-        },
+    # keep signature and detail compatibility for callers, but contract is now kind-only.
+    _ = (mode, project_id)
+    return {
+        "KINDS": _build_node_kind_descriptions(),
     }
-    if mode == "summary":
-        contract["summary"] = (
-            "Use controlled graph updates and project-scoped reads. "
-            "Timeline v1 is TL-MAIN with Timeline/TimePoint/TimeSpan. "
-            "Evidence nodes and automatic extraction are not implemented."
-        )
-    return contract
+
+
+def _build_node_kind_descriptions() -> Dict[str, str]:
+    descriptions: Dict[str, str] = {}
+    for kind in sorted(NODE_KIND_DESCRIPTIONS):
+        summary = str(NODE_KIND_DESCRIPTIONS[kind]).strip()
+        if not summary:
+            raise ValueError(f"Node kind description cannot be empty: {kind}")
+        descriptions[kind] = summary
+    return descriptions
 
 
 def _row_summary(section: str, row: Dict[str, Any]) -> str:
@@ -883,11 +872,11 @@ def _validate_read_cypher(cypher: str, max_limit: int) -> Dict[str, bool]:
         raise ValueError("read-only cypher contains blocked write/admin clauses")
     metadata_query = _is_metadata_query(lowered)
     if not metadata_query:
-        if " call " in f" {lowered} ":
+        if "call" in f" {lowered} ":
             raise ValueError("read-only cypher allows CALL only for metadata discovery procedures")
         if not _starts_with_read_clause(lowered):
             raise ValueError("read-only cypher must start with MATCH, OPTIONAL MATCH, WITH, or UNWIND")
-        if " return " not in f" {lowered} ":
+        if "return" not in f" {lowered} ":
             raise ValueError("read-only cypher must contain RETURN")
     _validate_query_limit_clause(lowered, max_limit)
     return {"metadata_query": metadata_query, "requires_scope": not metadata_query}

@@ -42,6 +42,8 @@ class TeammatePolicyTests(unittest.TestCase):
             "update_graph",
             "draft_chapter_finalization",
             "graph_read_cypher",
+            "get_graph_context",
+            "lookup_graph",
         }
 
         self.assertTrue(excluded.isdisjoint(lead_tools))
@@ -60,6 +62,12 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertNotIn("graph_read_cypher", plan_tools)
         self.assertNotIn("graph_read_cypher", writer_tools)
         self.assertNotIn("graph_read_cypher", finalize_tools)
+        self.assertNotIn("get_graph_context", plan_tools)
+        self.assertNotIn("get_graph_context", writer_tools)
+        self.assertNotIn("get_graph_context", finalize_tools)
+        self.assertNotIn("lookup_graph", plan_tools)
+        self.assertNotIn("lookup_graph", writer_tools)
+        self.assertNotIn("lookup_graph", finalize_tools)
         self.assertIn("write_file", plan_tools)
         self.assertIn("write_file", writer_tools)
         self.assertNotIn("write_file", finalize_tools)

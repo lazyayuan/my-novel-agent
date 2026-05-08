@@ -272,7 +272,6 @@ Return JSON only.
             model="test-model",
             prompts_dir=repo_root / "prompts",
             tools_provider=lambda ctx: [
-                {"name": "get_graph_contract", "description": "Contract tool.", "input_schema": {"properties": {}}},
                 {"name": "graph_read_cypher", "description": "Read-only cypher.", "input_schema": {"properties": {}}},
                 {"name": "ask_graph_explorer", "description": "Delegate graph checks.", "input_schema": {"properties": {}}},
             ],
@@ -283,7 +282,12 @@ Return JSON only.
         plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
 
         self.assertIn("graph-confirmed", graph_prompt)
-        self.assertIn("get_graph_contract", graph_prompt)
+        self.assertIn("graph_read_cypher", graph_prompt)
+        self.assertIn("graph_contract_summary.KINDS", graph_prompt)
+        self.assertIn("kind 级属性采样", graph_prompt)
+        self.assertIn("kind 级关系采样", graph_prompt)
+        self.assertIn("CALL db.labels()", graph_prompt)
+        self.assertIn("不是默认全量 schema 步骤", graph_prompt)
         self.assertIn("do not invent node IDs", graph_prompt)
         self.assertIn("ask_graph_explorer", plan_prompt)
 

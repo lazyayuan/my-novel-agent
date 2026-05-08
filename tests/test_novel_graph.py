@@ -2,7 +2,7 @@ import os
 import unittest
 
 from graph_seed import CHAPTER_1_GRAPH_SEED
-from novel_graph import NovelGraphStore
+from novel_graph import NODE_KINDS, NovelGraphStore
 
 
 class FakeSession:
@@ -121,18 +121,21 @@ class NovelGraphTests(unittest.TestCase):
         self.assertIn("unsupported op", result["errors"][0])
         self.assertEqual([], store.driver.calls)
 
-    def test_graph_contract_includes_supported_vocabulary_and_boundaries(self):
+    def test_graph_contract_only_exposes_kind_descriptions(self):
         store = self.make_store()
 
-        contract = store.get_graph_contract(detail="summary")
+        summary_contract = store.get_graph_contract(detail="summary")
+        full_contract = store.get_graph_contract(detail="full")
 
-        self.assertEqual("test-project", contract["project_namespace"]["project_id"])
-        self.assertIn("GraphNode", contract["project_namespace"]["required_node_labels"])
-        self.assertIn("Timeline", contract["supported"]["node_kinds"])
-        self.assertIn("AT_TIME", contract["supported"]["relationship_types"])
-        self.assertIn("replace_current_state", contract["supported"]["update_ops"])
-        self.assertEqual("TL-MAIN", contract["timeline"]["primary_timeline_id"])
-        self.assertFalse(contract["boundaries"]["evidence_nodes_supported"])
+        for contract in (summary_contract, full_contract):
+            self.assertEqual(["KINDS"], list(contract.keys()))
+            self.assertEqual(set(NODE_KINDS), set(contract["KINDS"].keys()))
+            for kind in NODE_KINDS:
+                description = contract["KINDS"][kind]
+                self.assertIsInstance(description, str)
+                self.assertTrue(description.strip())
+            for removed_section in ("project_namespace", "supported", "timeline", "boundaries", "summary"):
+                self.assertNotIn(removed_section, contract)
 
     def test_read_cypher_allows_scoped_data_reads(self):
         responses = [("MATCH (n:GraphNode", [{"id": "char_lin_muchen"}])]
@@ -154,14 +157,24 @@ class NovelGraphTests(unittest.TestCase):
         self.assertTrue(any(call.get("project_id") == "test-project" for call in params_calls))
 
     def test_read_cypher_allows_metadata_queries(self):
-        responses = [("CALL db.labels()", [{"label": "Character"}])]
+        responses = [
+            ("CALL db.labels()", [{"label": "Character"}]),
+            ("CALL db.relationshipTypes()", [{"relationshipType": "HAS_EVENT"}]),
+            ("CALL db.propertyKeys()", [{"propertyKey": "project_id"}]),
+        ]
         store = self.make_store(responses=responses)
 
-        result = store.read_cypher("CALL db.labels() YIELD label RETURN label", limit=5)
+        labels = store.read_cypher("CALL db.labels() YIELD label RETURN label", limit=5)
+        rels = store.read_cypher("CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType", limit=5)
+        props = store.read_cypher("CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey", limit=5)
 
-        self.assertTrue(result["ok"])
-        self.assertTrue(result["metadata_query"])
-        self.assertEqual("Character", result["items"][0]["label"])
+        self.assertTrue(labels["ok"])
+        self.assertTrue(labels["metadata_query"])
+        self.assertEqual("Character", labels["items"][0]["label"])
+        self.assertTrue(rels["metadata_query"])
+        self.assertEqual("HAS_EVENT", rels["items"][0]["relationshipType"])
+        self.assertTrue(props["metadata_query"])
+        self.assertEqual("project_id", props["items"][0]["propertyKey"])
 
     def test_read_cypher_rejects_unsafe_or_unscoped_queries(self):
         store = self.make_store()
@@ -213,122 +226,31 @@ class NovelGraphTests(unittest.TestCase):
         self.assertIn("MERGE (n:GraphNode:Timeline", cyphers)
         self.assertIn("MERGE (a)-[r:CREATES_LEDGER]->(b)", cyphers)
 
-    def test_context_brief_renders_clean_writer_sections(self):
-        responses = [
-            (
-                "graph_context: timeline",
-                [
-                    {
-                        "timepoint_id": "TP-001-02",
-                        "label": "CH-001 午休",
-                        "global_order": 1020,
-                        "local_order": 2,
-                        "certainty": "estimated",
-                        "linked_items": [
-                            {"id": "SCN-001-02", "kind": "Scene", "title": "晚晴咖啡重逢"},
-                            {"id": "EVT-001-02", "kind": "Event", "title": "林暮晨在晚晴咖啡重逢苏晚晴"},
-                        ],
-                    }
-                ],
-            ),
-            (
-                "graph_context: chapter_events",
-                [
-                    {
-                        "scene_id": "SCN-001-02",
-                        "scene_title": "晚晴咖啡重逢",
-                        "event_id": "EVT-001-02",
-                        "event_title": "林暮晨在晚晴咖啡重逢苏晚晴",
-                        "event_summary": "他发现店主是七年前分开的苏晚晴。",
-                    }
-                ],
-            ),
-            (
-                "graph_context: current_states",
-                [
-                    {
-                        "subject_id": "char_lin_muchen",
-                        "subject_name": "林暮晨",
-                        "state_type": "emotion_state",
-                        "value": "被重逢击穿防线",
-                    }
-                ],
-            ),
-            (
-                "graph_context: cognition_locks",
-                [
-                    {
-                        "holder_id": "char_lin_muchen",
-                        "holder_name": "林暮晨",
-                        "belief_summary": "贸然靠近可能再次伤害苏晚晴。",
-                        "contradicts_truth": None,
-                    }
-                ],
-            ),
-            (
-                "graph_context: causal_threads",
-                [
-                    {
-                        "source_id": "EVT-001-02",
-                        "source_title": "重逢",
-                        "relationship": "DIRECT_CAUSE",
-                        "target_id": "EVT-001-03",
-                        "target_title": "克制对话",
-                    }
-                ],
-            ),
-            (
-                "graph_context: ledger_mapping",
-                [
-                    {
-                        "event_id": "EVT-001-02",
-                        "event_title": "重逢",
-                        "relationship": "CREATES_LEDGER",
-                        "ledger_id": "DES-001",
-                        "ledger_type": "desire",
-                        "ledger_title": "弥补过去的错误",
-                        "ledger_status": "active",
-                    }
-                ],
-            ),
-        ]
-        store = self.make_store(responses=responses)
-
-        brief = store.get_graph_context("CH-001", character_ids=["char_lin_muchen"])
-
-        self.assertIn("# Graph Context Brief: CH-001", brief)
-        self.assertIn("## Timeline", brief)
-        self.assertIn("TP-001-02", brief)
-        self.assertIn("## Chapter Context", brief)
-        self.assertIn("## Cognition Locks", brief)
-        self.assertIn("林暮晨", brief)
-        self.assertIn("DES-001", brief)
-        self.assertIn("Writer rule", brief)
-        self.assertNotIn("MATCH (", brief)
-
-
 @unittest.skipUnless(
     os.getenv("RUN_NEO4J_LIVE") == "1" and os.getenv("NEO4J_PASSWORD"),
     "Set RUN_NEO4J_LIVE=1 and Neo4j environment variables to run the remote smoke test.",
 )
 class Neo4jLiveSmokeTests(unittest.TestCase):
-    def test_remote_seed_context_smoke(self):
+    def test_remote_seed_read_cypher_smoke(self):
         store = NovelGraphStore.from_env()
         try:
             store.init_schema()
             seed_result = store.import_seed(CHAPTER_1_GRAPH_SEED, reset_project=True)
-            context = store.get_graph_context(
-                "CH-001",
-                character_ids=["char_lin_muchen", "char_su_wanqing"],
-                max_events=6,
+            labels = store.read_cypher("CALL db.labels() YIELD label RETURN label", limit=25)
+            context = store.read_cypher(
+                "MATCH (n:GraphNode {project_id: $project_id}) "
+                "WHERE n.id IN ['char_lin_muchen', 'DES-001'] "
+                "RETURN n.id AS id, n.kind AS kind "
+                "LIMIT 10",
             )
         finally:
             store.close()
 
         self.assertTrue(seed_result["ok"], seed_result)
-        self.assertIn("林暮晨", context)
-        self.assertIn("DES-001", context)
-        self.assertIn("Cognition Locks", context)
+        self.assertTrue(labels["metadata_query"])
+        returned_ids = {item["id"] for item in context["items"]}
+        self.assertIn("char_lin_muchen", returned_ids)
+        self.assertIn("DES-001", returned_ids)
 
 
 if __name__ == "__main__":

@@ -70,13 +70,13 @@ The lead prompt is coordinator-oriented. Lead keeps read-only story context tool
 
 For a request like "write chapter N", the default task chain is:
 
-1. Lead inspects relevant outline, ledger, graph, and character-card context.
+1. Lead inspects relevant outline, ledger, graph explorer, and character-card context.
 2. Lead creates an owned planning task (`owner=plan_agent`).
 3. `plan_agent` claims only its own owned task and writes chapter outline files under `planning/outlines/chapters/`.
 4. Lead creates an owned writing task (`owner=writer_agent`), usually blocked by the planning task.
 5. `writer_agent` claims only its own owned task and writes chapter files under `chapters/`.
 6. Lead creates an owned finalization task (`owner=finalize_agent`), usually blocked by the writing task.
-7. Any role can use `ask_graph_explorer` when timeline/state/relationship facts remain unclear after direct graph reads.
+7. Any role can use `ask_graph_explorer` when timeline/state/relationship facts are needed or unclear.
 8. `finalize_agent` runs `draft_chapter_finalization` to produce `planning/finalizations/CH-###.json`.
 9. Human reviews JSON and runs `/finalize_apply CH-###` manually.
 
@@ -147,10 +147,8 @@ Graph smoke test:
 2. Start `python s_full.py`
 3. Ask the agent to run `init_graph_schema` with `reset_project=true`
 4. Ask the agent to run `import_graph_seed` with `reset_project=true`
-5. Ask for `get_graph_context` for `CH-001`
-6. Ask for `get_graph_contract` with `detail="summary"` and confirm timeline/boundary notes are present
-7. Ask `ask_graph_explorer` to verify one graph-backed claim and confirm the answer includes evidence labels (`graph-confirmed`, `source-text-only`, or `unknown`)
-8. Confirm the brief includes timeline, events, current states, cognition locks, causal threads, and LedgerRef mappings
+5. Ask `ask_graph_explorer` to verify one `CH-001` graph-backed claim and confirm the answer includes evidence labels (`graph-confirmed`, `source-text-only`, or `unknown`)
+6. Confirm the answer cites relevant node IDs, relationship types, timeline/state/cognition evidence, and any unknowns
 
 Optional automated live smoke test:
 
@@ -176,6 +174,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 - CH-001 graph data is seeded from `graph_seed.py`, including the primary `TL-MAIN` timeline; later chapters use reviewed finalization JSON before graph actions are applied.
 - The REPL intentionally exposes structured graph tools, not raw Cypher mutation tools.
 - Guarded read-only Cypher (`graph_read_cypher`) is available only inside the graph explorer profile.
+- Lead and fixed teammates do not receive `get_graph_context`, `lookup_graph`, or direct `graph_read_cypher`; graph fact reads go through `ask_graph_explorer`.
 
 ## Chapter Finalization Notes
 

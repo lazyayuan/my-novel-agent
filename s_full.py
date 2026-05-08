@@ -251,19 +251,13 @@ def run_get_character_cards(current_chapter: str, character_ids: list,
         recent_chapter_count=10,
     )
     ledger = ledger_brief if ledger_brief is not None else run_get_ledger_brief(current_chapter)
-    graph = graph_context
-    if graph is None:
-        try:
-            graph = run_get_graph_context(current_chapter, character_ids=character_ids)
-        except Exception as exc:
-            graph = f"Graph context unavailable: {exc}"
     return build_character_cards(
         WORKDIR,
         chapter_id=current_chapter,
         character_ids=character_ids,
         chapter_outline=outline,
         ledger_brief=ledger,
-        graph_context=graph,
+        graph_context=graph_context or "",
         dark_vector_activation=dark_vector_activation,
         include_dark_vectors=include_dark_vectors,
     )
@@ -305,34 +299,6 @@ def run_import_graph_seed(reset_project: bool = False) -> str:
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
 
-def run_get_graph_context(current_chapter: str, scene_id: str = None,
-                          character_ids: list = None, ledger_ids: list = None,
-                          max_events: int = 10) -> str:
-    def work(store: NovelGraphStore):
-        return store.get_graph_context(
-            chapter_id=current_chapter,
-            scene_id=scene_id,
-            character_ids=character_ids,
-            ledger_ids=ledger_ids,
-            max_events=max_events,
-        )
-
-    return with_graph_store(work)
-
-
-def run_lookup_graph(query: dict) -> str:
-    def work(store: NovelGraphStore):
-        return store.lookup_graph(query or {})
-
-    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
-
-
-def run_get_graph_contract(detail: str = "summary") -> str:
-    config = GraphConfig.from_env()
-    contract = build_graph_contract(config.project_id, detail=detail)
-    return json.dumps(contract, ensure_ascii=False, indent=2)
-
-
 def run_graph_read_cypher(cypher: str, params: dict = None, limit: int = None) -> str:
     def work(store: NovelGraphStore):
         return store.read_cypher(cypher=cypher, params=params or {}, limit=limit)
@@ -358,6 +324,11 @@ def run_ask_graph_explorer(
     max_rows: int = 25,
 ) -> str:
     config = GraphConfig.from_env()
+    try:
+        row_cap = int(max_rows)
+    except (TypeError, ValueError):
+        row_cap = 25
+    row_cap = min(max(row_cap, 1), 100)
     packet = {
         "question": str(question or "").strip(),
         "anchors": {
@@ -368,7 +339,7 @@ def run_ask_graph_explorer(
         },
         "caller_context": str(context or "").strip(),
         "source_paths": list(source_paths or []),
-        "max_rows": int(max_rows),
+        "max_rows": row_cap,
         "graph_contract_summary": build_graph_contract(config.project_id, detail="summary"),
     }
     prompt = (
@@ -377,6 +348,22 @@ def run_ask_graph_explorer(
         f"{json.dumps(packet, ensure_ascii=False, indent=2)}"
     )
     return run_subagent(prompt, agent_type="graph_explorer")
+
+
+def run_chapter_finalization_graph_context(chapter_id: str, chapter_path: str = None) -> str:
+    question = (
+        f"Collect Neo4j graph facts needed to draft reviewed finalization updates for {chapter_id}. "
+        "Focus on existing chapter, scene, event, timeline, character state, cognition lock, relationship, "
+        "info-gap, and ledger-mapping facts. Return confirmed facts, relevant IDs/relationships, "
+        "unknowns, and reviewed update candidates; never describe candidate mutations as already applied."
+    )
+    return run_ask_graph_explorer(
+        question,
+        current_chapter=chapter_id,
+        context="This answer will be passed to the chapter_finalizer as graph_context.",
+        source_paths=[chapter_path] if chapter_path else None,
+        max_rows=50,
+    )
 
 
 def apply_graph_actions(actions: list) -> dict:
@@ -462,7 +449,7 @@ def run_draft_chapter_finalization(chapter_id: str, chapter_path: str) -> str:
         chapter_id,
         chapter_path,
         finalizer=run_chapter_finalizer,
-        graph_context_provider=lambda cid: run_get_graph_context(cid),
+        graph_context_provider=lambda cid: run_chapter_finalization_graph_context(cid, chapter_path),
     )
     summary = {
         "ok": True,
@@ -572,40 +559,6 @@ def _subagent_tool_schema(name: str) -> dict:
                 "required": ["cypher"],
             },
         }
-    if name == "get_graph_contract":
-        return {
-            "name": "get_graph_contract",
-            "description": "Return graph contract summary/full details: supported node kinds, relationships, update ops, and timeline boundaries.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"detail": {"type": "string", "enum": ["summary", "full"]}},
-            },
-        }
-    if name == "get_graph_context":
-        return {
-            "name": "get_graph_context",
-            "description": "Get a clean graph context brief for chapter writing, including events, states, cognition locks, causal threads, and ledger mappings.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "current_chapter": {"type": "string"},
-                    "scene_id": {"type": "string"},
-                    "character_ids": {"type": "array", "items": {"type": "string"}},
-                    "ledger_ids": {"type": "array", "items": {"type": "string"}},
-                    "max_events": {"type": "integer"},
-                },
-                "required": ["current_chapter"],
-            },
-        }
-    if name == "lookup_graph":
-        return {
-            "name": "lookup_graph",
-            "description": "Run a structured graph lookup by kind, ids, chapter, or text. No raw Cypher.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"query": {"type": "object"}},
-            },
-        }
     raise ValueError(f"Unknown subagent tool schema: {name}")
 
 
@@ -625,13 +578,7 @@ def _subagent_profile(agent_type: str) -> dict:
         "graph_explorer": {
             "prompt_name": "graph_explorer",
             "agent_role": "graph_explorer",
-            "tool_names": [
-                "graph_read_cypher",
-                "get_graph_contract",
-                "get_graph_context",
-                "lookup_graph",
-                "read_file",
-            ],
+            "tool_names": ["graph_read_cypher"],
         },
     }
     return profiles.get(requested, profiles["Explore"])
@@ -661,15 +608,6 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
         "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
-        "get_graph_contract": lambda **kw: run_get_graph_contract(kw.get("detail", "summary")),
-        "get_graph_context": lambda **kw: run_get_graph_context(
-            kw["current_chapter"],
-            kw.get("scene_id"),
-            kw.get("character_ids"),
-            kw.get("ledger_ids"),
-            kw.get("max_events", 10),
-        ),
-        "lookup_graph": lambda **kw: run_lookup_graph(kw.get("query", {})),
     }
     agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
@@ -1489,8 +1427,6 @@ TOOL_HANDLERS = {
     "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
-    "get_graph_context": lambda **kw: run_get_graph_context(kw["current_chapter"], kw.get("scene_id"), kw.get("character_ids"), kw.get("ledger_ids"), kw.get("max_events", 10)),
-    "lookup_graph":     lambda **kw: run_lookup_graph(kw.get("query", {})),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
@@ -1547,10 +1483,6 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
     {"name": "init_graph_schema", "description": "Create Neo4j graph constraints and indexes; optionally reset only this project namespace.",
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
-    {"name": "get_graph_context", "description": "Get a clean graph context brief for chapter writing, including events, current states, cognition locks, causal threads, and ledger mappings.",
-     "input_schema": {"type": "object", "properties": {"current_chapter": {"type": "string"}, "scene_id": {"type": "string"}, "character_ids": {"type": "array", "items": {"type": "string"}}, "ledger_ids": {"type": "array", "items": {"type": "string"}}, "max_events": {"type": "integer"}}, "required": ["current_chapter"]}},
-    {"name": "lookup_graph", "description": "Run a structured graph lookup by kind, ids, chapter, or text. This does not accept raw Cypher.",
-     "input_schema": {"type": "object", "properties": {"query": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["Novel", "Volume", "Chapter", "Scene", "Event", "Character", "Faction", "Location", "Item", "Concept", "WorldRule", "State", "Truth", "Belief", "Secret", "InfoGap", "LedgerRef", "Hook", "Payoff"]}, "ids": {"type": "array", "items": {"type": "string"}}, "name_contains": {"type": "string"}, "chapter_id": {"type": "string"}, "limit": {"type": "integer"}}}}}},
     {"name": "update_graph", "description": "Apply controlled graph update actions. Supported ops: upsert_node, upsert_relationship, replace_current_state, record_belief, record_info_gap, link_ledger_ref.",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object"}}}, "required": ["actions"]}},
     {"name": "TodoWrite", "description": "Update task tracking list.",
@@ -1845,7 +1777,7 @@ if __name__ == "__main__":
                     parts[1],
                     parts[2],
                     finalizer=run_chapter_finalizer,
-                    graph_context_provider=lambda chapter_id: run_get_graph_context(chapter_id),
+                    graph_context_provider=lambda chapter_id: run_chapter_finalization_graph_context(chapter_id, parts[2]),
                 )
                 safe_print_text(
                     f"Draft saved: planning/finalizations/{plan['chapter_id']}.json\n"

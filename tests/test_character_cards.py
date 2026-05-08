@@ -92,6 +92,18 @@ class CharacterCardsTests(unittest.TestCase):
         self.assertIn("self-protective sarcasm", runtime)
         self.assertIn("never violate established facts or cognition locks", runtime)
 
+    def test_runtime_cards_do_not_invent_or_fetch_missing_graph_context(self):
+        self.write_card()
+
+        runtime = get_character_cards(
+            self.root,
+            chapter_id="CH-002",
+            character_ids=["alice"],
+        )
+
+        self.assertIn("### Graph Context", runtime)
+        self.assertIn("- No graph context provided.", runtime)
+
     def test_dark_vector_activation_must_exist_in_base_card(self):
         self.write_card()
         with self.assertRaises(ValueError):

@@ -24,7 +24,7 @@
   - `ESTABLISHED_AT`
 - 为 `TimePoint` 增加项目内章节和全局顺序索引。
 - CH-001 种子加入 `TL-MAIN`、主线 `TimePoint`，并把已有 `Scene` / `Event` 挂到时间点。
-- `get_graph_context(...)` 增加 `Timeline` section。
+- graph explorer 可通过 `graph_read_cypher` 查询主时间线；legacy `get_graph_context(...)` 若保留可渲染 `Timeline` section，但不再是推荐公共读路径。
 - `chapter_finalizer` prompt 增强为在手动 `/chapter_done` 生成的 `graph_actions` 中包含主时间线动作。
 
 ## Non-Goals
@@ -37,5 +37,5 @@
 ## Impact
 
 - Affected code: `novel_graph.py`, `graph_seed.py`, prompt files, tests, README and docs.
-- New behavior: graph tools accept timeline node kinds and relationships; context briefs include a timeline summary.
+- New behavior: graph tools accept timeline node kinds and relationships; graph explorer can retrieve timeline anchors through guarded read-only Cypher.
 - Existing finalization review/apply flow remains unchanged.

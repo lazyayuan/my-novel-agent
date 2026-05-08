@@ -162,6 +162,23 @@ class ChapterFinalizationTests(unittest.TestCase):
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         self.assertEqual("CH-002", saved["chapter_id"])
 
+    def test_draft_chapter_passes_provider_graph_context_to_finalizer(self):
+        self.write_chapter(2)
+        captured = {}
+
+        def finalizer(payload):
+            captured["graph_context"] = payload["graph_context"]
+            return finalizer_payload()
+
+        self.manager.draft_chapter(
+            "CH-002",
+            "chapters/chapter_2.md",
+            finalizer,
+            graph_context_provider=lambda chapter_id: f"explorer facts for {chapter_id}",
+        )
+
+        self.assertEqual("explorer facts for CH-002", captured["graph_context"])
+
     def test_draft_chapter_does_not_apply_mutations(self):
         self.write_chapter(2)
         self.write_base_card("alice")

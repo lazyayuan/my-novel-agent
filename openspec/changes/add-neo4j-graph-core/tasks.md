@@ -26,4 +26,4 @@
 
 - [ ] Run `init_graph_schema(reset_project=True)` against configured Neo4j.
 - [ ] Run `import_graph_seed(reset_project=True)`.
-- [ ] Request `get_graph_context(current_chapter="CH-001")` and confirm it includes chapter events, current states, cognition locks, causal threads, and LedgerRef mappings.
+- [ ] Request `ask_graph_explorer` for `CH-001` context and confirm the answer includes graph-confirmed chapter events, current states, cognition locks, causal threads, and LedgerRef mappings.

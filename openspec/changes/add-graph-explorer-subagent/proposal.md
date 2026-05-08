@@ -7,7 +7,7 @@ The current graph tools are intentionally controlled, but the model does not see
 This creates avoidable rework:
 
 - agents guess node kinds, relationship names, IDs, or timeline anchors;
-- `lookup_graph` cannot answer relationship-heavy or schema-discovery questions;
+- fixed structured graph wrappers cannot answer relationship-heavy or schema-discovery questions reliably;
 - main agents either carry too much graph context or proceed without enough evidence;
 - uncertain story facts can drift away from the Neo4j graph.
 
@@ -17,10 +17,10 @@ The runtime needs a narrow graph specialist path: main agents delegate graph inv
 
 - Add a graph-explorer tool profile for the existing short-lived subagent mechanism, reached through an `ask_graph_explorer` tool.
 - Expose `ask_graph_explorer` to lead, `plan_agent`, `writer_agent`, and `finalize_agent`.
-- Give the graph explorer a dedicated prompt, graph contract context, and graph-only read tools.
+- Give the graph explorer a dedicated prompt, graph contract context in the task packet, and one direct graph read tool: `graph_read_cypher`.
 - Add a guarded `graph_read_cypher` read path for graph explorer use only.
 - Add graph contract rendering from existing graph constants and rules instead of duplicating hardcoded lists across prompts.
-- Strengthen prompt rules so existing facts, timelines, cognition locks, and graph update candidates must be checked through graph tools or delegated graph exploration.
+- Strengthen prompt rules so existing facts, timelines, cognition locks, relationships, ledger mappings, and graph update candidates must be checked through graph explorer delegation.
 - Keep implementation extensible and structurally clear by separating:
   - graph read validation in `novel_graph.py`;
   - agent/tool exposure policy in `teammate_policy.py` or a nearby policy helper;
@@ -34,7 +34,7 @@ The runtime needs a narrow graph specialist path: main agents delegate graph inv
 - Do not expose raw or write-capable Cypher to lead, fixed teammates, or generic subagents.
 - Do not expose `update_graph` to the graph explorer.
 - Do not let graph explorer mutate files, ledgers, character cards, outlines, chapters, or graph state.
-- Do not replace `get_graph_context`, `lookup_graph`, or reviewed `/finalize_apply` graph mutation flow.
+- Do not replace the reviewed `/finalize_apply` graph mutation flow.
 - Do not move implementation into `src/` or reorganize the package layout.
 - Do not implement automatic graph extraction from arbitrary chapter text in this change.
 

@@ -27,13 +27,13 @@ The system SHALL support a first-version main timeline layer in the project-scop
 - **AND** it SHALL create CH-001 `TimePoint` nodes
 - **AND** it SHALL link existing scenes and events to timeline points.
 
-### Requirement: Timeline Context Brief
+### Requirement: Timeline Graph Explorer Read
 
-The system SHALL include main timeline context in the writer-safe graph brief.
+The system SHALL make main timeline context available through graph explorer reads.
 
-#### Scenario: Writer requests chapter context with timeline data
+#### Scenario: Graph explorer requests chapter timeline data
 
 - **GIVEN** timeline data exists for `CH-001`
-- **WHEN** the agent calls `get_graph_context(current_chapter="CH-001")`
-- **THEN** the tool SHALL return a `Timeline` section ordered by story order
-- **AND** it SHALL NOT return raw Cypher or the full graph.
+- **WHEN** graph explorer calls `graph_read_cypher` for `CH-001` timeline data
+- **THEN** the query SHALL be project-scoped and bounded
+- **AND** the returned rows SHALL allow the explorer to report timeline anchors ordered by story order.

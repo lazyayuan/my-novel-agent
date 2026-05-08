@@ -1,6 +1,8 @@
-Use Neo4j graph tools for factual memory, cognition locks, state, event, and ledger-reference context.
-Do not run raw Cypher through shell for graph mutations.
-Use `init_graph_schema`, `import_graph_seed`, `get_graph_context`, `lookup_graph`, and `update_graph` for normal graph operations.
-When graph schema, relationship names, timeline rules, or update-op boundaries are unclear, call `get_graph_contract` instead of guessing from memory.
+Use Neo4j graph evidence for factual memory, cognition locks, state, event, relationship, timeline, and ledger-reference context.
+Do not run raw Cypher through shell for graph reads or mutations.
+Lead and fixed teammates must use `ask_graph_explorer` for graph-backed facts; they do not directly read Neo4j.
+The graph explorer's only direct Neo4j read primitive is `graph_read_cypher`.
+When graph schema, labels, relationship names, or properties are unclear, graph explorer should use approved Neo4j metadata read queries through `graph_read_cypher`.
+Graph writes remain reviewed controlled actions through `update_graph` / `/finalize_apply`; never present a candidate update as applied state.
 Timeline v1 uses `TL-MAIN` as the primary timeline and does not implement Evidence nodes or automatic extraction flows.
-If a required fact is unclear, verify it with graph read tools or delegate with `ask_graph_explorer`; do not invent node IDs, relationship types, or timeline anchors.
+If a required fact is unclear, verify it through `ask_graph_explorer` or, when running as graph explorer, through `graph_read_cypher`; do not invent node IDs, relationship types, or timeline anchors.

@@ -12,6 +12,7 @@ The system SHALL provide an explicit REPL command to mark a chapter ready for po
 - **WHEN** the user runs `/chapter_done CH-002 chapters/chapter_2.md`
 - **THEN** the host SHALL generate `planning/finalizations/CH-002.json`
 - **AND** the JSON SHALL include chapter hash, summary, ledger actions, graph actions, warnings, validation, and status fields.
+- **AND** graph facts supplied to the finalizer SHALL come from graph explorer delegation rather than direct `get_graph_context` calls.
 
 ### Requirement: Review Before Mutation
 
