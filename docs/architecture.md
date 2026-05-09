@@ -12,6 +12,7 @@ This project is currently a single-process Python novel-agent prototype with one
 - creating the Anthropic client
 - building system prompts through the prompt runtime
 - registering tool schemas and tool handlers
+- validating `read_file` / `write_file` paths against the prompt-backed file source map
 - running the REPL loop
 - handling task, background, inbox, and teammate support utilities
 - executing lead-loop hooks around tool calls
@@ -56,6 +57,7 @@ Key boundaries:
   - `plan_agent` -> `planning/outlines/chapters/`
   - `writer_agent` -> `chapters/`
   - `finalize_agent` -> no `write_file`
+- generic `read_file` and `write_file` calls are also checked against `prompts/sections/read_file_sources.md`, so allowed story file patterns are changed in one prompt section instead of duplicated in Python
 - `finalize_agent` uses `draft_chapter_finalization` to create review JSON and does not apply mutations
 - fixed teammates may call `ask_graph_explorer`, but they do not receive direct `graph_read_cypher`, `get_graph_context`, or `lookup_graph`
 
@@ -82,6 +84,8 @@ Agent front matter declares:
 - ordered `dynamic` sections for runtime content (`tools`, `skills`, `runtime_context`)
 
 The runtime inserts `=== DYNAMIC_BOUNDARY ===` between static and dynamic content and re-reads prompt files on each model call.
+
+`prompts/sections/read_file_sources.md` is both agent-facing guidance and the runtime source of truth for generic file-tool path validation. `file_source_rules.py` parses only the backticked rule bullets in that section; example bullets are not treated as allowed patterns. `s_full.py` reloads these rules on each `read_file` or `write_file` call, so prompt edits take effect without restarting the REPL.
 
 ### Hook Runtime
 
@@ -231,6 +235,14 @@ Keep character-card parsing, rendering, and mutation rules here rather than in `
 - placeholder substitution and unknown placeholder failures
 - missing agent or section failures and invalid front matter
 - prompt file reload behavior
+- repository agent prompts including the shared file source map where file tools are available
+
+`tests/test_file_source_rules.py` covers:
+
+- parsing allowed file-source patterns from `prompts/sections/read_file_sources.md`
+- rejecting paths that are not declared in that section
+- keeping examples from becoming implicit allow rules
+- re-reading edited prompt rules for later file-tool validation
 
 `tests/test_hook_runtime.py` covers:
 

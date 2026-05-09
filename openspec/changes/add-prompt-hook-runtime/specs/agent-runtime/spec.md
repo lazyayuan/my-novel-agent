@@ -20,6 +20,12 @@ The system SHALL store committed agent prompt content in Markdown files under `p
 - **AND** it SHALL load `prompts/sections/novel_ledgers.md`
 - **AND** it SHALL preserve the declared section order.
 
+#### Scenario: File source map section
+
+- **GIVEN** an agent has `read_file` or `write_file`
+- **WHEN** its prompt is assembled
+- **THEN** the prompt SHOULD include `prompts/sections/read_file_sources.md` as shared guidance for allowed repository-relative story file paths.
+
 ### Requirement: Agent Prompt Front Matter
 
 Agent prompt files SHALL declare reusable prompt sections and dynamic sections in YAML front matter.
@@ -96,6 +102,22 @@ The system SHALL support runtime placeholders and dynamic prompt sections for ag
 - **GIVEN** a prompt Markdown file changes while the REPL process is running
 - **WHEN** the prompt runtime builds the next model-call prompt
 - **THEN** it SHALL read the current file contents from disk.
+
+### Requirement: Prompt-Backed File Source Rules
+
+The system SHALL use `prompts/sections/read_file_sources.md` as the shared source map for generic `read_file` and `write_file` path validation.
+
+#### Scenario: File tool validation reloads source rules
+
+- **GIVEN** `prompts/sections/read_file_sources.md` contains backticked rule bullets
+- **WHEN** `read_file` or `write_file` validates a path
+- **THEN** the runtime SHALL read the current section file and validate against those rule bullets.
+
+#### Scenario: Examples are not allow rules
+
+- **GIVEN** `prompts/sections/read_file_sources.md` contains example bullets with paths
+- **WHEN** the runtime parses allowed file source rules
+- **THEN** examples SHALL NOT grant additional allowed paths unless they also appear as backticked rule bullets with descriptions.
 
 ### Requirement: Prompt Migration For Existing Agents
 

@@ -140,7 +140,7 @@ The tool must not call `/finalize_apply` behavior. Users still review the JSON a
 
 The teammate dispatch layer enforces role-specific write restrictions even though the exposed tool name remains `write_file`.
 
-Path validation still starts with the existing workspace escape check. After that, fixed teammate role restrictions apply:
+Path validation still starts with the existing workspace escape check. Generic `read_file` and `write_file` calls are checked against the prompt-backed source map in `prompts/sections/read_file_sources.md`, which is parsed on each call so prompt rule edits and validation stay in sync. Fixed teammate role restrictions also apply:
 
 - `plan_agent`: only `planning/outlines/chapters/`
 - `writer_agent`: only `chapters/`

@@ -56,6 +56,7 @@ from character_cards import validate_character_card_updates as preview_character
 from chapter_finalization import ChapterFinalizationError
 from chapter_finalization import ChapterFinalizationManager
 from dotenv import load_dotenv
+from file_source_rules import validate_file_source_path
 from graph_seed import CHAPTER_1_GRAPH_SEED
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
@@ -217,7 +218,8 @@ def run_bash(command: str) -> str:
 
 def run_read(path: str, limit: int = None) -> str:
     try:
-        lines = safe_path(path).read_text(encoding="utf-8").splitlines()
+        validated = validate_file_source_path(WORKDIR, "read_file", path)
+        lines = validated.path.read_text(encoding="utf-8").splitlines()
         if limit and limit < len(lines):
             lines = lines[:limit] + [f"... ({len(lines) - limit} more)"]
         return "\n".join(lines)[:50000]
@@ -226,7 +228,8 @@ def run_read(path: str, limit: int = None) -> str:
 
 def run_write(path: str, content: str) -> str:
     try:
-        fp = safe_path(path)
+        validated = validate_file_source_path(WORKDIR, "write_file", path)
+        fp = validated.path
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} bytes to {path}"

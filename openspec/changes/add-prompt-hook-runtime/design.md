@@ -60,6 +60,8 @@ The prompt builder assembles a system prompt for a named agent with this order:
 
 The first implementation re-reads Markdown files on every model call. This favors fast prompt iteration and avoids needing cache invalidation during early development.
 
+The shared file-source guidance in `prompts/sections/read_file_sources.md` also acts as a runtime contract. The generic file tools parse only its backticked rule bullets and validate `read_file` / `write_file` paths against the current file contents each time the tools run. Example bullets remain agent guidance only and do not expand the allowlist.
+
 Supported placeholders are:
 
 - `{{workdir}}`

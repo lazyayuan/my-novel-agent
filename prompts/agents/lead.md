@@ -2,6 +2,7 @@
 name: lead
 sections:
   - core
+  - read_file_sources
   - lead_story_context
   - lead_coordination
   - skills

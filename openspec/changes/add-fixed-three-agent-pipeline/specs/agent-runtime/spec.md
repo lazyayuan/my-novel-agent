@@ -142,6 +142,8 @@ The system SHALL enforce write path restrictions for fixed teammates that receiv
 
 Write restriction policy SHOULD be kept separate from generic file writing so future roles can add or change path limits without rewriting the teammate loop.
 
+Generic file-tool validation SHALL constrain `read_file` and `write_file` to the allowed path patterns declared in `prompts/sections/read_file_sources.md`; fixed teammate write restrictions SHALL remain an additional role-specific constraint.
+
 #### Scenario: Plan agent writes chapter outline
 
 - **GIVEN** `plan_agent` calls `write_file`
@@ -166,6 +168,12 @@ Write restriction policy SHOULD be kept separate from generic file writing so fu
 - **GIVEN** `writer_agent` calls `write_file`
 - **WHEN** the target path is outside `chapters/`
 - **THEN** the write SHALL be rejected.
+
+#### Scenario: Prompt source map rejects undeclared chapter path
+
+- **GIVEN** an agent calls `read_file` or `write_file`
+- **WHEN** the path is inside the workspace but does not match a backticked rule bullet in `prompts/sections/read_file_sources.md`
+- **THEN** the file tool SHALL reject the path.
 
 ### Requirement: Teammate Finalization Drafting
 

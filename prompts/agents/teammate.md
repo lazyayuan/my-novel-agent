@@ -2,6 +2,7 @@
 name: teammate
 sections:
   - core
+  - read_file_sources
   - tasking
   - tool_rules
 dynamic:

@@ -156,6 +156,14 @@ class LeadToolWiringTests(unittest.TestCase):
             for param in params:
                 assert_param_description(tool_name, param)
 
+    def test_file_tools_validate_paths_against_prompt_source_rules(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        self.assertIn("from file_source_rules import validate_file_source_path", source)
+        self.assertIn('validate_file_source_path(WORKDIR, "read_file", path)', source)
+        self.assertIn('validate_file_source_path(WORKDIR, "write_file", path)', source)
+
     def test_finalization_drafting_uses_graph_explorer_context(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -262,12 +270,155 @@ class PlanAgentLiveSmokeTests(unittest.TestCase):
             )
         finally:
             s_full.TOOL_HANDLERS["ask_graph_explorer"] = original_ask
+            # if task_id is not None:
+            #     try:
+            #         s_full.TASK_MGR.update(task_id, status="deleted")
+            #     except Exception:
+            #         pass
+            # outline_path.unlink(missing_ok=True)
+            s_full.BUS.read_inbox("lead")
+
+
+@unittest.skipUnless(
+    _ask_graph_explorer_live_ready(),
+    "Set RUN_LIVE_SMOKE=1 with MODEL_ID, NEO4J_PASSWORD, and Anthropic auth/base URL to run live smoke.",
+)
+class WriterAgentLiveSmokeTests(unittest.TestCase):
+    def test_writer_agent_live_roundtrip_writes_chapter(self):
+        s_full = importlib.import_module("s_full")
+        s_full.TEAM.ensure_fixed_teammates()
+
+        chapter_id = "CH-002"
+        run_id = f"{int(time.time())}_{os.getpid()}"
+        output_rel_path = f"chapters/live_smoke_writer_agent_{run_id}.md"
+        output_path = Path(s_full.WORKDIR) / output_rel_path
+        outline_rel_path = f"planning/outlines/chapters/{chapter_id}.md"
+        outline_path = Path(s_full.WORKDIR) / outline_rel_path
+
+        outline_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        outline_original = outline_path.read_text(encoding="utf-8") if outline_path.exists() else None
+        output_original = output_path.read_text(encoding="utf-8") if output_path.exists() else None
+
+        # outline_path.write_text(
+        #     "\n".join(
+        #         [
+        #             f"# {chapter_id} Live Smoke Outline",
+        #             "",
+        #             "- Purpose: verify writer_agent can read outline context and write a chapter draft.",
+        #             "- Required draft marker: LiveSmoke: writer_agent",
+        #             "- Required graph marker: GraphCheck: DES-001",
+        #         ]
+        #     ),
+        #     encoding="utf-8",
+        # )
+        output_path.unlink(missing_ok=True)
+
+        ask_calls = []
+        write_calls = []
+        lead_messages = []
+        task_id = None
+        original_ask = s_full.TOOL_HANDLERS["ask_graph_explorer"]
+        original_write_for_member = s_full.TEAM._write_file_for_member
+
+        def tracked_ask_graph_explorer(**kw):
+            ask_calls.append(dict(kw))
+            return original_ask(**kw)
+
+        def tracked_write_file_for_member(name, path, content):
+            write_calls.append({"name": name, "path": path, "content_preview": str(content)[:300]})
+            return original_write_for_member(name, path, content)
+
+        def wrote_expected_path(call: dict) -> bool:
+            try:
+                return Path(s_full.safe_path(call.get("path", ""))).resolve() == output_path.resolve()
+            except Exception:
+                return False
+
+        s_full.TOOL_HANDLERS["ask_graph_explorer"] = tracked_ask_graph_explorer
+        s_full.TEAM._write_file_for_member = tracked_write_file_for_member
+        try:
+            task = json.loads(
+                s_full.TASK_MGR.create(
+                    subject=f"[live-smoke] write draft for {chapter_id}",
+                    description=(
+                        "根据第二章章纲写第二章的内容"
+                    ),
+                    owner="writer_agent",
+                )
+            )
+            task_id = int(task["id"])
+
+            deadline = time.time() + 2400
+            while time.time() < deadline:
+                time.sleep(2)
+                lead_messages.extend(s_full.BUS.read_inbox("lead"))
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                has_draft = output_path.exists() and bool(output_path.read_text(encoding="utf-8").strip())
+                draft_text = output_path.read_text(encoding="utf-8") if has_draft else ""
+                has_markers = all(
+                    marker in draft_text
+                    for marker in (
+                        f"# {chapter_id} Live Smoke Draft",
+                        "LiveSmoke: writer_agent",
+                        "GraphCheck: DES-001",
+                    )
+                )
+                wrote_expected = any(
+                    call.get("name") == "writer_agent" and wrote_expected_path(call)
+                    for call in write_calls
+                )
+                if (
+                    current_task.get("status") == "completed"
+                    and ask_calls
+                    and wrote_expected
+                    and has_markers
+                    and any(str(msg.get("from")) == "writer_agent" for msg in lead_messages)
+                ):
+                    break
+            else:
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                draft_preview = ""
+                if output_path.exists():
+                    draft_preview = output_path.read_text(encoding="utf-8")[:500]
+                self.fail(
+                    "writer_agent live smoke timeout. "
+                    f"task={current_task}, ask_calls={len(ask_calls)}, "
+                    f"write_calls={write_calls}, output_exists={output_path.exists()}, "
+                    f"draft_preview={draft_preview!r}, lead_messages={lead_messages[-5:]}"
+                )
+
+            final_task = s_full.TASK_MGR.load_task(task_id)
+            draft_text = output_path.read_text(encoding="utf-8")
+            self.assertEqual("completed", final_task.get("status"), final_task)
+            self.assertGreater(len(ask_calls), 0, "writer_agent did not call ask_graph_explorer")
+            self.assertTrue(
+                any(call.get("name") == "writer_agent" and wrote_expected_path(call) for call in write_calls),
+                write_calls,
+            )
+            self.assertIn(f"# {chapter_id} Live Smoke Draft", draft_text, draft_text)
+            self.assertIn("LiveSmoke: writer_agent", draft_text, draft_text)
+            self.assertIn("GraphCheck: DES-001", draft_text, draft_text)
+            self.assertTrue(
+                any(str(msg.get("from")) == "writer_agent" for msg in lead_messages),
+                lead_messages,
+            )
+        finally:
+            s_full.TOOL_HANDLERS["ask_graph_explorer"] = original_ask
+            s_full.TEAM._write_file_for_member = original_write_for_member
             if task_id is not None:
                 try:
                     s_full.TASK_MGR.update(task_id, status="deleted")
                 except Exception:
                     pass
-            outline_path.unlink(missing_ok=True)
+            if outline_original is None:
+                outline_path.unlink(missing_ok=True)
+            else:
+                outline_path.write_text(outline_original, encoding="utf-8")
+            if output_original is None:
+                output_path.unlink(missing_ok=True)
+            else:
+                output_path.write_text(output_original, encoding="utf-8")
             s_full.BUS.read_inbox("lead")
 
 

@@ -57,6 +57,8 @@ System prompts are assembled from:
 
 The prompt runtime re-reads these files on each model call. Prompt edits do not require restarting `s_full.py`.
 
+`prompts/sections/read_file_sources.md` is the shared file source map for agents that have `read_file` or `write_file`. The runtime validates those tool paths by re-reading the same section, so changing the backticked rule bullets in that file updates both prompt guidance and tool validation. Example bullets are only examples; they do not grant additional paths.
+
 Fixed teammate prompt files:
 
 - `prompts/agents/plan_agent.md`
@@ -85,6 +87,7 @@ Notes:
 - Fixed teammates stay available while idle and do not auto-claim ownerless tasks.
 - Fixed teammates do not receive `bash`.
 - `finalize_agent` cannot use `write_file` or apply story-state mutations directly.
+- `read_file` and `write_file` are limited to the patterns listed in `prompts/sections/read_file_sources.md`; fixed teammate write-root checks still apply on top of that shared source map.
 
 ## Hook Runtime
 
@@ -195,6 +198,8 @@ Set `MODEL_ID` in `.env` or in the shell before starting the REPL.
 ### The agent writes files in the wrong place
 
 Make sure you launched `python s_full.py` from the repository root. The program uses the current working directory as its workspace root.
+
+If the path is inside the repository but still rejected, check `prompts/sections/read_file_sources.md`. `read_file` and `write_file` accept only paths matching that section's backticked rule bullets, plus any stricter role-specific write root.
 
 ### Prompt edit did not show up
 

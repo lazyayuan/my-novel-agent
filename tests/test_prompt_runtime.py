@@ -291,6 +291,34 @@ Return JSON only.
         self.assertIn("do not invent node IDs", graph_prompt)
         self.assertIn("ask_graph_explorer", plan_prompt)
 
+    def test_repository_read_file_agents_include_source_map_section(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=repo_root / "prompts",
+            tools_provider=lambda ctx: [
+                {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
+                {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
+            ],
+            skills_provider=lambda: [],
+        )
+
+        for prompt_name in (
+            "lead",
+            "plan_agent",
+            "writer_agent",
+            "finalize_agent",
+            "teammate",
+            "subagent_explore",
+            "subagent_general",
+        ):
+            with self.subTest(prompt_name=prompt_name):
+                prompt = runtime.build(prompt_name, agent_name=prompt_name)
+                self.assertIn("Allowed file sources:", prompt)
+                self.assertIn("planning/outlines/global.md", prompt)
+                self.assertIn("Examples:", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

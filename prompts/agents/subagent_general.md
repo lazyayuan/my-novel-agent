@@ -2,6 +2,7 @@
 name: subagent_general
 sections:
   - core
+  - read_file_sources
   - tool_rules
 dynamic:
   - tools
