@@ -37,6 +37,7 @@ NOT a teaching session -- this is the "put it all together" reference.
 """
 
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -159,6 +160,35 @@ def snapshot_usage(response) -> dict:
         "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", None),
         "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None),
     }
+
+
+_FULL_TOOL_OUTPUT_LOG_NAMES = {"ask_graph_explorer", "graph_read_cypher"}
+
+
+def _stable_json_text(value) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:
+        return str(value)
+
+
+def summarize_log_value(value, *, preview_chars: int = 320) -> dict:
+    raw = _stable_json_text(value)
+    preview = raw[:preview_chars]
+    if len(raw) > preview_chars:
+        preview = preview + f"... [truncated {len(raw) - preview_chars} chars; total={len(raw)}]"
+    return {
+        "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        "chars": len(raw),
+        "preview": preview,
+    }
+
+
+def tool_output_log_fields(tool_name: str, output, status: str) -> dict:
+    # Preserve full graph evidence output; compact everything else unless it's an error/blocked case.
+    if str(tool_name or "") in _FULL_TOOL_OUTPUT_LOG_NAMES or str(status) != "ok":
+        return {"output_mode": "full", "output": output}
+    return {"output_mode": "meta", "output_meta": summarize_log_value(output)}
 
 
 # === SECTION: base_tools ===
@@ -585,6 +615,12 @@ def _subagent_profile_for_prompt_agent(agent_name: str):
 
 
 def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
+    summarize_log_fn = globals().get("summarize_log_value")
+    if not callable(summarize_log_fn):
+        summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
+    tool_output_log_fields_fn = globals().get("tool_output_log_fields")
+    if not callable(tool_output_log_fields_fn):
+        tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
     profile = _subagent_profile(agent_type)
     agent_role = str(profile["agent_role"])
     prompt_name = str(profile["prompt_name"])
@@ -631,7 +667,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                     **round_log_ctx,
                     "model": MODEL,
                     "message_count": len(sub_msgs),
-                    "recent_messages": sub_msgs[-2:],
+                    "recent_message_count": min(2, len(sub_msgs)),
+                    "recent_messages_meta": summarize_log_fn(sub_msgs[-2:]),
                     "system_prompt_len": len(system_prompt),
                     "tool_count": len(sub_tools),
                 },
@@ -689,7 +726,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                         "status": status,
                         "duration_ms": int((time.time() - tool_started_at) * 1000),
                         "tool_input": tool_input,
-                        "output": output,
+                        **tool_output_log_fields_fn(b.name, output, status),
                     },
                 )
                 tool_result = {
@@ -1115,6 +1152,12 @@ class TeammateManager:
         return None
 
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
+        summarize_log_fn = globals().get("summarize_log_value")
+        if not callable(summarize_log_fn):
+            summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
+        tool_output_log_fields_fn = globals().get("tool_output_log_fields")
+        if not callable(tool_output_log_fields_fn):
+            tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
         team_name = self.config["team_name"]
         prompt_name = self._prompt_name_for(name)
         fixed_teammate = is_fixed_teammate(name)
@@ -1186,7 +1229,8 @@ class TeammateManager:
                                     **round_log_ctx,
                                     "model": MODEL,
                                     "message_count": len(messages),
-                                    "recent_messages": messages[-2:],
+                                    "recent_message_count": min(2, len(messages)),
+                                    "recent_messages_meta": summarize_log_fn(messages[-2:]),
                                     "system_prompt_len": len(sys_prompt),
                                     "tool_count": len(tools),
                                 },
@@ -1250,7 +1294,7 @@ class TeammateManager:
                                     **tool_log_ctx,
                                     "status": status,
                                     "duration_ms": int((time.time() - tool_started_at) * 1000),
-                                    "output": output,
+                                    **tool_output_log_fields_fn(block.name, output, status),
                                 },
                             )
                             print(f"  [{name}] {block.name}: {str(output)[:120]}")
@@ -1598,6 +1642,12 @@ LOGGER = RuntimeLogger.from_env(WORKDIR)
 
 # === SECTION: agent_loop ===
 def agent_loop(messages: list):
+    summarize_log_fn = globals().get("summarize_log_value")
+    if not callable(summarize_log_fn):
+        summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
+    tool_output_log_fields_fn = globals().get("tool_output_log_fields")
+    if not callable(tool_output_log_fields_fn):
+        tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
     rounds_without_todo = 0
     tool_error_count = 0
     max_tool_errors = 5
@@ -1633,7 +1683,8 @@ def agent_loop(messages: list):
             {
                 "model": MODEL,
                 "message_count": len(messages),
-                "recent_messages": messages[-2:],
+                "recent_message_count": min(2, len(messages)),
+                "recent_messages_meta": summarize_log_fn(messages[-2:]),
                 "system_prompt_len": len(system_prompt),
                 "tool_count": len(lead_tool_schemas),
             },
@@ -1694,7 +1745,7 @@ def agent_loop(messages: list):
                             "tool_name": block.name,
                             "status": "blocked",
                             "duration_ms": int((time.time() - tool_started_at) * 1000),
-                            "output": blocked_output,
+                            **tool_output_log_fields_fn(block.name, blocked_output, "blocked"),
                             "hook_notes": hook_notes,
                         },
                     )
@@ -1735,7 +1786,7 @@ def agent_loop(messages: list):
                         "status": tool_status,
                         "duration_ms": int((time.time() - tool_started_at) * 1000),
                         "tool_input": hook_context["tool_input"],
-                        "output": output,
+                        **tool_output_log_fields_fn(block.name, output, tool_status),
                         "hook_notes": hook_notes,
                     },
                 )

@@ -39,8 +39,8 @@ The first implementation covers the main host path:
 1. REPL session start and user input.
 2. Built-in REPL commands, including chapter status and finalization commands.
 3. Next-chapter guard decisions and graph-pending notices.
-4. Lead model request and response metadata plus sanitized message/system snapshots.
-5. Lead tool start, completion, block, error, duration, sanitized input/output, and hook notes.
+4. Lead model request and response metadata plus sanitized/compacted request-context snapshots (message count and hashed preview metadata).
+5. Lead tool start, completion, block, error, duration, sanitized input/output, and hook notes; tool outputs may be compacted to hash+preview metadata except designated graph evidence tools that keep full output.
 6. Background notifications drained into the lead loop.
 7. Chapter finalizer request/response and draft validation status.
 8. Finalization apply, retry, and skip outcomes.

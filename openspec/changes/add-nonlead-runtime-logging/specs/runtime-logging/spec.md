@@ -43,12 +43,12 @@ The system SHALL record non-lead model and tool payloads at the same debug depth
 
 - **GIVEN** a teammate or subagent issues a model request
 - **WHEN** logging writes the request event
-- **THEN** the event SHALL include sanitized snapshots of system prompt and messages
+- **THEN** the event SHALL include sanitized request-context snapshots or compacted snapshot metadata
 - **AND** it SHALL include model metadata.
 
 #### Scenario: Non-lead tool payload depth
 
 - **GIVEN** a teammate or subagent executes a tool call
 - **WHEN** logging writes terminal tool events
-- **THEN** the event SHALL include sanitized tool input and output
+- **THEN** the event SHALL include sanitized tool input and output (full or compacted metadata by policy)
 - **AND** truncation/redaction rules SHALL match the existing runtime logger behavior.

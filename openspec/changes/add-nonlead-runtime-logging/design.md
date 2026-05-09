@@ -54,11 +54,12 @@ Lifecycle events use component `team` for teammate loop signals and `subagent` f
 
 ## Payload Depth
 
-Non-lead model/tool payload depth matches lead logging depth:
+Non-lead model/tool payload depth matches lead logging depth, with selective compaction to reduce repeated large payloads:
 
-- model requests log `model`, `system_prompt`, `messages`, and tool count/snapshot
+- model requests log `model`, request size metadata, compact recent-context snapshot metadata, and tool count
 - model responses log `stop_reason`, `usage`, and content snapshot
-- tool events log sanitized input/output with execution status and duration
+- tool events log sanitized input with execution status/duration and either full output or compact output metadata by policy
+- graph evidence tools keep full output for auditability
 
 Sanitization and truncation are delegated to `RuntimeLogger.sanitize(...)`.
 

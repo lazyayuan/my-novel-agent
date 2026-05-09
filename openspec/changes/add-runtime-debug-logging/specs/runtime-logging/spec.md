@@ -34,13 +34,13 @@ The system SHALL log the main REPL workflow at debug granularity.
 
 - **GIVEN** the host calls the lead model loop
 - **WHEN** a model request and response occur
-- **THEN** the log SHALL include model request and response events with sanitized prompt/message snapshots and response metadata.
+- **THEN** the log SHALL include model request and response events with sanitized request-context snapshots (or compacted snapshot metadata) and response metadata.
 
 #### Scenario: Lead tool call
 
 - **GIVEN** the lead model requests a tool call
 - **WHEN** the host executes, blocks, or fails that tool call
-- **THEN** the log SHALL include tool start and terminal events with sanitized input, output, hook notes, status, and duration.
+- **THEN** the log SHALL include tool start and terminal events with sanitized input, output (full or compacted metadata by policy), hook notes, status, and duration.
 
 #### Scenario: Chapter finalization commands
 

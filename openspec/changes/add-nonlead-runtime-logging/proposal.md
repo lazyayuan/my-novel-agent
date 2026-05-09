@@ -12,8 +12,8 @@ That gap now limits debugging and postmortem analysis for the fixed three-agent 
   - fixed teammates: `plan_agent`, `writer_agent`, `finalize_agent`
   - generic teammates spawned via `spawn_teammate`
   - one-shot subagents invoked via `task`
-- Log non-lead model request/response events with sanitized snapshots and usage metadata.
-- Log non-lead tool start/end/error events with sanitized input/output, duration, and status.
+- Log non-lead model request/response events with sanitized snapshots (or compacted snapshot metadata) and usage metadata.
+- Log non-lead tool start/end/error events with sanitized input/output, duration, and status, allowing compact output metadata for high-volume tools while preserving full output for designated graph evidence tools.
 - Log non-lead lifecycle and coordination signals (loop start/stop, idle enter/resume, auto-claim, shutdown handling).
 - Add stable per-run identifiers and agent identity fields in event payloads for traceability.
 
