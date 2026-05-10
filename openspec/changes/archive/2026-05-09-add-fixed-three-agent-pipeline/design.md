@@ -88,6 +88,7 @@ The fixed teammate tool sets are:
 - `ask_graph_explorer`
 - `resolve_character_ids`
 - `get_character_cards`
+- `TodoWrite`
 - `send_message`
 - `claim_task`
 - `task_update`
@@ -103,6 +104,7 @@ Write restriction: `write_file` may write only under `planning/outlines/chapters
 - `resolve_character_ids`
 - `get_character_cards`
 - `ask_graph_explorer`
+- `TodoWrite`
 - `send_message`
 - `claim_task`
 - `task_update`
@@ -113,28 +115,35 @@ Write restriction: `write_file` may write only under `chapters/`. Overwriting ex
 ### `finalize_agent`
 
 - `read_file`
-- `draft_chapter_finalization`
+- `write_ledger_finalization_draft`
+- `write_character_card_finalization_draft`
+- `write_graph_finalization_draft`
 - `get_ledger_brief`
 - `ask_graph_explorer`
 - `resolve_character_ids`
+- `TodoWrite`
 - `send_message`
 - `claim_task`
 - `task_update`
 - `idle`
 
-`finalize_agent` does not receive `write_file`, `update_ledgers`, `update_character_cards`, or `update_graph`.
+`finalize_agent` does not receive `write_file`, `draft_chapter_finalization`, `update_ledgers`, `update_character_cards`, or `update_graph`.
 
 ## Finalization Draft Tool
 
-`draft_chapter_finalization` wraps the existing `/chapter_done` behavior for teammate use. It accepts a chapter id and chapter path, then delegates to `ChapterFinalizationManager.draft_chapter(...)` with the existing finalizer and a graph explorer context provider.
+The fixed teammate path exposes three scoped draft tools:
 
-The result is the same reviewed draft artifact:
+- `write_ledger_finalization_draft`
+- `write_character_card_finalization_draft`
+- `write_graph_finalization_draft`
+
+Each accepts chapter id, chapter path, candidate actions, optional summary, and optional warnings. The host computes the chapter hash, validates the current combined draft, and writes review files under:
 
 ```text
-planning/finalizations/CH-###.json
+planning/finalizations/CH-###/
 ```
 
-The tool must not call `/finalize_apply` behavior. Users still review the JSON and run `/finalize_apply CH-###` manually.
+The folder contains `finalization.json`, `ledger_actions.json`, `card_actions.json`, and `graph_actions.json`. The tools must not call `/finalize_apply` behavior. Users still review the JSON files and run `/finalize_apply CH-###` manually.
 
 ## Write Path Restrictions
 

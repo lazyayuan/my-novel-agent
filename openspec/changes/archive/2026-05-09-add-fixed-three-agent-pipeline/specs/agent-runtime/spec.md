@@ -118,6 +118,7 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include outline, ledger, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for planning
 - **AND** it SHALL include exact character-name/alias ID resolution
+- **AND** it SHALL include `TodoWrite`
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Writer agent tools
@@ -126,15 +127,17 @@ Role tool policy SHOULD be represented in a centralized, extensible structure ra
 - **WHEN** tools are passed to the model
 - **THEN** the list SHALL include outline, graph explorer delegation, character card, messaging, task, idle, read, and write tools needed for drafting
 - **AND** it SHALL include exact character-name/alias ID resolution
+- **AND** it SHALL include `TodoWrite`
 - **AND** it SHALL NOT include ledger, character-card, or graph mutation tools.
 
 #### Scenario: Finalize agent tools
 
 - **GIVEN** `finalize_agent` calls the model
 - **WHEN** tools are passed to the model
-- **THEN** the list SHALL include `draft_chapter_finalization`
+- **THEN** the list SHALL include `write_ledger_finalization_draft`, `write_character_card_finalization_draft`, and `write_graph_finalization_draft`
 - **AND** it SHALL include exact character-name/alias ID resolution for reviewed context lookup
-- **AND** it SHALL NOT include `write_file`, `update_ledgers`, `update_character_cards`, or `update_graph`.
+- **AND** it SHALL include `TodoWrite`
+- **AND** it SHALL NOT include `write_file`, `draft_chapter_finalization`, `update_ledgers`, `update_character_cards`, or `update_graph`.
 
 ### Requirement: Role-Restricted File Writes
 
@@ -179,16 +182,17 @@ Generic file-tool validation SHALL constrain `read_file` and `write_file` to the
 
 The system SHALL allow `finalize_agent` to generate a chapter finalization draft without applying state mutations.
 
-#### Scenario: Draft finalization through teammate tool
+#### Scenario: Draft finalization through teammate tools
 
-- **GIVEN** `finalize_agent` calls `draft_chapter_finalization` with `CH-002` and `chapters/chapter_2.md`
+- **GIVEN** `finalize_agent` calls the ledger, character-card, and graph finalization draft write tools with `CH-002` and `chapters/chapter_2.md`
 - **WHEN** the chapter file exists
-- **THEN** the system SHALL generate or replace `planning/finalizations/CH-002.json`
+- **THEN** the system SHALL generate or replace `planning/finalizations/CH-002/finalization.json`
+- **AND** it SHALL generate or replace `ledger_actions.json`, `card_actions.json`, and `graph_actions.json` in the same folder
 - **AND** the draft SHALL include chapter hash, summary, ledger actions, card actions, graph actions, warnings, validation, and status fields.
 
 #### Scenario: Draft tool does not mutate story state
 
-- **GIVEN** `finalize_agent` calls `draft_chapter_finalization`
+- **GIVEN** `finalize_agent` calls a finalization draft write tool
 - **WHEN** the tool completes successfully
 - **THEN** it SHALL NOT apply ledger updates
 - **AND** it SHALL NOT apply character-card updates

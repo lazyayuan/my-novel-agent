@@ -18,6 +18,20 @@ from novel_ledgers import validate_ledger_updates
 
 
 FINALIZATION_SCHEMA_VERSION = 1
+FINALIZATION_PLAN_FILENAME = "finalization.json"
+DOMAIN_DRAFTS = {
+    "ledger": {"field": "ledger_actions", "filename": "ledger_actions.json", "label": "ledger"},
+    "ledgers": {"field": "ledger_actions", "filename": "ledger_actions.json", "label": "ledger"},
+    "cards": {"field": "card_actions", "filename": "card_actions.json", "label": "cards"},
+    "card": {"field": "card_actions", "filename": "card_actions.json", "label": "cards"},
+    "character_cards": {"field": "card_actions", "filename": "card_actions.json", "label": "cards"},
+    "graph": {"field": "graph_actions", "filename": "graph_actions.json", "label": "graph"},
+}
+CANONICAL_DOMAIN_DRAFTS = (
+    DOMAIN_DRAFTS["ledger"],
+    DOMAIN_DRAFTS["cards"],
+    DOMAIN_DRAFTS["graph"],
+)
 LEGACY_BASELINE_CHAPTERS = {"CH-001"}
 NEXT_CHAPTER_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -49,6 +63,33 @@ class ChapterFinalizationError(RuntimeError):
     """Raised when a chapter finalization command cannot be completed."""
 
 
+def build_finalization_task_request(chapter_id: str, chapter_path: str) -> Dict[str, str]:
+    normalized_chapter_id = str(chapter_id).strip().upper()
+    parse_chapter_id(normalized_chapter_id)
+    normalized_chapter_path = str(chapter_path or "").strip().replace("\\", "/")
+    if not normalized_chapter_path:
+        raise ChapterFinalizationError("Chapter path is required.")
+    description = "\n".join(
+        [
+            f"Prepare reviewed finalization drafts for {normalized_chapter_id} from `{normalized_chapter_path}`.",
+            "Read the chapter and relevant ledger/character context.",
+            "Use `ask_graph_explorer` for graph facts, timeline links, cognition locks, relationships, states, and ledger mappings.",
+            "Write all three review drafts with `write_ledger_finalization_draft`, `write_character_card_finalization_draft`, and `write_graph_finalization_draft`.",
+            "Do not apply ledger, character-card, or graph mutations. Do not run `/finalize_apply`.",
+            (
+                "Report completion or blockers to lead, then mark this task completed. "
+                f"Lead/user will review `planning/finalizations/{normalized_chapter_id}/finalization.json` "
+                f"and run `/finalize_apply {normalized_chapter_id}`."
+            ),
+        ]
+    )
+    return {
+        "subject": f"Prepare finalization draft for {normalized_chapter_id}",
+        "description": description,
+        "owner": "finalize_agent",
+    }
+
+
 class ChapterFinalizationManager:
     """Manage explicit chapter finalization drafts, review, apply, and retry."""
 
@@ -71,16 +112,7 @@ class ChapterFinalizationManager:
         finalizer: Finalizer,
         graph_context_provider: Optional[GraphContextProvider] = None,
     ) -> Dict[str, Any]:
-        chapter_id = self._normalize_chapter_id(chapter_id)
-        path = self._safe_workspace_path(chapter_path)
-        if not path.exists():
-            raise ChapterFinalizationError(f"Chapter file does not exist: {chapter_path}")
-        derived_id = self._chapter_id_from_path(path)
-        if derived_id and derived_id != chapter_id:
-            raise ChapterFinalizationError(f"Chapter path looks like {derived_id}, not {chapter_id}")
-
-        chapter_text = path.read_text(encoding="utf-8")
-        chapter_hash = self._hash_text(chapter_text)
+        chapter_id, path, chapter_text, chapter_hash = self._chapter_metadata(chapter_id, chapter_path)
         warnings: List[str] = []
         try:
             ledger_brief = get_ledger_brief(self.ledger_root, chapter_id)
@@ -135,6 +167,56 @@ class ChapterFinalizationManager:
         }
         self._write_plan(plan)
         return plan
+
+    def chapter_reference(self, chapter_id: str, chapter_path: str) -> Dict[str, str]:
+        chapter_id, path, _chapter_text, chapter_hash = self._chapter_metadata(chapter_id, chapter_path)
+        return {
+            "chapter_id": chapter_id,
+            "chapter_path": self._relative_path(path),
+            "chapter_hash": chapter_hash,
+        }
+
+    def write_domain_draft(
+        self,
+        domain: str,
+        chapter_id: str,
+        chapter_path: str,
+        actions: List[Dict[str, Any]],
+        summary: str = "",
+        warnings: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        spec = self._domain_spec(domain)
+        chapter_id, path, _chapter_text, chapter_hash = self._chapter_metadata(chapter_id, chapter_path)
+        actions = self._ensure_action_list(actions, spec["field"])
+        plan = self._load_plan_for_domain_write(chapter_id, path, chapter_hash)
+
+        if summary:
+            plan["summary"] = str(summary)
+        plan[spec["field"]] = actions
+        plan["warnings"] = [str(item) for item in plan.get("warnings") or []]
+        plan["warnings"].extend(str(item) for item in (warnings or []))
+        plan["ledger_status"] = "draft"
+        plan["card_status"] = "draft"
+        plan["graph_status"] = "draft"
+        for result_field in ("ledger_result", "card_result", "graph_result", "errors"):
+            plan.pop(result_field, None)
+
+        ledger_actions = self._ensure_action_list(plan.get("ledger_actions"), "ledger_actions")
+        card_actions = self._ensure_action_list(plan.get("card_actions"), "card_actions")
+        graph_actions = self._ensure_action_list(plan.get("graph_actions"), "graph_actions")
+        validation = self.validate_actions(chapter_id, ledger_actions, graph_actions, card_actions)
+        plan["validation"] = validation
+        plan["status"] = (
+            "draft"
+            if validation["ledger"]["ok"] and validation["graph"]["ok"] and validation["cards"]["ok"]
+            else "draft_invalid"
+        )
+        plan["updated_at"] = self._now()
+        self._write_plan(plan)
+
+        result = dict(plan)
+        result["draft_dir"] = self.draft_dir(chapter_id)
+        return result
 
     def apply_chapter(
         self,
@@ -334,6 +416,9 @@ class ChapterFinalizationManager:
             if chapter_id:
                 chapter_ids.add(chapter_id)
                 chapter_paths[chapter_id] = path
+        for path in self.finalization_dir.glob("CH-*"):
+            if path.is_dir() and (path / FINALIZATION_PLAN_FILENAME).exists():
+                chapter_ids.add(path.name)
         for path in self.finalization_dir.glob("CH-*.json"):
             chapter_ids.add(path.stem)
 
@@ -355,12 +440,14 @@ class ChapterFinalizationManager:
         if row["status"] == "stale":
             return (
                 f"{chapter_id} finalization draft is stale because the chapter file changed. "
-                f"Regenerate it with /chapter_done {chapter_id} {chapter_path} before starting the next chapter."
+                f"Run /chapter_done {chapter_id} {chapter_path} to assign finalize_agent a regeneration task "
+                "before starting the next chapter."
             )
         return (
             f"{chapter_id} is not finalized ({row['status']}). "
-            f"Run /chapter_done {chapter_id} {chapter_path}, review planning/finalizations/{chapter_id}.json, "
-            f"then run /finalize_apply {chapter_id} before starting the next chapter."
+            f"Run /chapter_done {chapter_id} {chapter_path} to assign finalize_agent the review draft, "
+            f"then review planning/finalizations/{chapter_id}/{FINALIZATION_PLAN_FILENAME} and run "
+            f"/finalize_apply {chapter_id} before starting the next chapter."
         )
 
     def graph_pending_notice(self, query: str) -> Optional[str]:
@@ -382,6 +469,12 @@ class ChapterFinalizationManager:
         return [row for row in self.chapter_status_rows() if row.get("graph_status") == "pending"]
 
     def plan_path(self, chapter_id: str) -> Path:
+        return self.draft_dir(chapter_id) / FINALIZATION_PLAN_FILENAME
+
+    def draft_dir(self, chapter_id: str) -> Path:
+        return self.finalization_dir / self._normalize_chapter_id(chapter_id)
+
+    def legacy_plan_path(self, chapter_id: str) -> Path:
         return self.finalization_dir / f"{self._normalize_chapter_id(chapter_id)}.json"
 
     def _status_row(self, chapter_id: str, path: Optional[Path], plan: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -484,8 +577,72 @@ class ChapterFinalizationManager:
                 raise ChapterFinalizationError(f"{field}[{index}] must be an object.")
         return value
 
+    def _domain_spec(self, domain: str) -> Dict[str, str]:
+        key = str(domain or "").strip().lower()
+        spec = DOMAIN_DRAFTS.get(key)
+        if not spec:
+            allowed = ", ".join(sorted(DOMAIN_DRAFTS.keys()))
+            raise ChapterFinalizationError(f"Unsupported finalization draft domain '{domain}'. Expected one of: {allowed}.")
+        return spec
+
+    def _chapter_metadata(self, chapter_id: str, chapter_path: str) -> tuple[str, Path, str, str]:
+        chapter_id = self._normalize_chapter_id(chapter_id)
+        path = self._safe_workspace_path(chapter_path)
+        if not path.exists():
+            raise ChapterFinalizationError(f"Chapter file does not exist: {chapter_path}")
+        derived_id = self._chapter_id_from_path(path)
+        if derived_id and derived_id != chapter_id:
+            raise ChapterFinalizationError(f"Chapter path looks like {derived_id}, not {chapter_id}")
+        chapter_text = path.read_text(encoding="utf-8")
+        return chapter_id, path, chapter_text, self._hash_text(chapter_text)
+
+    def _empty_plan(self, chapter_id: str, path: Optional[Path], chapter_hash: Optional[str]) -> Dict[str, Any]:
+        now = self._now()
+        return {
+            "schema_version": FINALIZATION_SCHEMA_VERSION,
+            "chapter_id": chapter_id,
+            "chapter_path": self._relative_path(path) if path else None,
+            "chapter_hash": chapter_hash,
+            "summary": "",
+            "ledger_actions": [],
+            "card_actions": [],
+            "graph_actions": [],
+            "warnings": [],
+            "validation": self.validate_actions(chapter_id, [], [], []),
+            "ledger_status": "draft",
+            "card_status": "draft",
+            "graph_status": "draft",
+            "status": "draft",
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def _load_plan_for_domain_write(self, chapter_id: str, path: Path, chapter_hash: str) -> Dict[str, Any]:
+        try:
+            plan = self._load_plan(chapter_id)
+        except ChapterFinalizationError:
+            plan = None
+        relative_path = self._relative_path(path)
+        if not plan or plan.get("chapter_path") != relative_path or plan.get("chapter_hash") != chapter_hash:
+            return self._empty_plan(chapter_id, path, chapter_hash)
+        plan["schema_version"] = FINALIZATION_SCHEMA_VERSION
+        plan["chapter_id"] = chapter_id
+        plan["chapter_path"] = relative_path
+        plan["chapter_hash"] = chapter_hash
+        plan.setdefault("summary", "")
+        plan.setdefault("ledger_actions", [])
+        plan.setdefault("card_actions", [])
+        plan.setdefault("graph_actions", [])
+        plan.setdefault("warnings", [])
+        plan.setdefault("created_at", self._now())
+        return plan
+
     def _load_plan(self, chapter_id: str) -> Dict[str, Any]:
         path = self.plan_path(chapter_id)
+        if not path.exists():
+            legacy_path = self.legacy_plan_path(chapter_id)
+            if legacy_path.exists():
+                path = legacy_path
         if not path.exists():
             raise ChapterFinalizationError(f"No finalization draft found for {chapter_id}.")
         plan = json.loads(path.read_text(encoding="utf-8"))
@@ -493,11 +650,10 @@ class ChapterFinalizationManager:
             raise ChapterFinalizationError(f"Invalid finalization draft for {chapter_id}.")
         if plan.get("schema_version") != FINALIZATION_SCHEMA_VERSION:
             raise ChapterFinalizationError(f"Unsupported finalization schema for {chapter_id}.")
-        return plan
+        return self._merge_domain_draft_files(plan)
 
     def _try_load_plan(self, chapter_id: str) -> Optional[Dict[str, Any]]:
-        path = self.plan_path(chapter_id)
-        if not path.exists():
+        if not self.plan_path(chapter_id).exists() and not self.legacy_plan_path(chapter_id).exists():
             return None
         try:
             return self._load_plan(chapter_id)
@@ -505,8 +661,54 @@ class ChapterFinalizationManager:
             return {"schema_version": FINALIZATION_SCHEMA_VERSION, "chapter_id": chapter_id, "status": "invalid_draft"}
 
     def _write_plan(self, plan: Dict[str, Any]) -> None:
-        self.finalization_dir.mkdir(parents=True, exist_ok=True)
+        draft_dir = self.draft_dir(plan["chapter_id"])
+        draft_dir.mkdir(parents=True, exist_ok=True)
         self.plan_path(plan["chapter_id"]).write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_domain_draft_files(plan)
+
+    def _write_domain_draft_files(self, plan: Dict[str, Any]) -> None:
+        chapter_id = self._normalize_chapter_id(plan["chapter_id"])
+        draft_dir = self.draft_dir(chapter_id)
+        draft_dir.mkdir(parents=True, exist_ok=True)
+        validation = plan.get("validation") or {}
+        for spec in CANONICAL_DOMAIN_DRAFTS:
+            field = spec["field"]
+            payload = {
+                "schema_version": FINALIZATION_SCHEMA_VERSION,
+                "chapter_id": chapter_id,
+                "domain": spec["label"],
+                "actions": self._ensure_action_list(plan.get(field), field),
+                "validation": validation.get(spec["label"], {}),
+                "updated_at": plan.get("updated_at") or self._now(),
+            }
+            (draft_dir / spec["filename"]).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+    def _merge_domain_draft_files(self, plan: Dict[str, Any]) -> Dict[str, Any]:
+        chapter_id = self._normalize_chapter_id(plan.get("chapter_id", ""))
+        draft_dir = self.draft_dir(chapter_id)
+        if not draft_dir.exists():
+            return plan
+        for spec in CANONICAL_DOMAIN_DRAFTS:
+            path = draft_dir / spec["filename"]
+            if not path.exists():
+                continue
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, list):
+                actions_value = payload
+            elif isinstance(payload, dict):
+                payload_chapter_id = str(payload.get("chapter_id") or chapter_id).upper()
+                if payload_chapter_id != chapter_id:
+                    raise ChapterFinalizationError(
+                        f"{spec['filename']} belongs to {payload_chapter_id}, not {chapter_id}."
+                    )
+                actions_value = payload.get("actions")
+            else:
+                raise ChapterFinalizationError(f"{spec['filename']} must be an object or array.")
+            plan[spec["field"]] = self._ensure_action_list(actions_value, spec["field"])
+        return plan
 
     def _stale_reason(self, plan: Dict[str, Any]) -> Optional[str]:
         chapter_path = plan.get("chapter_path")

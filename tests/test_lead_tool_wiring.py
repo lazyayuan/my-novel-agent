@@ -164,16 +164,33 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('validate_file_source_path(WORKDIR, "read_file", path)', source)
         self.assertIn('validate_file_source_path(WORKDIR, "write_file", path)', source)
 
-    def test_finalization_drafting_uses_graph_explorer_context(self):
+    def test_chapter_done_creates_finalize_agent_task_instead_of_extractor(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        draft_block = source.split("def run_draft_chapter_finalization", 1)[1].split("# === SECTION: todos", 1)[0]
         repl_block = source.split('if query.strip().startswith("/chapter_done"):', 1)[1].split('if query.strip().startswith("/finalize_apply"):', 1)[0]
-        self.assertIn("run_chapter_finalization_graph_context", draft_block)
-        self.assertIn("run_chapter_finalization_graph_context", repl_block)
-        self.assertNotIn("run_get_graph_context", draft_block)
-        self.assertNotIn("run_get_graph_context", repl_block)
+        self.assertIn("create_chapter_finalization_task", repl_block)
+        self.assertNotIn("FINALIZATION.draft_chapter", repl_block)
+        self.assertNotIn("run_chapter_finalizer", repl_block)
+        self.assertNotIn("run_chapter_finalization_graph_context", repl_block)
+
+    def test_domain_finalization_draft_tools_are_registered(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+        tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
+
+        for name in (
+            "write_ledger_finalization_draft",
+            "write_character_card_finalization_draft",
+            "write_graph_finalization_draft",
+        ):
+            self.assertIn(f'"name": "{name}"', tools_block)
+            segment = tools_block.split(f'{{"name": "{name}"', 1)[1].split('\n    {"name": "', 1)[0]
+            self.assertIn('"chapter_id"', segment)
+            self.assertIn('"chapter_path"', segment)
+            self.assertIn('"actions"', segment)
+            self.assertIn('"required": ["chapter_id", "chapter_path", "actions"]', segment)
+        self.assertNotIn('"name": "draft_chapter_finalization"', tools_block)
 
 
 @unittest.skipUnless(

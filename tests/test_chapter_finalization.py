@@ -1,8 +1,10 @@
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 
+import chapter_finalization
 from chapter_finalization import ChapterFinalizationManager
 
 
@@ -111,6 +113,7 @@ class ChapterFinalizationTests(unittest.TestCase):
 
         self.assertIn("CH-002 is not finalized", message)
         self.assertIn("/chapter_done CH-002 chapters/chapter_2.md", message)
+        self.assertIn("finalize_agent", message)
 
     def test_draft_chapter_writes_review_json_with_validation(self):
         self.write_chapter(2)
@@ -124,8 +127,12 @@ class ChapterFinalizationTests(unittest.TestCase):
             ),
         )
 
-        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        draft_dir = self.root / "planning" / "finalizations" / "CH-002"
+        draft_path = draft_dir / "finalization.json"
         self.assertTrue(draft_path.exists())
+        self.assertTrue((draft_dir / "ledger_actions.json").exists())
+        self.assertTrue((draft_dir / "card_actions.json").exists())
+        self.assertTrue((draft_dir / "graph_actions.json").exists())
         self.assertEqual("draft", plan["status"])
         self.assertEqual([], plan["card_actions"])
         self.assertTrue(plan["validation"]["ledger"]["ok"])
@@ -133,6 +140,110 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertTrue(plan["validation"]["graph"]["ok"])
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         self.assertEqual("CH-002", saved["chapter_id"])
+
+    def test_chapter_reference_validates_without_writing_draft(self):
+        self.write_chapter(2, "final chapter text")
+
+        self.assertTrue(hasattr(self.manager, "chapter_reference"))
+        reference = self.manager.chapter_reference("CH-002", "chapters/chapter_2.md")
+
+        self.assertEqual("CH-002", reference["chapter_id"])
+        self.assertEqual("chapters/chapter_2.md", reference["chapter_path"])
+        self.assertEqual(
+            hashlib.sha256("final chapter text".encode("utf-8")).hexdigest(),
+            reference["chapter_hash"],
+        )
+        self.assertFalse((self.root / "planning" / "finalizations" / "CH-002").exists())
+
+    def test_build_finalization_task_request_targets_finalize_agent(self):
+        self.assertTrue(hasattr(chapter_finalization, "build_finalization_task_request"))
+
+        request = chapter_finalization.build_finalization_task_request("CH-002", "chapters/chapter_2.md")
+
+        self.assertEqual("finalize_agent", request["owner"])
+        self.assertIn("CH-002", request["subject"])
+        self.assertIn("chapters/chapter_2.md", request["description"])
+        self.assertIn("write_ledger_finalization_draft", request["description"])
+        self.assertIn("write_character_card_finalization_draft", request["description"])
+        self.assertIn("write_graph_finalization_draft", request["description"])
+        self.assertIn("/finalize_apply CH-002", request["description"])
+
+    def test_write_domain_drafts_create_review_folder_without_extractor(self):
+        self.write_chapter(2)
+        self.write_base_card("alice")
+
+        ledger_plan = self.manager.write_domain_draft(
+            "ledger",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.ledger_add_action()],
+            summary="Chapter two creates new pressure.",
+        )
+        self.manager.write_domain_draft(
+            "cards",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.card_update_action()],
+        )
+        plan = self.manager.write_domain_draft(
+            "graph",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.graph_action()],
+        )
+
+        draft_dir = self.root / "planning" / "finalizations" / "CH-002"
+        self.assertEqual(draft_dir, ledger_plan["draft_dir"])
+        self.assertEqual(draft_dir, plan["draft_dir"])
+        self.assertTrue((draft_dir / "finalization.json").exists())
+        ledger_file = json.loads((draft_dir / "ledger_actions.json").read_text(encoding="utf-8"))
+        card_file = json.loads((draft_dir / "card_actions.json").read_text(encoding="utf-8"))
+        graph_file = json.loads((draft_dir / "graph_actions.json").read_text(encoding="utf-8"))
+        self.assertEqual([self.ledger_add_action()], ledger_file["actions"])
+        self.assertEqual([self.card_update_action()], card_file["actions"])
+        self.assertEqual([self.graph_action()], graph_file["actions"])
+        self.assertEqual("draft", plan["status"])
+        self.assertTrue(plan["validation"]["ledger"]["ok"])
+        self.assertTrue(plan["validation"]["cards"]["ok"])
+        self.assertTrue(plan["validation"]["graph"]["ok"])
+
+    def test_apply_reloads_domain_action_files_as_review_source(self):
+        self.write_chapter(2)
+        self.write_base_card("alice")
+        self.manager.write_domain_draft(
+            "ledger",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.ledger_add_action()],
+        )
+        self.manager.write_domain_draft(
+            "cards",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.card_update_action()],
+        )
+        self.manager.write_domain_draft(
+            "graph",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.graph_action()],
+        )
+        graph_actions_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
+        edited_graph_actions = {
+            "chapter_id": "CH-002",
+            "domain": "graph",
+            "actions": [self.graph_action(), *self.timeline_graph_actions()],
+        }
+        graph_actions_path.write_text(json.dumps(edited_graph_actions, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        result = self.manager.apply_chapter(
+            "CH-002",
+            graph_apply=lambda actions: {"ok": True, "applied": [action["op"] for action in actions], "errors": []},
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual("finalized", result["plan"]["status"])
+        self.assertIn("TP-002-01", json.dumps(result["plan"]["graph_actions"], ensure_ascii=False))
 
     def test_draft_chapter_passes_provider_graph_context_to_finalizer(self):
         self.write_chapter(2)
@@ -192,7 +303,7 @@ class ChapterFinalizationTests(unittest.TestCase):
             "chapters/chapter_2.md",
             lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
         )
-        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "finalization.json"
         saved = json.loads(draft_path.read_text(encoding="utf-8"))
         saved.pop("card_actions", None)
         saved.pop("card_status", None)
@@ -252,9 +363,15 @@ class ChapterFinalizationTests(unittest.TestCase):
             "chapters/chapter_2.md",
             lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
         )
-        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
-        plan["card_actions"] = [{"op": "update", "id": "ghost", "content": "# ghost"}]
-        draft_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "card_actions.json"
+        draft_path.write_text(
+            json.dumps(
+                {"chapter_id": plan["chapter_id"], "domain": "cards", "actions": [{"op": "update", "id": "ghost", "content": "# ghost"}]},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         result = self.manager.apply_chapter("CH-002")
 
@@ -271,9 +388,19 @@ class ChapterFinalizationTests(unittest.TestCase):
             "chapters/chapter_2.md",
             lambda payload: finalizer_payload(ledger_actions=[self.ledger_add_action()]),
         )
-        draft_path = self.root / "planning" / "finalizations" / "CH-002.json"
-        plan["card_actions"] = [{"op": "update", "id": "alice", "sections": {"voice": "- old shape"}}]
-        draft_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "card_actions.json"
+        draft_path.write_text(
+            json.dumps(
+                {
+                    "chapter_id": plan["chapter_id"],
+                    "domain": "cards",
+                    "actions": [{"op": "update", "id": "alice", "sections": {"voice": "- old shape"}}],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         result = self.manager.apply_chapter("CH-002")
 

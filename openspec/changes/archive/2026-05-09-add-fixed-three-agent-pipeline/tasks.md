@@ -17,7 +17,7 @@
 - [x] Add fixed teammate role-specific tool selection with no `bash`.
 - [x] Add `resolve_character_ids` to fixed teammate role-specific read tools.
 - [x] Enforce role-specific `write_file` path restrictions in teammate dispatch.
-- [x] Add `draft_chapter_finalization` teammate tool backed by existing chapter finalization draft behavior.
+- [x] Add ledger/card/graph finalization draft write tools for `finalize_agent`.
 - [x] Keep role definitions, tool policy, ownership checks, and write restrictions factored into clear, extensible helpers rather than broad inline branching.
 
 ## Prompts
@@ -35,7 +35,7 @@
 - [x] Add tests proving fixed teammates do not claim ownerless tasks.
 - [x] Add tests for owner-scoped `task_update`.
 - [x] Add tests for role-specific write path restrictions.
-- [x] Add tests for `draft_chapter_finalization` not applying mutations.
+- [x] Add tests for finalization draft writing not applying mutations.
 - [x] Run `python -m unittest tests.test_prompt_runtime -v`.
 - [x] Run `python -m unittest tests.test_chapter_finalization -v`.
 
@@ -53,5 +53,5 @@
 - [x] Confirm fixed teammates remain idle and available after the normal idle timeout window.
 - [x] Create a plan-owned task and confirm only `plan_agent` claims it.
 - [ ] Create a writer-owned task and confirm `writer_agent` writes a chapter file under `chapters/`.
-- [ ] Create a finalizer-owned task and confirm `finalize_agent` creates `planning/finalizations/CH-###.json`.
+- [ ] Create a finalizer-owned task and confirm `finalize_agent` creates `planning/finalizations/CH-###/` review files.
 - [ ] Review the draft manually and run `/finalize_apply CH-###`.

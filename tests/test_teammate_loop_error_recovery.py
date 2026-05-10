@@ -77,6 +77,14 @@ class _FakeTeammateSelf:
         return None
 
 
+class _FakeTodo:
+    def __init__(self, has_open_items: bool):
+        self._has_open_items = has_open_items
+
+    def has_open_items(self) -> bool:
+        return self._has_open_items
+
+
 def _load_teammate_loop_func(globals_dict: dict):
     root = Path(__file__).resolve().parents[1]
     source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -109,6 +117,7 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
             "uuid": __import__("uuid"),
             "POLL_INTERVAL": 0,
             "IDLE_TIMEOUT": 0,
+            "TODO": _FakeTodo(False),
         }
 
     def test_teammate_tool_error_is_returned_and_work_continues(self):
@@ -182,6 +191,44 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
         ]
         self.assertTrue(shutdown_events)
         self.assertEqual("tool_error_limit_exceeded", shutdown_events[-1]["reason"])
+
+    def test_teammate_gets_todo_reminder_after_three_tool_rounds_without_update(self):
+        responses = [
+            _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "step-1"})]),
+            _Response("tool_use", [_ToolUseBlock("tool-2", "bash", {"command": "step-2"})]),
+            _Response("tool_use", [_ToolUseBlock("tool-3", "bash", {"command": "step-3"})]),
+            _Response("end_turn", [_TextBlock("完成")]),
+        ]
+        client_obj = _FakeClient(responses)
+        events = []
+
+        def dispatch_impl(_name, _tool_name, _tool_input):
+            return "ok"
+
+        bus = _FakeBus(
+            [
+                [],
+                [],
+                [],
+                [],
+                [{"type": "shutdown_request", "request_id": "req-1"}],
+            ]
+        )
+        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
+        globals_dict = self._base_globals(client_obj, events)
+        globals_dict["TODO"] = _FakeTodo(True)
+        loop_func = _load_teammate_loop_func(globals_dict)
+
+        loop_func(fake_self, "worker-1", "writer", "do work", False)
+
+        self.assertEqual(4, len(client_obj.messages.calls))
+        fourth_call_messages = client_obj.messages.calls[3]["messages"]
+        reminder_payload = fourth_call_messages[-1]["content"]
+        self.assertTrue(
+            any(item.get("type") == "text" and "Update your todos" in item.get("text", "") for item in reminder_payload),
+            reminder_payload,
+        )
+        self.assertTrue(any(event_name == "todo_reminder" for event_name, _component, _payload in events))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,10 @@ CANONICAL_RULES_TEXT = """Allowed file sources:
 - `ledgers/cost/<state>/<COST-ID>.md`: cost ledger entries.
 - `ledgers/info_gap/<state>/<INFO-ID>.md`: information-gap ledger entries.
 - `chapters/<chapter_file>.md`: chapter draft or final text.
-- `planning/finalizations/<CH-ID>.json`: reviewed chapter finalization draft.
+- `planning/finalizations/<CH-ID>/finalization.json`: reviewed chapter finalization metadata.
+- `planning/finalizations/<CH-ID>/ledger_actions.json`: reviewed ledger finalization draft.
+- `planning/finalizations/<CH-ID>/card_actions.json`: reviewed character-card finalization draft.
+- `planning/finalizations/<CH-ID>/graph_actions.json`: reviewed graph finalization draft.
 
 Examples:
 - Read the global outline with `read_file` path `planning/outlines/global.md`.
@@ -46,7 +49,10 @@ class FileSourceRulesTests(unittest.TestCase):
                 "ledgers/cost/<state>/<COST-ID>.md",
                 "ledgers/info_gap/<state>/<INFO-ID>.md",
                 "chapters/<chapter_file>.md",
-                "planning/finalizations/<CH-ID>.json",
+                "planning/finalizations/<CH-ID>/finalization.json",
+                "planning/finalizations/<CH-ID>/ledger_actions.json",
+                "planning/finalizations/<CH-ID>/card_actions.json",
+                "planning/finalizations/<CH-ID>/graph_actions.json",
             ],
             [entry.pattern for entry in rules.entries],
         )
@@ -74,6 +80,14 @@ class FileSourceRulesTests(unittest.TestCase):
                 self.root,
                 "write_file",
                 "chapters/chapter_2.md",
+            ).relative_path,
+        )
+        self.assertEqual(
+            "planning/finalizations/CH-002/graph_actions.json",
+            validate_file_source_path(
+                self.root,
+                "read_file",
+                "planning/finalizations/CH-002/graph_actions.json",
             ).relative_path,
         )
 
@@ -138,7 +152,10 @@ Examples:
                 "ledgers/cost/<state>/<COST-ID>.md",
                 "ledgers/info_gap/<state>/<INFO-ID>.md",
                 "chapters/<chapter_file>.md",
-                "planning/finalizations/<CH-ID>.json",
+                "planning/finalizations/<CH-ID>/finalization.json",
+                "planning/finalizations/<CH-ID>/ledger_actions.json",
+                "planning/finalizations/<CH-ID>/card_actions.json",
+                "planning/finalizations/<CH-ID>/graph_actions.json",
             ],
             [entry.pattern for entry in rules.entries],
         )

@@ -21,7 +21,7 @@ This keeps the existing architecture, but narrows teammate behavior into durable
 - Expose `task_update` to teammates with owner-scoped permission checks so a teammate can complete its own assigned task.
 - Keep old tools registered for the existing lead/coding surface, but do not expose `bash` to fixed novel teammates.
 - Keep existing tool names where possible, while applying role-based teammate dispatch restrictions for write paths.
-- Add a teammate-callable `draft_chapter_finalization` wrapper around the existing `/chapter_done` draft behavior.
+- Add teammate-callable ledger, character-card, and graph finalization draft write tools so `finalize_agent` authors the review draft directly instead of delegating extraction to another model.
 - Keep the implementation extensible, structurally clear, concise, and easy to reason about within the current root-level module layout.
 
 ## Non-Goals
@@ -44,5 +44,5 @@ This keeps the existing architecture, but narrows teammate behavior into durable
 - Affected code: `s_full.py`, prompt files under `prompts/agents/`, prompt runtime tests, and runtime/task behavior tests if added.
 - Affected specs: `agent-runtime`.
 - Existing lead tools and REPL commands remain available.
-- Chapter finalization remains review-before-mutation: `finalize_agent` generates `planning/finalizations/CH-###.json`; the user still runs `/finalize_apply CH-###`.
+- Chapter finalization remains review-before-mutation: `finalize_agent` generates `planning/finalizations/CH-###/` review files; the user still runs `/finalize_apply CH-###`.
 - Runtime changes should preserve clear boundaries between orchestration, prompt behavior, task ownership, and novel-domain modules.

@@ -53,6 +53,7 @@ from character_cards import get_character_cards as build_character_cards
 from character_cards import resolve_character_ids as build_character_id_resolution
 from character_cards import update_character_cards as apply_character_card_updates
 from character_cards import validate_character_card_updates as preview_character_card_updates
+from chapter_finalization import build_finalization_task_request
 from chapter_finalization import ChapterFinalizationError
 from chapter_finalization import ChapterFinalizationManager
 from dotenv import load_dotenv
@@ -370,22 +371,6 @@ def run_ask_graph_explorer(
     return run_subagent(prompt, agent_type="graph_explorer")
 
 
-def run_chapter_finalization_graph_context(chapter_id: str, chapter_path: str = None) -> str:
-    question = (
-        f"Collect Neo4j graph facts needed to draft reviewed finalization updates for {chapter_id}. "
-        "Focus on existing chapter, scene, event, timeline, character state, cognition lock, relationship, "
-        "info-gap, and ledger-mapping facts. Return confirmed facts, relevant IDs/relationships, "
-        "unknowns, and reviewed update candidates; never describe candidate mutations as already applied."
-    )
-    return run_ask_graph_explorer(
-        question,
-        current_chapter=chapter_id,
-        context="This answer will be passed to the chapter_finalizer as graph_context.",
-        source_paths=[chapter_path] if chapter_path else None,
-        max_rows=50,
-    )
-
-
 def apply_graph_actions(actions: list) -> dict:
     def work(store: NovelGraphStore):
         store.init_schema()
@@ -394,53 +379,34 @@ def apply_graph_actions(actions: list) -> dict:
     return with_graph_store(work)
 
 
-def extract_response_text(response) -> str:
-    parts = []
-    for block in getattr(response, "content", []) or []:
-        text = getattr(block, "text", None)
-        if text is not None:
-            parts.append(str(text))
-        elif isinstance(block, dict) and block.get("type") == "text":
-            parts.append(str(block.get("text", "")))
-    return "\n".join(part for part in parts if part).strip()
-
-
-def run_chapter_finalizer(finalizer_input: dict) -> str:
+def create_chapter_finalization_task(chapter_id: str, chapter_path: str) -> dict:
+    reference = FINALIZATION.chapter_reference(chapter_id, chapter_path)
+    task_request = build_finalization_task_request(reference["chapter_id"], reference["chapter_path"])
+    task = json.loads(
+        TASK_MGR.create(
+            task_request["subject"],
+            task_request["description"],
+            task_request["owner"],
+        )
+    )
     log_event(
-        "chapter_finalizer_request",
-        "chapter_finalization",
-        {"chapter_id": finalizer_input.get("chapter_id"), "payload": finalizer_input},
-    )
-    system_prompt = PROMPTS.build(
-        "chapter_finalizer",
-        agent_name="chapter_finalizer",
-        agent_role="chapter_finalizer",
-        team_name=TEAM.config.get("team_name", "default"),
-    )
-    user_payload = json.dumps(finalizer_input, ensure_ascii=False, indent=2)
-    response = client.messages.create(
-        model=MODEL,
-        system=system_prompt,
-        messages=[
-            {
-                "role": "user",
-                "content": "Return only the chapter finalization JSON object for this payload:\n\n" + user_payload,
-            }
-        ],
-        max_tokens=8000,
-    )
-    result_text = extract_response_text(response)
-    log_event(
-        "chapter_finalizer_response",
+        "chapter_finalization_task_created",
         "chapter_finalization",
         {
-            "chapter_id": finalizer_input.get("chapter_id"),
-            "stop_reason": getattr(response, "stop_reason", None),
-            "usage": snapshot_usage(response),
-            "response": result_text,
+            "command": "/chapter_done",
+            "chapter_id": reference["chapter_id"],
+            "chapter_path": reference["chapter_path"],
+            "chapter_hash": reference["chapter_hash"],
+            "task_id": task.get("id"),
+            "owner": task.get("owner"),
         },
     )
-    return result_text
+    return {
+        "chapter_id": reference["chapter_id"],
+        "chapter_path": reference["chapter_path"],
+        "chapter_hash": reference["chapter_hash"],
+        "task": task,
+    }
 
 
 def summarize_finalization_result(result: dict) -> str:
@@ -464,22 +430,46 @@ def summarize_finalization_result(result: dict) -> str:
     return "\n".join(lines)
 
 
-def run_draft_chapter_finalization(chapter_id: str, chapter_path: str) -> str:
-    plan = FINALIZATION.draft_chapter(
-        chapter_id,
-        chapter_path,
-        finalizer=run_chapter_finalizer,
-        graph_context_provider=lambda cid: run_chapter_finalization_graph_context(cid, chapter_path),
-    )
-    summary = {
+def run_write_finalization_domain_draft(
+    domain: str,
+    chapter_id: str,
+    chapter_path: str,
+    actions: list,
+    summary: str = "",
+    warnings: list = None,
+) -> str:
+    plan = FINALIZATION.write_domain_draft(domain, chapter_id, chapter_path, actions or [], summary, warnings or [])
+    normalized_chapter_id = plan.get("chapter_id")
+    domain_files = {
+        "ledger": "ledger_actions.json",
+        "cards": "card_actions.json",
+        "graph": "graph_actions.json",
+    }
+    domain_key = "cards" if str(domain).lower() in {"card", "cards", "character_cards"} else str(domain).lower()
+    filename = domain_files.get(domain_key, f"{domain_key}_actions.json")
+    response = {
         "ok": True,
-        "chapter_id": plan.get("chapter_id"),
+        "chapter_id": normalized_chapter_id,
+        "domain": domain_key,
         "status": plan.get("status"),
-        "draft_path": f"planning/finalizations/{plan.get('chapter_id')}.json",
-        "validation": plan.get("validation", {}),
+        "draft_dir": f"planning/finalizations/{normalized_chapter_id}",
+        "draft_path": f"planning/finalizations/{normalized_chapter_id}/{filename}",
+        "validation": (plan.get("validation") or {}).get(domain_key, {}),
         "warnings": plan.get("warnings", []),
     }
-    return json.dumps(summary, ensure_ascii=False, indent=2)
+    return json.dumps(response, ensure_ascii=False, indent=2)
+
+
+def run_write_ledger_finalization_draft(chapter_id: str, chapter_path: str, actions: list, summary: str = "", warnings: list = None) -> str:
+    return run_write_finalization_domain_draft("ledger", chapter_id, chapter_path, actions, summary, warnings)
+
+
+def run_write_character_card_finalization_draft(chapter_id: str, chapter_path: str, actions: list, summary: str = "", warnings: list = None) -> str:
+    return run_write_finalization_domain_draft("cards", chapter_id, chapter_path, actions, summary, warnings)
+
+
+def run_write_graph_finalization_draft(chapter_id: str, chapter_path: str, actions: list, summary: str = "", warnings: list = None) -> str:
+    return run_write_finalization_domain_draft("graph", chapter_id, chapter_path, actions, summary, warnings)
 
 
 # === SECTION: todos (s03) ===
@@ -1010,7 +1000,7 @@ class TeammateManager:
         return bool(thread and thread.is_alive())
 
     def _default_tool_names(self) -> list:
-        return ["bash", "read_file", "write_file", "edit_file", "send_message", "idle", "claim_task"]
+        return ["bash", "read_file", "write_file", "edit_file", "send_message", "idle", "claim_task", "TodoWrite"]
 
     def _tool_schemas_by_name(self, tool_names: list) -> list:
         schema_map = {tool["name"]: tool for tool in TOOLS}
@@ -1178,6 +1168,7 @@ class TeammateManager:
         skip_work_once = start_in_idle
         round_index = 0
         tool_error_count = 0
+        rounds_without_todo = 0
         max_tool_errors = 5
         log_event(
             "agent_loop_start",
@@ -1270,6 +1261,7 @@ class TeammateManager:
                             break
                         results = []
                         idle_requested = False
+                        used_todo = False
                         for block in response.content:
                             if block.type != "tool_use":
                                 continue
@@ -1305,6 +1297,8 @@ class TeammateManager:
                             if status == "error":
                                 tool_result["is_error"] = True
                             results.append(tool_result)
+                            if block.name == "TodoWrite":
+                                used_todo = True
                             if tool_exc is not None and tool_error_count > max_tool_errors:
                                 self._set_status(name, "shutdown")
                                 log_event(
@@ -1331,6 +1325,10 @@ class TeammateManager:
                                     },
                                 )
                                 return
+                        rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
+                        if TODO.has_open_items() and rounds_without_todo >= 3:
+                            results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
+                            log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
                         messages.append({"role": "user", "content": results})
                         if idle_requested:
                             break
@@ -1490,7 +1488,9 @@ TOOL_HANDLERS = {
     "task_get":         lambda **kw: TASK_MGR.get(kw["task_id"]),
     "task_update":      lambda **kw: TASK_MGR.update(kw["task_id"], kw.get("status"), kw.get("add_blocked_by"), kw.get("remove_blocked_by")),
     "task_list":        lambda **kw: TASK_MGR.list_all(),
-    "draft_chapter_finalization": lambda **kw: run_draft_chapter_finalization(kw["chapter_id"], kw["chapter_path"]),
+    "write_ledger_finalization_draft": lambda **kw: run_write_ledger_finalization_draft(kw["chapter_id"], kw["chapter_path"], kw["actions"], kw.get("summary", ""), kw.get("warnings")),
+    "write_character_card_finalization_draft": lambda **kw: run_write_character_card_finalization_draft(kw["chapter_id"], kw["chapter_path"], kw["actions"], kw.get("summary", ""), kw.get("warnings")),
+    "write_graph_finalization_draft": lambda **kw: run_write_graph_finalization_draft(kw["chapter_id"], kw["chapter_path"], kw["actions"], kw.get("summary", ""), kw.get("warnings")),
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message")),
@@ -1584,8 +1584,30 @@ TOOLS = [
      }, "required": ["task_id"]}},
     {"name": "task_list", "description": "List all tasks.",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "draft_chapter_finalization", "description": "Create or replace a chapter finalization review draft JSON without applying mutations.",
-     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "chapter_path": {"type": "string"}}, "required": ["chapter_id", "chapter_path"]}},
+    {"name": "write_ledger_finalization_draft", "description": "Write the reviewed ledger action draft for one chapter without applying mutations.",
+     "input_schema": {"type": "object", "properties": {
+         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
+         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
+         "actions": {"type": "array", "description": "Candidate update_ledgers actions for human review.", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
+         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+     }, "required": ["chapter_id", "chapter_path", "actions"]}},
+    {"name": "write_character_card_finalization_draft", "description": "Write the reviewed character-card action draft for one chapter without applying mutations.",
+     "input_schema": {"type": "object", "properties": {
+         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
+         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
+         "actions": {"type": "array", "description": "Candidate update_character_cards actions for human review.", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
+         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+     }, "required": ["chapter_id", "chapter_path", "actions"]}},
+    {"name": "write_graph_finalization_draft", "description": "Write the reviewed graph action draft for one chapter without applying mutations.",
+     "input_schema": {"type": "object", "properties": {
+         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
+         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
+         "actions": {"type": "array", "description": "Candidate update_graph actions for human review.", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
+         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+     }, "required": ["chapter_id", "chapter_path", "actions"]}},
     {"name": "spawn_teammate", "description": "Spawn a persistent autonomous teammate.",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string"}, "role": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["name", "role", "prompt"]}},
     {"name": "list_teammates", "description": "List all teammates.",
@@ -1895,29 +1917,23 @@ if __name__ == "__main__":
                 log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": "invalid_usage"})
                 continue
             try:
-                plan = FINALIZATION.draft_chapter(
-                    parts[1],
-                    parts[2],
-                    finalizer=run_chapter_finalizer,
-                    graph_context_provider=lambda chapter_id: run_chapter_finalization_graph_context(chapter_id, parts[2]),
-                )
+                result = create_chapter_finalization_task(parts[1], parts[2])
+                task = result["task"]
                 safe_print_text(
-                    f"Draft saved: planning/finalizations/{plan['chapter_id']}.json\n"
-                    f"status={plan['status']} ledger_ok={plan['validation']['ledger']['ok']} "
-                    f"card_ok={plan['validation']['cards']['ok']} "
-                    f"graph_ok={plan['validation']['graph']['ok']}\n"
-                    f"Review the JSON, then run /finalize_apply {plan['chapter_id']}."
+                    f"Finalization task created: #{task['id']} @finalize_agent\n"
+                    f"chapter={result['chapter_id']} path={result['chapter_path']}\n"
+                    f"Wait for finalize_agent to write planning/finalizations/{result['chapter_id']}/finalization.json, "
+                    f"review it, then run /finalize_apply {result['chapter_id']}."
                 )
                 log_event(
                     "repl_command",
                     "chapter_finalization",
                     {
                         "command": "/chapter_done",
-                        "chapter_id": plan.get("chapter_id"),
-                        "status": plan.get("status"),
-                        "ledger_status": plan.get("ledger_status"),
-                        "graph_status": plan.get("graph_status"),
-                        "warnings": plan.get("warnings", []),
+                        "chapter_id": result.get("chapter_id"),
+                        "chapter_path": result.get("chapter_path"),
+                        "task_id": task.get("id"),
+                        "owner": task.get("owner"),
                     },
                 )
             except ChapterFinalizationError as e:

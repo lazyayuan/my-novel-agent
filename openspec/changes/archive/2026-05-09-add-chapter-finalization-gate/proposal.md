@@ -9,9 +9,9 @@
 ## What Changes
 
 - 新增 `chapter-finalization` 能力，使用 `/chapter_done CH-### chapters/chapter_N.md` 生成候选后处理计划。
-- 候选计划保存到 `planning/finalizations/CH-###.json`，用户审阅后用 `/finalize_apply CH-###` 应用。
+- 候选计划保存到 `planning/finalizations/CH-###/finalization.json`，分域动作保存为同目录下的 `ledger_actions.json`、`card_actions.json`、`graph_actions.json`，用户审阅后用 `/finalize_apply CH-###` 应用。
 - 新增 `/chapter_status`、`/finalize_retry_graph`、`/finalize_skip` REPL 命令。
-- 新增短生命周期 `chapter_finalizer` prompt，只负责输出严格 JSON 候选动作。
+- 保留短生命周期 `chapter_finalizer` prompt 用于手动 `/chapter_done` 路径；固定 `finalize_agent` 路径由 teammate 自己通过分域草案工具编写候选动作。
 - 新增账本 dry-run 校验和图谱 action preflight，apply 前重新校验章节 hash 和动作结构。
 - 当章节文件存在但未 finalization 时，下一章相关请求由宿主阻断。
 

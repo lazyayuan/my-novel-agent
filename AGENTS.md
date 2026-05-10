@@ -14,7 +14,7 @@
 - `novel_outlines.py`：规范大纲路径、ID 校验、越界防护、brief。
 - `character_cards.py`：基础角色卡校验、运行时拼装、审阅式更新。
 - `novel_graph.py`：Neo4j schema/reset、受控更新、预检、查询上下文。
-- `chapter_finalization.py`：`/chapter_done` 与 `/finalize_apply` 状态机。
+- `chapter_finalization.py`：终稿引用校验、分域草案、`/finalize_apply` 状态机。
 - `prompt_runtime.py`：Markdown prompt 装配与占位渲染。
 - `hook_runtime.py`：hooks 加载、信任门禁、匹配与执行。
 - `runtime_logging.py`：JSONL 运行日志、脱敏、截断、容错写入。
@@ -59,7 +59,7 @@ python s_full.py
 - 规范路径：
   - `planning/outlines/global.md`
   - `planning/outlines/volumes/<VOL-ID>.md`
-  - `planning/outlines/chapters/<CH-ID>.md`
+  - `planning/outlines/chapters/<CH-ID>.md`吧？
 - ID：`VOL-###`、`CH-###`
 - 必须拒绝 workspace 路径逃逸。
 - 旧文件 `planning/chapter_N_plan.md` 不作为运行时权威来源。
@@ -83,7 +83,8 @@ python s_full.py
 - Timeline v1 仅主时间线（`Timeline` / `TimePoint` / `TimeSpan`）
 
 ### Chapter Finalization
-- `/chapter_done CH-### chapters/chapter_N.md` 生成或覆盖 `planning/finalizations/CH-###.json`
+- `/chapter_done CH-### chapters/chapter_N.md` 只校验章节引用并创建 owner 为 `finalize_agent` 的任务
+- `finalize_agent` 通过分域草案工具生成或覆盖 `planning/finalizations/CH-###/finalization.json` 与分域 action 草案文件
 - `/finalize_apply CH-###` 必须：重新加载 JSON -> 校验 chapter hash -> 重新预检 -> 再按顺序落盘
 - 应用顺序：ledger -> character card -> graph
 - 章节改动导致 hash 失配时必须拒绝并标记 stale

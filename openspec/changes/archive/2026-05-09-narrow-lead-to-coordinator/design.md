@@ -55,6 +55,9 @@ Lead shall not receive:
 - `init_graph_schema`
 - `update_graph`
 - `draft_chapter_finalization`
+- `write_ledger_finalization_draft`
+- `write_character_card_finalization_draft`
+- `write_graph_finalization_draft`
 
 Rationale:
 

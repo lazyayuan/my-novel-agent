@@ -42,6 +42,9 @@ class TeammatePolicyTests(unittest.TestCase):
             "init_graph_schema",
             "update_graph",
             "draft_chapter_finalization",
+            "write_ledger_finalization_draft",
+            "write_character_card_finalization_draft",
+            "write_graph_finalization_draft",
             "graph_read_cypher",
             "get_graph_context",
             "lookup_graph",
@@ -63,6 +66,9 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("resolve_character_ids", plan_tools)
         self.assertIn("resolve_character_ids", writer_tools)
         self.assertIn("resolve_character_ids", finalize_tools)
+        self.assertIn("TodoWrite", plan_tools)
+        self.assertIn("TodoWrite", writer_tools)
+        self.assertIn("TodoWrite", finalize_tools)
         self.assertNotIn("graph_read_cypher", plan_tools)
         self.assertNotIn("graph_read_cypher", writer_tools)
         self.assertNotIn("graph_read_cypher", finalize_tools)
@@ -75,7 +81,10 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("write_file", plan_tools)
         self.assertIn("write_file", writer_tools)
         self.assertNotIn("write_file", finalize_tools)
-        self.assertIn("draft_chapter_finalization", finalize_tools)
+        self.assertNotIn("draft_chapter_finalization", finalize_tools)
+        self.assertIn("write_ledger_finalization_draft", finalize_tools)
+        self.assertIn("write_character_card_finalization_draft", finalize_tools)
+        self.assertIn("write_graph_finalization_draft", finalize_tools)
 
     def test_owned_task_auto_claim_behavior(self):
         writer_owned = {"status": "pending", "owner": "writer_agent", "blockedBy": []}

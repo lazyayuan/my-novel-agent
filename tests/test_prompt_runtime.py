@@ -243,13 +243,13 @@ BODY
         self.assertIn("CORE_V2", second)
         self.assertNotIn("CORE_V1", second)
 
-    def test_chapter_finalizer_prompt_can_be_loaded(self):
+    def test_custom_agent_prompt_can_be_loaded(self):
         self.write_section("novel_ledgers", "LEDGER RULES")
         self.write_section("novel_graph", "GRAPH RULES")
         self.write_agent(
-            "chapter_finalizer",
+            "review_extractor",
             """---
-name: chapter_finalizer
+name: review_extractor
 sections: [novel_ledgers, novel_graph]
 dynamic: [runtime_context]
 ---
@@ -258,7 +258,7 @@ Return JSON only.
         )
         runtime = self.make_runtime()
 
-        prompt = runtime.build("chapter_finalizer", agent_name="chapter_finalizer", agent_role="finalizer")
+        prompt = runtime.build("review_extractor", agent_name="review_extractor", agent_role="finalizer")
 
         self.assertIn("LEDGER RULES", prompt)
         self.assertIn("GRAPH RULES", prompt)
@@ -318,6 +318,76 @@ Return JSON only.
                 self.assertIn("Allowed file sources:", prompt)
                 self.assertIn("planning/outlines/global.md", prompt)
                 self.assertIn("Examples:", prompt)
+
+    def test_repository_update_sections_define_finalization_extraction_guidance(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        sections_dir = repo_root / "prompts" / "sections"
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=repo_root / "prompts",
+            tools_provider=lambda ctx: [
+                {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
+                {
+                    "name": "write_ledger_finalization_draft",
+                    "description": "Write ledger draft.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "write_character_card_finalization_draft",
+                    "description": "Write card draft.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "write_graph_finalization_draft",
+                    "description": "Write graph draft.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "ask_graph_explorer",
+                    "description": "Delegate graph checks.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "resolve_character_ids",
+                    "description": "Resolve character ids.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "get_ledger_brief",
+                    "description": "Read ledger brief.",
+                    "input_schema": {"properties": {}},
+                },
+            ],
+            skills_provider=lambda: [],
+        )
+
+        for section_name in ("update_ledgers", "update_characters", "update_graph"):
+            with self.subTest(section_name=section_name):
+                section = (sections_dir / f"{section_name}.md").read_text(encoding="utf-8")
+                self.assertGreater(len(section.strip()), 500)
+                self.assertIn("Few-shot", section)
+                self.assertIn("内部推理", section)
+                self.assertIn("禁止", section)
+
+        finalize_prompt = runtime.build("finalize_agent", agent_name="finalize_agent", agent_role="finalizer")
+        self.assertIn("write_ledger_finalization_draft", finalize_prompt)
+        self.assertIn("write_character_card_finalization_draft", finalize_prompt)
+        self.assertIn("write_graph_finalization_draft", finalize_prompt)
+        self.assertIn("完整 Markdown", finalize_prompt)
+        self.assertIn("分层提取", finalize_prompt)
+        for marker in ("文本层", "事件层", "实体层", "状态层", "认知层", "操盘映射层"):
+            self.assertIn(marker, finalize_prompt)
+        for marker in (
+            "TL-MAIN",
+            "upsert_node",
+            "upsert_relationship",
+            "replace_current_state",
+            "record_belief",
+            "record_info_gap",
+            "link_ledger_ref",
+        ):
+            self.assertIn(marker, finalize_prompt)
 
 
 if __name__ == "__main__":

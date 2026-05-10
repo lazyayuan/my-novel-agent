@@ -52,6 +52,7 @@ The same allowlist SHALL be used for both dynamic prompt tool rendering and the 
 - **AND** it SHALL NOT include `validate_character_card_updates` or `update_character_cards`
 - **AND** it SHALL NOT include `init_graph_schema` or `update_graph`
 - **AND** it SHALL NOT include `draft_chapter_finalization`.
+- **AND** it SHALL NOT include ledger, character-card, or graph finalization draft write tools.
 
 ### Requirement: Lead Fixed-Pipeline Routing
 

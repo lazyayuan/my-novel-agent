@@ -10,8 +10,9 @@ The system SHALL provide an explicit REPL command to mark a chapter ready for po
 
 - **GIVEN** `chapters/chapter_2.md` exists
 - **WHEN** the user runs `/chapter_done CH-002 chapters/chapter_2.md`
-- **THEN** the host SHALL generate `planning/finalizations/CH-002.json`
-- **AND** the JSON SHALL include chapter hash, summary, ledger actions, graph actions, warnings, validation, and status fields.
+- **THEN** the host SHALL generate `planning/finalizations/CH-002/finalization.json`
+- **AND** it SHALL generate domain action files for ledgers, character cards, and graph updates in the same folder.
+- **AND** the metadata JSON SHALL include chapter hash, summary, ledger actions, card actions, graph actions, warnings, validation, and status fields.
 - **AND** graph facts supplied to the finalizer SHALL come from graph explorer delegation rather than direct `get_graph_context` calls.
 
 ### Requirement: Review Before Mutation
@@ -20,9 +21,9 @@ The system SHALL require user review before ledger or graph updates are applied.
 
 #### Scenario: Apply reviewed finalization
 
-- **GIVEN** `planning/finalizations/CH-002.json` exists
+- **GIVEN** `planning/finalizations/CH-002/finalization.json` exists
 - **WHEN** the user runs `/finalize_apply CH-002`
-- **THEN** the host SHALL reload the JSON, verify the chapter file hash, revalidate ledger and graph actions, and only then call mutation APIs.
+- **THEN** the host SHALL reload the metadata JSON and domain action files, verify the chapter file hash, revalidate ledger, character-card, and graph actions, and only then call mutation APIs.
 
 #### Scenario: Stale chapter draft
 

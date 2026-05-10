@@ -7,7 +7,10 @@ Allowed file sources:
 - `ledgers/cost/<state>/<COST-ID>.md`: cost ledger entries.
 - `ledgers/info_gap/<state>/<INFO-ID>.md`: information-gap ledger entries.
 - `chapters/<chapter_file>.md`: chapter draft or final text.
-- `planning/finalizations/<CH-ID>.json`: reviewed chapter finalization draft.
+- `planning/finalizations/<CH-ID>/finalization.json`: reviewed chapter finalization metadata.
+- `planning/finalizations/<CH-ID>/ledger_actions.json`: reviewed ledger finalization draft.
+- `planning/finalizations/<CH-ID>/card_actions.json`: reviewed character-card finalization draft.
+- `planning/finalizations/<CH-ID>/graph_actions.json`: reviewed graph finalization draft.
 
 Examples:
 - Read the global outline with `read_file` path `planning/outlines/global.md`.
@@ -18,4 +21,5 @@ Examples:
 - Read a locked cost ledger with `read_file` path `ledgers/cost/locked/COST-002.md`.
 - Read an archived information-gap ledger with `read_file` path `ledgers/info_gap/archived/INFO-003.md`.
 - Write a chapter draft with `write_file` path `chapters/chapter_2.md`.
-- Read a finalization draft with `read_file` path `planning/finalizations/CH-002.json`.
+- Read finalization metadata with `read_file` path `planning/finalizations/CH-002/finalization.json`.
+- Read a graph finalization draft with `read_file` path `planning/finalizations/CH-002/graph_actions.json`.
