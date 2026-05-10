@@ -77,6 +77,11 @@ class ChapterFinalizationTests(unittest.TestCase):
                 "node": {
                     "kind": "TimePoint",
                     "id": "TP-002-01",
+                    "timeline_id": "TL-MAIN",
+                    "calendar_date": "2003-04-02",
+                    "day_part": "morning",
+                    "precision": "day_part",
+                    "display": "2003年4月2日早上",
                     "label": "CH-002 opening",
                     "chapter_id": "CH-002",
                     "global_order": 2010,

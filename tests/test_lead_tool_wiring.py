@@ -152,6 +152,9 @@ class LeadToolWiringTests(unittest.TestCase):
             "task_get": ["task_id"],
             "task_update": ["task_id", "status", "add_blocked_by", "remove_blocked_by"],
             "send_message": ["to", "content", "msg_type"],
+            "shift_story_date": ["base_date", "offset_days", "day_part"],
+            "compare_story_time": ["a", "b"],
+            "calculate": ["expression"],
         }
         for tool_name, params in expected.items():
             for param in params:

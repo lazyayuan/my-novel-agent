@@ -79,7 +79,9 @@ LIMIT 25
 MATCH (tl:GraphNode {project_id: $project_id, kind: "Timeline", id: "TL-MAIN"})
 OPTIONAL MATCH (tl)-[:HAS_TIMEPOINT]->(tp:GraphNode {project_id: $project_id, kind: "TimePoint"})
 OPTIONAL MATCH (e:GraphNode {project_id: $project_id, kind: "Event", id: $event_id})-[:AT_TIME]->(tp2:GraphNode)
-RETURN tl.id AS timeline_id, collect(DISTINCT tp.id) AS timepoints, collect(DISTINCT tp2.id) AS event_points
+RETURN tl.id AS timeline_id,
+       collect(DISTINCT {id: tp.id, date: tp.calendar_date, day_part: tp.day_part, display: tp.display}) AS timepoints,
+       collect(DISTINCT {id: tp2.id, date: tp2.calendar_date, day_part: tp2.day_part, display: tp2.display}) AS event_points
 LIMIT 1
 ```
 - 好的回答方式：

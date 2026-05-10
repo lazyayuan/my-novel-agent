@@ -6,6 +6,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from story_time import validate_timeline_order
+from story_time import validate_timepoint_fields
+
 try:
     from neo4j import GraphDatabase
 except ImportError:  # pragma: no cover - exercised only when dependency is absent.
@@ -132,6 +135,7 @@ READ_ONLY_CYPHER_DEFAULT_LIMIT = 25
 READ_ONLY_CYPHER_MAX_LIMIT = 200
 
 FACTUAL_KINDS = NODE_KINDS - {"Hook", "Payoff", "LedgerRef"}
+FACTUAL_RECORD_KINDS = {"State", "Truth", "Belief", "Secret", "InfoGap"}
 PROVENANCE_DEFAULTS = {
     "source_chapter": None,
     "source_scene": None,
@@ -239,23 +243,46 @@ class NovelGraphStore:
 
     def validate_graph_actions(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         """Validate graph update actions without opening a Neo4j session."""
-        result = {"ok": False, "planned": [], "errors": []}
+        result = {"ok": False, "planned": [], "warnings": [], "errors": []}
         try:
             if not isinstance(actions, (list, tuple)):
                 raise ValueError("actions must be a list")
             planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
+            warnings: List[str] = []
+            mainline_timepoint_ids = {
+                str(action.get("to_id"))
+                for action in planned
+                if action.get("op") == "upsert_relationship"
+                and action.get("type") == "HAS_TIMEPOINT"
+                and action.get("from_id") == "TL-MAIN"
+                and action.get("to_id")
+            }
+            timepoints: List[Dict[str, Any]] = []
+            for action in planned:
+                warnings.extend(_graph_action_warnings(action))
+                timepoint = _timepoint_from_action(action)
+                if timepoint is not None:
+                    if timepoint.get("id") in mainline_timepoint_ids:
+                        timepoint.setdefault("timeline_id", "TL-MAIN")
+                    timepoints.append(timepoint)
+            timeline_validation = validate_timeline_order(timepoints)
+            if not timeline_validation["ok"]:
+                raise ValueError(timeline_validation["errors"][0])
+            warnings.extend(str(item) for item in timeline_validation.get("warnings") or [])
             result["planned"] = [self._describe_action(action) for action in planned]
+            result["warnings"] = warnings
             result["ok"] = True
         except Exception as exc:
             result["errors"].append(str(exc))
         return result
 
     def update_graph(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-        result = {"ok": True, "applied": [], "errors": []}
+        result = {"ok": True, "applied": [], "warnings": [], "errors": []}
         try:
             validation = self.validate_graph_actions(actions)
             if not validation["ok"]:
                 raise ValueError(validation["errors"][0])
+            result["warnings"] = list(validation.get("warnings") or [])
             planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
             for action in planned:
                 op = action["op"]
@@ -638,8 +665,20 @@ class NovelGraphStore:
             node = action.get("node")
             if not isinstance(node, dict):
                 raise ValueError(f"Action {index} upsert_node requires node")
-            _require_kind(node.get("kind"))
+            kind = _require_kind(node.get("kind"))
             _require_text(node.get("id"), f"Action {index} node.id")
+            if kind == "Timeline" and node.get("current_date"):
+                validation = validate_timepoint_fields(
+                    {
+                        "kind": "TimePoint",
+                        "id": node.get("current_timepoint_id") or node.get("id"),
+                        "timeline_id": "TL-MAIN",
+                        "calendar_date": node.get("current_date"),
+                    },
+                    require_calendar_date=True,
+                )
+                if not validation["ok"]:
+                    raise ValueError(f"Action {index} {validation['errors'][0]}")
         if op == "upsert_relationship":
             _require_text(action.get("from_id"), f"Action {index} from_id")
             _require_text(action.get("to_id"), f"Action {index} to_id")
@@ -796,6 +835,53 @@ def _node_props(project_id: str, node_id: str, kind: str, node: Dict[str, Any]) 
         for key, value in PROVENANCE_DEFAULTS.items():
             props.setdefault(key, value)
     return props
+
+
+def _timepoint_from_action(action: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if action.get("op") != "upsert_node":
+        return None
+    node = action.get("node") or {}
+    if node.get("kind") != "TimePoint":
+        return None
+    return dict(node)
+
+
+def _graph_action_warnings(action: Dict[str, Any]) -> List[str]:
+    warnings: List[str] = []
+    op = action.get("op")
+    if op == "upsert_node":
+        node = dict(action.get("node") or {})
+        kind = str(node.get("kind") or "")
+        if kind == "TimePoint" and node.get("timeline_id") != "TL-MAIN":
+            warnings.extend(validate_timepoint_fields(node, require_calendar_date=False).get("warnings") or [])
+        if kind in FACTUAL_RECORD_KINDS:
+            warnings.extend(_factual_record_warnings(node))
+    elif op == "replace_current_state":
+        state = dict(action.get("state") or {})
+        state["kind"] = "State"
+        warnings.extend(_factual_record_warnings(state))
+    elif op == "record_belief":
+        belief = dict(action.get("belief") or {})
+        belief["kind"] = "Belief"
+        warnings.extend(_factual_record_warnings(belief))
+    elif op == "record_info_gap":
+        info_gap = dict(action.get("info_gap") or {})
+        info_gap["kind"] = "InfoGap"
+        warnings.extend(_factual_record_warnings(info_gap))
+    return warnings
+
+
+def _factual_record_warnings(record: Dict[str, Any]) -> List[str]:
+    warnings: List[str] = []
+    record_id = str(record.get("id") or "<unknown>")
+    for field in ("source_quote", "confidence"):
+        if record.get(field) in (None, ""):
+            warnings.append(f"{record_id} missing {field}")
+    if record.get("status") == "superseded" and not record.get("superseded_by_event"):
+        warnings.append(f"{record_id} missing superseded_by_event")
+    if record.get("status") == "retracted" and not record.get("retracted_by_event"):
+        warnings.append(f"{record_id} missing retracted_by_event")
+    return warnings
 
 
 def _state_subject_relationship(subject_kind: str) -> str:

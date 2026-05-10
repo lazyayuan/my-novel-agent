@@ -153,6 +153,49 @@ class RunSubagentToolErrorRecoveryTests(unittest.TestCase):
         self.assertTrue(shutdown_events)
         self.assertEqual("error", shutdown_events[-1]["reason"])
 
+    def test_subagent_uses_current_model_id_when_available(self):
+        model_state = {"id": "model-a"}
+
+        def run_once(expected_model: str):
+            client_obj = _FakeClient([_Response("end_turn", [_TextBlock("完成")])])
+            events = []
+
+            def run_bash_impl(command: str):
+                return "ok"
+
+            globals_dict = self._base_globals(client_obj, run_bash_impl, events)
+            globals_dict["current_model_id"] = lambda: model_state["id"]
+            run_subagent = _load_run_subagent_func(globals_dict)
+            run_subagent("请执行任务")
+            self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
+
+        run_once("model-a")
+        model_state["id"] = "model-b"
+        run_once("model-b")
+
+    def test_subagent_emits_token_summary_at_end(self):
+        client_obj = _FakeClient([_Response("end_turn", [_TextBlock("完成")])])
+        events = []
+        summary_calls = []
+        end_scope_calls = []
+
+        def run_bash_impl(command: str):
+            return "ok"
+
+        globals_dict = self._base_globals(client_obj, run_bash_impl, events)
+        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "subagent-explore"}
+        globals_dict["emit_token_summary"] = (
+            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
+        )
+        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
+        run_subagent = _load_run_subagent_func(globals_dict)
+
+        run_subagent("请执行任务")
+
+        self.assertEqual(1, len(summary_calls))
+        self.assertTrue(summary_calls[0][0].startswith("subagent-"))
+        self.assertEqual(1, len(end_scope_calls))
+
 
 if __name__ == "__main__":
     unittest.main()

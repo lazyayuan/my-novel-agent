@@ -109,6 +109,33 @@ BODY
         prompt = runtime.build("plan_agent", agent_name="plan_agent")
         self.assertIn("plan_agent_tool()", prompt)
 
+    def test_runtime_context_uses_current_model_provider(self):
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "lead",
+            """---
+name: lead
+sections: [core]
+dynamic: [runtime_context]
+---
+BODY
+""",
+        )
+        state = {"model": "model-a"}
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model_provider=lambda: state["model"],
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+        )
+
+        first = runtime.build("lead", agent_name="lead")
+        self.assertIn("Model: model-a", first)
+
+        state["model"] = "model-b"
+        second = runtime.build("lead", agent_name="lead")
+        self.assertIn("Model: model-b", second)
+
     def test_lead_prompt_tools_can_use_narrowed_allowlist(self):
         self.write_section("core", "CORE")
         self.write_agent(
@@ -380,6 +407,11 @@ Return JSON only.
             self.assertIn(marker, finalize_prompt)
         for marker in (
             "TL-MAIN",
+            "calendar_date",
+            "shift_story_date",
+            "compare_story_time",
+            "calculate",
+            "valid_to_chapter",
             "upsert_node",
             "upsert_relationship",
             "replace_current_state",

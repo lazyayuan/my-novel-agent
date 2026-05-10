@@ -105,7 +105,17 @@ class NovelGraphTests(unittest.TestCase):
         result = store.validate_graph_actions(
             [
                 {"op": "upsert_node", "node": {"kind": "Timeline", "id": "TL-MAIN"}},
-                {"op": "upsert_node", "node": {"kind": "TimePoint", "id": "TP-002-01"}},
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "TimePoint",
+                        "id": "TP-002-01",
+                        "timeline_id": "TL-MAIN",
+                        "calendar_date": "2003-04-02",
+                        "day_part": "morning",
+                        "precision": "day_part",
+                    },
+                },
                 {"op": "upsert_node", "node": {"kind": "TimeSpan", "id": "TS-002-01"}},
                 {"op": "upsert_relationship", "from_id": "TL-MAIN", "to_id": "TP-002-01", "type": "HAS_TIMEPOINT"},
                 {"op": "upsert_relationship", "from_id": "EVT-002-01", "to_id": "TP-002-01", "type": "AT_TIME"},
@@ -117,6 +127,111 @@ class NovelGraphTests(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual([], store.driver.calls)
+
+    def test_mainline_timepoint_requires_iso_calendar_date(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "TimePoint",
+                        "id": "TP-002-01",
+                        "timeline_id": "TL-MAIN",
+                        "day_part": "morning",
+                        "precision": "day_part",
+                    },
+                }
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("calendar_date", result["errors"][0])
+        self.assertEqual([], store.driver.calls)
+
+    def test_mainline_relationship_requires_structured_timepoint_date(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [
+                {"op": "upsert_node", "node": {"kind": "TimePoint", "id": "TP-002-01", "label": "第二天早晨"}},
+                {"op": "upsert_relationship", "from_id": "TL-MAIN", "to_id": "TP-002-01", "type": "HAS_TIMEPOINT"},
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("calendar_date", result["errors"][0])
+
+    def test_legacy_timepoint_without_timeline_id_is_allowed_with_warning(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [{"op": "upsert_node", "node": {"kind": "TimePoint", "id": "TP-LEGACY", "label": "CH-001 午后"}}]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertIn("warnings", result)
+        self.assertTrue(any("calendar_date" in warning for warning in result["warnings"]))
+
+    def test_factual_nodes_warn_for_missing_soft_anchors(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "Truth",
+                        "id": "TRUTH-002-01",
+                        "summary": "林暮晨开始意识到自己一直在回避。",
+                        "status": "superseded",
+                        "source_chapter": "CH-002",
+                    },
+                }
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(any("source_quote" in warning for warning in result["warnings"]))
+        self.assertTrue(any("superseded_by_event" in warning for warning in result["warnings"]))
+
+    def test_mainline_timepoints_reject_same_chapter_backwards_order(self):
+        store = self.make_store()
+
+        result = store.validate_graph_actions(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "TimePoint",
+                        "id": "TP-002-01",
+                        "timeline_id": "TL-MAIN",
+                        "chapter_id": "CH-002",
+                        "local_order": 1,
+                        "calendar_date": "2003-04-05",
+                        "day_part": "morning",
+                        "precision": "day_part",
+                    },
+                },
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "TimePoint",
+                        "id": "TP-002-02",
+                        "timeline_id": "TL-MAIN",
+                        "chapter_id": "CH-002",
+                        "local_order": 2,
+                        "calendar_date": "2003-04-04",
+                        "day_part": "night",
+                        "precision": "day_part",
+                    },
+                },
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("moves backwards", result["errors"][0])
 
     def test_validate_graph_actions_rejects_invalid_actions_without_writes(self):
         store = self.make_store()
@@ -218,6 +333,21 @@ class NovelGraphTests(unittest.TestCase):
         for expected in ("HAS_TIMELINE", "HAS_TIMEPOINT", "HAS_SCENE", "HAS_EVENT", "AT_TIME", "INVOLVES", "CREATES_LEDGER"):
             self.assertIn(expected, rel_types)
         self.assertGreaterEqual(sum(1 for action in actions if action["op"] == "link_ledger_ref"), 9)
+
+    def test_seed_timepoints_use_absolute_story_dates(self):
+        actions = CHAPTER_1_GRAPH_SEED["actions"]
+        timepoints = [
+            action["node"]
+            for action in actions
+            if action["op"] == "upsert_node" and action["node"].get("kind") == "TimePoint"
+        ]
+
+        self.assertTrue(timepoints)
+        for point in timepoints:
+            self.assertEqual("TL-MAIN", point.get("timeline_id"))
+            self.assertRegex(point.get("calendar_date", ""), r"^\d{4}-\d{2}-\d{2}$")
+            self.assertIn(point.get("precision"), {"date", "day_part", "minute"})
+            self.assertIn("2003年", point.get("display", ""))
 
     def test_import_seed_can_reset_and_apply_actions(self):
         store = self.make_store()

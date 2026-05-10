@@ -230,6 +230,57 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
         )
         self.assertTrue(any(event_name == "todo_reminder" for event_name, _component, _payload in events))
 
+    def test_teammate_loop_uses_current_model_id_when_available(self):
+        model_state = {"id": "model-a"}
+
+        def run_once(expected_model: str):
+            responses = [_Response("end_turn", [_TextBlock("完成")])]
+            client_obj = _FakeClient(responses)
+            events = []
+
+            def dispatch_impl(_name, _tool_name, _tool_input):
+                return "ok"
+
+            bus = _FakeBus([[], [{"type": "shutdown_request", "request_id": "req-1"}]])
+            fake_self = _FakeTeammateSelf(bus, dispatch_impl)
+            globals_dict = self._base_globals(client_obj, events)
+            globals_dict["current_model_id"] = lambda: model_state["id"]
+            loop_func = _load_teammate_loop_func(globals_dict)
+
+            loop_func(fake_self, "worker-1", "writer", "do work", False)
+
+            self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
+
+        run_once("model-a")
+        model_state["id"] = "model-b"
+        run_once("model-b")
+
+    def test_teammate_loop_emits_token_summary_when_work_segment_ends(self):
+        responses = [_Response("end_turn", [_TextBlock("完成")])]
+        client_obj = _FakeClient(responses)
+        events = []
+        summary_calls = []
+        end_scope_calls = []
+
+        def dispatch_impl(_name, _tool_name, _tool_input):
+            return "ok"
+
+        bus = _FakeBus([[], [{"type": "shutdown_request", "request_id": "req-1"}]])
+        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
+        globals_dict = self._base_globals(client_obj, events)
+        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "worker-1"}
+        globals_dict["emit_token_summary"] = (
+            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
+        )
+        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
+        loop_func = _load_teammate_loop_func(globals_dict)
+
+        loop_func(fake_self, "worker-1", "writer", "do work", False)
+
+        self.assertGreaterEqual(len(summary_calls), 1)
+        self.assertEqual("worker-1", summary_calls[0][0])
+        self.assertGreaterEqual(len(end_scope_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

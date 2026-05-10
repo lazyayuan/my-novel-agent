@@ -123,6 +123,42 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
         self.assertTrue(turn_complete_events)
         self.assertEqual("tool_error_limit_exceeded", turn_complete_events[-1]["stop_reason"])
 
+    def test_lead_loop_uses_current_model_id_when_available(self):
+        events = []
+        model_state = {"id": "model-a"}
+
+        def run_once(expected_model: str):
+            client_obj = _FakeClient([_Response("end_turn", [_TextBlock("完成")])])
+            globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
+            globals_dict["current_model_id"] = lambda: model_state["id"]
+            loop_func = _load_agent_loop_func(globals_dict)
+            loop_func([{"role": "user", "content": "hello"}])
+            self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
+
+        run_once("model-a")
+        model_state["id"] = "model-b"
+        run_once("model-b")
+
+    def test_lead_loop_emits_token_summary_at_task_end(self):
+        responses = [_Response("end_turn", [_TextBlock("完成")])]
+        client_obj = _FakeClient(responses)
+        events = []
+        summary_calls = []
+        end_scope_calls = []
+
+        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
+        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "lead"}
+        globals_dict["emit_token_summary"] = (
+            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
+        )
+        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
+        loop_func = _load_agent_loop_func(globals_dict)
+        loop_func([{"role": "user", "content": "hello"}])
+
+        self.assertEqual(1, len(summary_calls))
+        self.assertEqual("lead", summary_calls[0][0])
+        self.assertEqual(1, len(end_scope_calls))
+
 
 if __name__ == "__main__":
     unittest.main()

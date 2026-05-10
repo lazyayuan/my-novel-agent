@@ -27,12 +27,19 @@
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e .
+# 可选：复制模型模板并填入真实模型
+# Copy-Item config/models.example.json config/models.json
 python s_full.py
 ```
 
 ## 运行环境
 - `.env` 会被 `s_full.py` 自动加载。
-- 必需：`MODEL_ID`
+- 模型配置优先级：`config/models.json`（若存在） > `MODEL_ID`（fallback）。
+- `MODEL_ID`：当 `config/models.json` 缺失时必需。
+- `config/models.json` 必须满足：
+  - `default_model` 命中 `models[].id`
+  - `models[].id` 非空
+  - `models[].context_window` 为正整数
 - 可选：`ANTHROPIC_BASE_URL`（设置后会清理 `ANTHROPIC_AUTH_TOKEN`）。
 - 图谱配置：`NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `NEO4J_PROJECT_ID`
 - 日志配置：`NOVEL_AGENT_LOG` / `NOVEL_AGENT_LOG_MAX_CHARS`
@@ -41,6 +48,7 @@ python s_full.py
 ## 产物目录与提交约定
 - 运行时目录：`.tasks/`、`.team/`、`.transcripts/`、`.logs/`（默认不提交，除非用户明确要求）。
 - 本地 hook 文件：`.hooks.json`、`.hooks.trusted`（不提交）；`.hooks.example.json`（可提交）。
+- 本地模型文件：`config/models.json`（不提交）；`config/models.example.json`（可提交）。
 - `ledgers/` 与 `planning/finalizations/` 是项目状态数据，可按项目流程提交。
 
 ## 不变量（必须遵守）
@@ -80,7 +88,11 @@ python s_full.py
 - lead/固定队友查图事实只能通过 `ask_graph_explorer`
 - `graph_read_cypher` 仅 graph explorer 可见
 - `get_graph_context(...)` / `lookup_graph(...)` 不是 lead/固定队友/graph explorer 的公开模型工具
-- Timeline v1 仅主时间线（`Timeline` / `TimePoint` / `TimeSpan`）
+- Timeline v1 仅主时间线（`Timeline` / `TimePoint` / `TimeSpan`），主线新 `TimePoint` 必须使用小说内绝对日期：`timeline_id`、`calendar_date`、`day_part`、`precision`、`display`
+- `Timeline` 可保存 `current_timepoint_id` / `current_date` 作为已写到的主线时间游标
+- 日期偏移、时间比较和算术计算走 `shift_story_date` / `compare_story_time` / `calculate`，不要让模型心算
+- 事实类节点优先记录已发生的 `asserted_at_chapter` / `asserted_by_event` / `status`；不要预填未来 `valid_to_chapter`
+- 缺少 `source_quote`、`confidence` 或细粒度锚点通常只作为预检 warning，非法 kind/relationship/主线日期格式仍为硬错误
 
 ### Chapter Finalization
 - `/chapter_done CH-### chapters/chapter_N.md` 只校验章节引用并创建 owner 为 `finalize_agent` 的任务
@@ -105,10 +117,21 @@ python s_full.py
 - 播报仅允许公开进展摘要（当前动作、目标上下文、下一步）；不得输出完整内部推理链。
 - `.logs/*.jsonl` 结构化运行日志保持独立，不因控制台播报样式调整而改变字段结构。
 
+## 模型切换与 Token 可见性
+- REPL 命令：
+  - `/model`：显示当前 active/default 模型、可用模型和 context window。
+  - `/model use <model_id>`：切换到配置模型并原子写回 `default_model`。
+- 模型生效范围：lead、固定 teammate、subagent、graph-explorer、auto-compact 的后续请求统一使用 active model。
+- 观测输出约定：
+  - 每次请求前输出 `context_estimate`（本地估算，不调用 count_tokens API）。
+  - 每次响应后输出 `context_actual`（优先使用 `usage.input_tokens` 校准）。
+  - 每个任务段结束输出 `token_summary`（requests/input/output/cache/last_context）。
+
 ## 改动后最少测试集
 - 改 `novel_ledgers.py` 或 ledger 接线：`python -m unittest tests.test_novel_ledgers -v`
 - 改 `novel_outlines.py` 或 outline 接线：`python -m unittest tests.test_novel_outlines -v`
 - 改 `novel_graph.py` / `graph_seed.py` 或 graph 接线：`python -m unittest tests.test_novel_graph -v`
+- 改 `story_time.py` 或时间/数字工具接线：`python -m unittest tests.test_story_time -v`
 - 改 `character_cards.py` 或角色卡接线：`python -m unittest tests.test_character_cards -v`
 - 改 `prompt_runtime.py` / `prompts/` / prompt 接线：`python -m unittest tests.test_prompt_runtime -v`
 - 改 `hook_runtime.py` / hook 接线：`python -m unittest tests.test_hook_runtime -v`

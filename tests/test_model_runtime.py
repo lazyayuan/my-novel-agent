@@ -1,0 +1,98 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from model_runtime import ModelConfigError
+from model_runtime import ModelRuntime
+
+
+class ModelRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+
+    def _write_models(self, payload: dict):
+        path = self.root / "config" / "models.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    def test_loads_valid_default_model_from_registry(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "label": "Alpha", "context_window": 200000},
+                    {"id": "model-b", "context_window": 100000},
+                ],
+            }
+        )
+
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+
+        self.assertTrue(runtime.has_registry())
+        self.assertEqual("model-a", runtime.active_model_id())
+        self.assertEqual("model-a", runtime.default_model_id())
+        self.assertEqual(200000, runtime.active_model_config()["context_window"])
+
+    def test_rejects_invalid_registry_default_model(self):
+        self._write_models(
+            {
+                "default_model": "missing",
+                "models": [
+                    {"id": "model-a", "context_window": 200000},
+                ],
+            }
+        )
+
+        with self.assertRaises(ModelConfigError):
+            ModelRuntime(self.root, env_model_id="fallback-model")
+
+    def test_falls_back_to_env_model_when_registry_missing(self):
+        runtime = ModelRuntime(self.root, env_model_id="env-model")
+
+        self.assertFalse(runtime.has_registry())
+        self.assertEqual("env-model", runtime.active_model_id())
+        self.assertIsNone(runtime.active_model_config()["context_window"])
+
+    def test_switch_model_persists_default_model(self):
+        config_path = self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000},
+                    {"id": "model-b", "context_window": 100000},
+                ],
+            }
+        )
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+
+        runtime.switch_model("model-b")
+
+        self.assertEqual("model-b", runtime.active_model_id())
+        persisted = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertEqual("model-b", persisted["default_model"])
+
+    def test_switch_rejects_unknown_model_without_mutating_config(self):
+        config_path = self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000},
+                ],
+            }
+        )
+        before = config_path.read_text(encoding="utf-8")
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+
+        with self.assertRaises(ModelConfigError):
+            runtime.switch_model("missing-model")
+
+        self.assertEqual("model-a", runtime.active_model_id())
+        self.assertEqual(before, config_path.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

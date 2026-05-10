@@ -8,9 +8,11 @@
 
 - 需要确认既有节点 ID、关系、时间线锚点、角色认知或账本映射或者节点的元数据(包括节点的属性，节点存在的关系)时，先调用 `ask_graph_explorer`。
 - 每个事实型节点尽量带 `source_chapter`、`source_scene`、`source_quote`、`confidence`。
+- 日期偏移、时间比较和数字计算不要心算；使用 `shift_story_date`、`compare_story_time`、`calculate` 的结果。
 - action 顺序必须先节点、后关系；先时间线锚点、后挂接场景和事件；先事实节点、后状态/认知/账本映射。
 - 不确定的客观事实不要写成 `Truth`；可写成 `Belief`、`Secret`、`InfoGap`，或放入 `warnings` 等待人工审阅。
 - Timeline v1 只使用主时间线 `TL-MAIN`。每章应创建或复用 `TimePoint`，必要时才创建 `TimeSpan`。
+- 不要为尚未写到的未来剧情填写 `valid_to_chapter`；后文真的替代或撤销时，再用新事件更新旧记录状态。
 
 ## 内部推理
 
@@ -50,7 +52,7 @@
 常用节点：
 
 - `Timeline`：主时间线固定 `TL-MAIN`，通常已存在。
-- `TimePoint`：建议 ID `TP-###-##`，属性包含 `chapter_id`、`scene_id`、`global_order`、`local_order`、`label`、`calendar_text`、`certainty`。
+- `TimePoint`：建议 ID `TP-###-##`。主线时间点必须优先使用小说内绝对日期字段：`timeline_id`、`calendar_date`、`day_part`、`precision`、`display`、`chapter_id`、`scene_id`、`local_order`。`global_order` 可保留为排序缓存，但不要当成唯一时间事实。
 - `TimeSpan`：只有章节明确描述持续区间时才创建。
 
 常用关系：
@@ -104,6 +106,8 @@
 - 关系状态有明确阶段变化。
 
 action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态节点建议 ID `STATE-###-##`。如果有清晰时间锚点，额外添加 `State -> TimePoint` 的 `VALID_FROM` 关系。
+
+状态、真相、信念、秘密和信息缺口尽量使用事件溯源字段：`asserted_at_chapter`、`asserted_by_event`、`status`。后文替代或撤销旧记录时，再写 `superseded_by_event` 或 `retracted_by_event`。
 
 ### 6. 认知层
 
@@ -200,10 +204,12 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
     "node": {
       "kind": "TimePoint",
       "id": "TP-002-02",
-      "label": "CH-002 午后",
-      "global_order": 2020,
+      "timeline_id": "TL-MAIN",
+      "calendar_date": "2003-04-02",
+      "day_part": "afternoon",
+      "precision": "day_part",
+      "display": "2003年4月2日下午",
       "local_order": 2,
-      "calendar_text": "第二章午后",
       "chapter_id": "CH-002",
       "scene_id": "SCN-002-02",
       "certainty": "estimated",
@@ -260,6 +266,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
       "value": "想再次靠近苏晚晴，同时继续回避真正道歉",
       "valid_from_chapter": "CH-002",
       "valid_from_event": "EVT-002-03",
+      "asserted_at_chapter": "CH-002",
+      "asserted_by_event": "EVT-002-03",
+      "status": "active",
       "source_chapter": "CH-002",
       "source_scene": "SCN-002-02",
       "confidence": 0.9
@@ -274,6 +283,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
       "summary": "林暮晨以为苏晚晴已经能够平静面对七年前的事。",
       "holder_id": "char_lin_muchen",
       "is_active": true,
+      "asserted_at_chapter": "CH-002",
+      "asserted_by_event": "EVT-002-03",
+      "status": "active",
       "source_chapter": "CH-002",
       "source_scene": "SCN-002-02",
       "source_quote": "她笑得太平静了。",
@@ -304,6 +316,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
       "established_chapter": "CH-002",
       "established_event": "EVT-002-06",
       "is_active": true,
+      "asserted_at_chapter": "CH-002",
+      "asserted_by_event": "EVT-002-06",
+      "status": "active",
       "source_chapter": "CH-002",
       "source_scene": "SCN-002-04",
       "confidence": 1.0
@@ -317,6 +332,8 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
       "question": "沈听雨回到这座城市的真实目的是什么？",
       "status": "active",
       "created_chapter": "CH-002",
+      "asserted_at_chapter": "CH-002",
+      "asserted_by_event": "EVT-002-06",
       "source_chapter": "CH-002",
       "confidence": 0.9
     },

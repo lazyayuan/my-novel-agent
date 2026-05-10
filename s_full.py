@@ -66,8 +66,16 @@ from novel_outlines import get_outline_brief as build_outline_brief
 from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
 from novel_graph import build_graph_contract
+from model_runtime import execute_model_command
+from model_runtime import ContextUsageTracker
+from model_runtime import ModelConfigError
+from model_runtime import ModelRuntime
 from prompt_runtime import PromptRuntime
 from runtime_logging import RuntimeLogger
+from story_time import calculate as story_calculate
+from story_time import compare_story_time as story_compare_story_time
+from story_time import shift_story_date as story_shift_story_date
+from story_time import validate_timeline_order as story_validate_timeline_order
 from teammate_policy import can_auto_claim_task
 from teammate_policy import can_claim_task
 from teammate_policy import can_update_task
@@ -86,7 +94,11 @@ if os.getenv("ANTHROPIC_BASE_URL"):
 
 WORKDIR = Path.cwd()
 client = Anthropic(base_url=os.getenv("ANTHROPIC_BASE_URL"))
-MODEL = os.environ["MODEL_ID"]
+try:
+    MODEL_RUNTIME = ModelRuntime(WORKDIR, env_model_id=os.getenv("MODEL_ID"))
+except ModelConfigError as exc:
+    raise SystemExit(f"Model configuration error: {exc}") from exc
+MODEL = MODEL_RUNTIME.active_model_id()
 
 TEAM_DIR = WORKDIR / ".team"
 INBOX_DIR = TEAM_DIR / "inbox"
@@ -106,6 +118,169 @@ HOOKS = None
 FINALIZATION = None
 LOGGER = None
 PROGRESS = None
+USAGE_SCOPES = threading.local()
+
+
+def current_model_id() -> str:
+    runtime = globals().get("MODEL_RUNTIME")
+    if runtime is not None and hasattr(runtime, "active_model_id"):
+        try:
+            return str(runtime.active_model_id())
+        except Exception:
+            pass
+    return str(globals().get("MODEL", ""))
+
+
+def current_model_config() -> dict:
+    runtime = globals().get("MODEL_RUNTIME")
+    if runtime is not None and hasattr(runtime, "active_model_config"):
+        try:
+            return dict(runtime.active_model_config())
+        except Exception:
+            pass
+    return {"id": current_model_id(), "label": "", "context_window": None}
+
+
+def _usage_scope_stack() -> list:
+    stack = getattr(USAGE_SCOPES, "stack", None)
+    if stack is None:
+        stack = []
+        USAGE_SCOPES.stack = stack
+    return stack
+
+
+def begin_usage_scope(agent: str) -> dict:
+    scope = {"agent": str(agent), "tracker": ContextUsageTracker()}
+    _usage_scope_stack().append(scope)
+    return scope
+
+
+def current_usage_scope() -> dict:
+    stack = _usage_scope_stack()
+    return stack[-1] if stack else None
+
+
+def end_usage_scope(scope: dict):
+    if not scope:
+        return
+    stack = _usage_scope_stack()
+    if stack and stack[-1] is scope:
+        stack.pop()
+        return
+    for idx in range(len(stack) - 1, -1, -1):
+        if stack[idx] is scope:
+            stack.pop(idx)
+            return
+
+
+def context_window_for_model(model_id: str):
+    runtime = globals().get("MODEL_RUNTIME")
+    if runtime is not None and hasattr(runtime, "model_config"):
+        try:
+            cfg = runtime.model_config(str(model_id))
+            if isinstance(cfg, dict):
+                return cfg.get("context_window")
+        except Exception:
+            pass
+    cfg = current_model_config()
+    return cfg.get("context_window")
+
+
+def observe_context_estimate(agent: str, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None) -> dict:
+    active_scope = scope or current_usage_scope()
+    if not active_scope:
+        return {}
+    tracker = active_scope.get("tracker")
+    if tracker is None or not hasattr(tracker, "estimate"):
+        return {}
+    window = context_window_for_model(model_id)
+    estimate = tracker.estimate(
+        payload,
+        model_id=str(model_id),
+        context_window=window if isinstance(window, int) else None,
+        max_output_tokens=int(max_output_tokens),
+    )
+    input_estimate = int(estimate.get("input_estimate") or 0)
+    if isinstance(window, int) and window > 0 and estimate.get("used_ratio") is not None:
+        used_ratio = float(estimate.get("used_ratio") or 0.0) * 100.0
+        projected_ratio = float(estimate.get("projected_ratio") or 0.0) * 100.0
+        remaining = int(estimate.get("remaining_tokens") or 0)
+        safe_print_text(
+            f"[{agent}] context_estimate: model={model_id} input≈{input_estimate} "
+            f"window={window} used≈{used_ratio:.1f}% remaining≈{remaining} "
+            f"max_output={int(max_output_tokens)} projected≈{projected_ratio:.1f}%"
+        )
+    else:
+        safe_print_text(
+            f"[{agent}] context_estimate: model={model_id} input≈{input_estimate} "
+            f"window=unknown max_output={int(max_output_tokens)}"
+        )
+    return estimate
+
+
+def observe_context_actual(agent: str, model_id: str, payload_units: int, usage: dict, scope: dict = None) -> dict:
+    active_scope = scope or current_usage_scope()
+    if not active_scope:
+        return {}
+    tracker = active_scope.get("tracker")
+    if tracker is None or not hasattr(tracker, "record_response"):
+        return {}
+    window = context_window_for_model(model_id)
+    record = tracker.record_response(
+        payload_units=max(1, int(payload_units or 1)),
+        model_id=str(model_id),
+        usage=usage or {},
+        context_window=window if isinstance(window, int) else None,
+    )
+    input_tokens = record.get("input_tokens")
+    output_tokens = record.get("output_tokens")
+    output_text = str(output_tokens if output_tokens is not None else "unknown")
+    if input_tokens is None:
+        safe_print_text(
+            f"[{agent}] context_actual: model={model_id} input=unknown "
+            f"output={output_text} window={window if isinstance(window, int) and window > 0 else 'unknown'}"
+        )
+        return record
+    if isinstance(window, int) and window > 0:
+        used_ratio = float(input_tokens) * 100.0 / float(window)
+        safe_print_text(
+            f"[{agent}] context_actual: model={model_id} input={int(input_tokens)} "
+            f"output={output_text} window={window} used={used_ratio:.1f}%"
+        )
+    else:
+        safe_print_text(
+            f"[{agent}] context_actual: model={model_id} input={int(input_tokens)} "
+            f"output={output_text} window=unknown"
+        )
+    return record
+
+
+def emit_token_summary(agent: str, model_id: str, scope: dict = None):
+    active_scope = scope or current_usage_scope()
+    if not active_scope:
+        return
+    tracker = active_scope.get("tracker")
+    if tracker is None or not hasattr(tracker, "summary"):
+        return
+    summary = tracker.summary()
+    requests = int(summary.get("request_count") or 0)
+    if requests <= 0:
+        return
+    window = context_window_for_model(model_id)
+    last_context = summary.get("last_context_input_tokens")
+    if last_context is None:
+        last_text = "unknown"
+    elif isinstance(window, int) and window > 0:
+        last_text = f"{int(last_context)}/{window}"
+    else:
+        last_text = f"{int(last_context)}/unknown"
+    safe_print_text(
+        f"[{agent}] token_summary: requests={requests} input={int(summary.get('input_tokens') or 0)} "
+        f"output={int(summary.get('output_tokens') or 0)} "
+        f"cache_create={int(summary.get('cache_creation_input_tokens') or 0)} "
+        f"cache_read={int(summary.get('cache_read_input_tokens') or 0)} "
+        f"last_context={last_text}"
+    )
 
 
 def safe_print_text(text: str):
@@ -396,7 +571,8 @@ def run_write(path: str, content: str) -> str:
 
 def run_edit(path: str, old_text: str, new_text: str) -> str:
     try:
-        fp = safe_path(path)
+        validated = validate_file_source_path(WORKDIR, "edit_file", path)
+        fp = validated.path
         c = fp.read_text(encoding="utf-8")
         if old_text not in c:
             return f"Error: Text not found in {path}"
@@ -489,6 +665,26 @@ def run_update_graph(actions: list) -> str:
         return store.update_graph(actions or [])
 
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_shift_story_date(base_date: str, offset_days: int, day_part: str = None) -> str:
+    result = story_shift_story_date(base_date, offset_days, day_part)
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def run_compare_story_time(a, b) -> str:
+    result = story_compare_story_time(a, b)
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def run_calculate(expression: str) -> str:
+    result = story_calculate(expression)
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def run_validate_timeline_order(timepoints: list = None, chapter_id: str = None, timeline_id: str = "TL-MAIN") -> str:
+    result = story_validate_timeline_order(timepoints or [], chapter_id=chapter_id, timeline_id=timeline_id or "TL-MAIN")
+    return json.dumps(result, ensure_ascii=False, indent=2)
 
 
 def run_ask_graph_explorer(
@@ -771,6 +967,27 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     tool_output_log_fields_fn = globals().get("tool_output_log_fields")
     if not callable(tool_output_log_fields_fn):
         tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
+    current_model_id_fn = globals().get("current_model_id")
+    if not callable(current_model_id_fn):
+        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
+    begin_usage_scope_fn = globals().get("begin_usage_scope")
+    if not callable(begin_usage_scope_fn):
+        begin_usage_scope_fn = lambda _agent: None
+    end_usage_scope_fn = globals().get("end_usage_scope")
+    if not callable(end_usage_scope_fn):
+        end_usage_scope_fn = lambda _scope: None
+    observe_context_estimate_fn = globals().get("observe_context_estimate")
+    if not callable(observe_context_estimate_fn):
+        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
+    observe_context_actual_fn = globals().get("observe_context_actual")
+    if not callable(observe_context_actual_fn):
+        observe_context_actual_fn = lambda *_args, **_kwargs: {}
+    emit_token_summary_fn = globals().get("emit_token_summary")
+    if not callable(emit_token_summary_fn):
+        emit_token_summary_fn = lambda *_args, **_kwargs: None
+    snapshot_usage_fn = globals().get("snapshot_usage")
+    if not callable(snapshot_usage_fn):
+        snapshot_usage_fn = lambda _resp: {}
     profile = _subagent_profile(agent_type)
     agent_role = str(profile["agent_role"])
     prompt_name = str(profile["prompt_name"])
@@ -783,6 +1000,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
     }
     agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
+    usage_scope = begin_usage_scope_fn(agent_name)
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
     base_log_ctx = build_agent_log_context(
         agent_name,
@@ -815,7 +1033,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                 "subagent",
                 {
                     **round_log_ctx,
-                    "model": MODEL,
+                    "model": current_model_id_fn(),
                     "message_count": len(sub_msgs),
                     "recent_message_count": min(2, len(sub_msgs)),
                     "recent_messages_meta": summarize_log_fn(sub_msgs[-2:]),
@@ -823,21 +1041,43 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                     "tool_count": len(sub_tools),
                 },
             )
+            model_id = current_model_id_fn()
+            request_payload = {
+                "system": system_prompt,
+                "messages": sub_msgs,
+                "tools": sub_tools,
+                "max_tokens": 8000,
+            }
+            estimate_meta = observe_context_estimate_fn(
+                agent_name,
+                model_id,
+                request_payload,
+                8000,
+                scope=usage_scope,
+            )
             resp = client.messages.create(
-                model=MODEL,
+                model=model_id,
                 system=system_prompt,
                 messages=sub_msgs,
                 tools=sub_tools,
                 max_tokens=8000,
+            )
+            usage_snapshot = snapshot_usage(resp)
+            observe_context_actual_fn(
+                agent_name,
+                model_id,
+                int(estimate_meta.get("payload_units") or 1),
+                usage_snapshot,
+                scope=usage_scope,
             )
             log_event(
                 "model_response",
                 "subagent",
                 {
                     **round_log_ctx,
-                    "model": MODEL,
+                    "model": model_id,
                     "stop_reason": getattr(resp, "stop_reason", None),
-                    "usage": snapshot_usage(resp),
+                    "usage": usage_snapshot,
                     "content": getattr(resp, "content", None),
                 },
             )
@@ -904,6 +1144,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
         )
         raise
     finally:
+        emit_token_summary_fn(agent_name, current_model_id_fn(), scope=usage_scope)
+        end_usage_scope_fn(usage_scope)
         log_event(
             "agent_shutdown",
             "subagent",
@@ -966,17 +1208,70 @@ def microcompact(messages: list):
             part["content"] = "[cleared]"
 
 def auto_compact(messages: list) -> list:
+    current_model_id_fn = globals().get("current_model_id")
+    if not callable(current_model_id_fn):
+        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
+    current_usage_scope_fn = globals().get("current_usage_scope")
+    if not callable(current_usage_scope_fn):
+        current_usage_scope_fn = lambda: None
+    begin_usage_scope_fn = globals().get("begin_usage_scope")
+    if not callable(begin_usage_scope_fn):
+        begin_usage_scope_fn = lambda _agent: None
+    end_usage_scope_fn = globals().get("end_usage_scope")
+    if not callable(end_usage_scope_fn):
+        end_usage_scope_fn = lambda _scope: None
+    observe_context_estimate_fn = globals().get("observe_context_estimate")
+    if not callable(observe_context_estimate_fn):
+        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
+    observe_context_actual_fn = globals().get("observe_context_actual")
+    if not callable(observe_context_actual_fn):
+        observe_context_actual_fn = lambda *_args, **_kwargs: {}
+    emit_token_summary_fn = globals().get("emit_token_summary")
+    if not callable(emit_token_summary_fn):
+        emit_token_summary_fn = lambda *_args, **_kwargs: None
+    snapshot_usage_fn = globals().get("snapshot_usage")
+    if not callable(snapshot_usage_fn):
+        snapshot_usage_fn = lambda _resp: {}
     TRANSCRIPT_DIR.mkdir(exist_ok=True)
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
     with open(path, "w", encoding="utf-8") as f:
         for msg in messages:
             f.write(json.dumps(msg, default=str) + "\n")
     conv_text = json.dumps(messages, default=str)[-80000:]
+    usage_scope = current_usage_scope_fn()
+    standalone_scope = False
+    if usage_scope is None:
+        usage_scope = begin_usage_scope_fn("compact")
+        standalone_scope = True
+    scope_agent = str((usage_scope or {}).get("agent") or "compact")
+    model_id = current_model_id_fn()
+    request_payload = {
+        "messages": [{"role": "user", "content": f"Summarize for continuity:\n{conv_text}"}],
+        "max_tokens": 2000,
+    }
+    estimate_meta = observe_context_estimate_fn(
+        scope_agent,
+        model_id,
+        request_payload,
+        2000,
+        scope=usage_scope,
+    )
     resp = client.messages.create(
-        model=MODEL,
+        model=model_id,
         messages=[{"role": "user", "content": f"Summarize for continuity:\n{conv_text}"}],
         max_tokens=2000,
     )
+    usage_snapshot = snapshot_usage_fn(resp)
+    observe_context_actual_fn(
+        scope_agent,
+        model_id,
+        int(estimate_meta.get("payload_units") or 1),
+        usage_snapshot,
+        scope=usage_scope,
+    )
+    if standalone_scope:
+        emit_token_summary_fn(scope_agent, model_id, scope=usage_scope)
+        end_usage_scope_fn(usage_scope)
     summary = resp.content[0].text
     return [
         {"role": "user", "content": f"[Compressed. Transcript: {path}]\n{summary}"},
@@ -1308,6 +1603,24 @@ class TeammateManager:
         tool_output_log_fields_fn = globals().get("tool_output_log_fields")
         if not callable(tool_output_log_fields_fn):
             tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
+        current_model_id_fn = globals().get("current_model_id")
+        if not callable(current_model_id_fn):
+            current_model_id_fn = lambda: str(globals().get("MODEL", ""))
+        begin_usage_scope_fn = globals().get("begin_usage_scope")
+        if not callable(begin_usage_scope_fn):
+            begin_usage_scope_fn = lambda _agent: None
+        end_usage_scope_fn = globals().get("end_usage_scope")
+        if not callable(end_usage_scope_fn):
+            end_usage_scope_fn = lambda _scope: None
+        observe_context_estimate_fn = globals().get("observe_context_estimate")
+        if not callable(observe_context_estimate_fn):
+            observe_context_estimate_fn = lambda *_args, **_kwargs: {}
+        observe_context_actual_fn = globals().get("observe_context_actual")
+        if not callable(observe_context_actual_fn):
+            observe_context_actual_fn = lambda *_args, **_kwargs: {}
+        emit_token_summary_fn = globals().get("emit_token_summary")
+        if not callable(emit_token_summary_fn):
+            emit_token_summary_fn = lambda *_args, **_kwargs: None
         progress_emit_fn = globals().get("emit_progress")
         if not callable(progress_emit_fn):
             progress_emit_fn = lambda *_args, **_kwargs: False
@@ -1339,6 +1652,24 @@ class TeammateManager:
         rounds_without_todo = 0
         max_tool_errors = 5
         started_emitted = False
+        usage_scope = begin_usage_scope_fn(name)
+        usage_scope_closed = False
+
+        def close_usage_scope():
+            nonlocal usage_scope_closed
+            if usage_scope_closed:
+                return
+            emit_token_summary_fn(name, current_model_id_fn(), scope=usage_scope)
+            end_usage_scope_fn(usage_scope)
+            usage_scope_closed = True
+
+        def reset_usage_scope():
+            nonlocal usage_scope
+            nonlocal usage_scope_closed
+            close_usage_scope()
+            usage_scope = begin_usage_scope_fn(name)
+            usage_scope_closed = False
+
         log_event(
             "agent_loop_start",
             "team",
@@ -1390,6 +1721,7 @@ class TeammateManager:
                                         "request_id": msg.get("request_id"),
                                     },
                                 )
+                                close_usage_scope()
                                 return
                             messages.append({"role": "user", "content": json.dumps(msg)})
                         if inbox:
@@ -1413,7 +1745,7 @@ class TeammateManager:
                                 "team",
                                 {
                                     **round_log_ctx,
-                                    "model": MODEL,
+                                    "model": current_model_id_fn(),
                                     "message_count": len(messages),
                                     "recent_message_count": min(2, len(messages)),
                                     "recent_messages_meta": summarize_log_fn(messages[-2:]),
@@ -1427,17 +1759,39 @@ class TeammateManager:
                                 "上下文已准备完成",
                                 "等待模型返回工具动作",
                             )
+                            model_id = current_model_id_fn()
+                            request_payload = {
+                                "system": sys_prompt,
+                                "messages": messages,
+                                "tools": tools,
+                                "max_tokens": 8000,
+                            }
+                            estimate_meta = observe_context_estimate_fn(
+                                name,
+                                model_id,
+                                request_payload,
+                                8000,
+                                scope=usage_scope,
+                            )
                             response = client.messages.create(
-                                model=MODEL, system=sys_prompt, messages=messages,
+                                model=model_id, system=sys_prompt, messages=messages,
                                 tools=tools, max_tokens=8000)
+                            usage_snapshot = snapshot_usage(response)
+                            observe_context_actual_fn(
+                                name,
+                                model_id,
+                                int(estimate_meta.get("payload_units") or 1),
+                                usage_snapshot,
+                                scope=usage_scope,
+                            )
                             log_event(
                                 "model_response",
                                 "team",
                                 {
                                     **round_log_ctx,
-                                    "model": MODEL,
+                                    "model": model_id,
                                     "stop_reason": getattr(response, "stop_reason", None),
-                                    "usage": snapshot_usage(response),
+                                    "usage": usage_snapshot,
                                     "content": getattr(response, "content", None),
                                 },
                             )
@@ -1462,6 +1816,7 @@ class TeammateManager:
                                 "team",
                                 {**base_log_ctx, "reason": "model_error"},
                             )
+                            close_usage_scope()
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         if response.stop_reason != "tool_use":
@@ -1558,6 +1913,7 @@ class TeammateManager:
                                         "max_tool_errors": max_tool_errors,
                                     },
                                 )
+                                close_usage_scope()
                                 return
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
                         if TODO.has_open_items() and rounds_without_todo >= 3:
@@ -1569,6 +1925,7 @@ class TeammateManager:
                 else:
                     skip_work_once = False
                 # -- IDLE PHASE: poll for messages and unclaimed tasks --
+                reset_usage_scope()
                 self._set_status(name, "idle")
                 log_event("agent_idle_enter", "team", base_log_ctx)
                 progress_emit_fn(
@@ -1609,6 +1966,7 @@ class TeammateManager:
                                         "request_id": msg.get("request_id"),
                                     },
                                 )
+                                close_usage_scope()
                                 return
                             messages.append({"role": "user", "content": json.dumps(msg)})
                         resume = True
@@ -1657,6 +2015,7 @@ class TeammateManager:
                         "team",
                         {**base_log_ctx, "reason": "idle_timeout", "idle_waited_seconds": idle_waited},
                     )
+                    close_usage_scope()
                     return
                 self._set_status(name, "working")
                 log_event(
@@ -1684,6 +2043,7 @@ class TeammateManager:
             )
             log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc)})
             log_event("agent_shutdown", "team", {**base_log_ctx, "reason": "loop_exception"})
+            close_usage_scope()
             return
 
     def list_all(self) -> str:
@@ -1738,6 +2098,14 @@ TOOL_HANDLERS = {
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
+    "shift_story_date": lambda **kw: run_shift_story_date(kw["base_date"], kw["offset_days"], kw.get("day_part")),
+    "compare_story_time": lambda **kw: run_compare_story_time(kw["a"], kw["b"]),
+    "calculate":        lambda **kw: run_calculate(kw["expression"]),
+    "validate_timeline_order": lambda **kw: run_validate_timeline_order(
+        kw.get("timepoints"),
+        kw.get("chapter_id"),
+        kw.get("timeline_id", "TL-MAIN"),
+    ),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
     "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
@@ -1814,6 +2182,27 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "update_graph", "description": "Apply controlled graph update actions. Supported ops: upsert_node, upsert_relationship, replace_current_state, record_belief, record_info_gap, link_ledger_ref.",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object"}}}, "required": ["actions"]}},
+    {"name": "shift_story_date", "description": "Compute a story calendar date by shifting an ISO base date by a day offset.",
+     "input_schema": {"type": "object", "properties": {
+         "base_date": {"type": "string", "description": "Base story date in YYYY-MM-DD format, for example 2003-04-01."},
+         "offset_days": {"type": "integer", "description": "Number of days to shift. Use negative values for earlier dates."},
+         "day_part": {"type": "string", "description": "Optional normalized day part to preserve in the result.", "enum": ["early_morning", "morning", "noon", "afternoon", "evening", "night", "late_night"]}
+     }, "required": ["base_date", "offset_days"]}},
+    {"name": "compare_story_time", "description": "Compare two structured story times and return ordering plus day difference.",
+     "input_schema": {"type": "object", "properties": {
+         "a": {"description": "First story time, either an object with calendar_date/day_part/clock_time or a string like '2003-04-01 morning'."},
+         "b": {"description": "Second story time, either an object with calendar_date/day_part/clock_time or a string like '2003-04-05 evening'."}
+     }, "required": ["a", "b"]}},
+    {"name": "calculate", "description": "Evaluate a safe arithmetic expression without executing code.",
+     "input_schema": {"type": "object", "properties": {
+         "expression": {"type": "string", "description": "Arithmetic expression using numbers and operators such as +, -, *, /, //, %, **, and parentheses."}
+     }, "required": ["expression"]}},
+    {"name": "validate_timeline_order", "description": "Validate draft story timepoints for mainline ordering issues and soft warnings.",
+     "input_schema": {"type": "object", "properties": {
+         "timepoints": {"type": "array", "description": "Optional draft TimePoint property objects to validate.", "items": {"type": "object"}},
+         "chapter_id": {"type": "string", "description": "Optional chapter ID filter in CH-### format."},
+         "timeline_id": {"type": "string", "description": "Timeline ID to validate. Defaults to TL-MAIN.", "default": "TL-MAIN"}
+     }}},
     {"name": "TodoWrite", "description": "Update task tracking list.",
      "input_schema": {"type": "object", "properties": {"items": {"type": "array", "description": "Ordered todo entries. Exactly one entry should be in_progress.", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "Human-readable todo content."}, "status": {"type": "string", "description": "Todo status.", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "Present-progressive verb phrase used when status is in_progress."}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
     {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
@@ -1926,9 +2315,9 @@ def tools_for_prompt(context: dict = None) -> list:
 
 PROMPTS = PromptRuntime(
     workdir=WORKDIR,
-    model=MODEL,
     tools_provider=tools_for_prompt,
     skills_provider=SKILLS.metadata,
+    model_provider=current_model_id,
 )
 HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
@@ -1949,6 +2338,24 @@ def agent_loop(messages: list):
     tool_output_log_fields_fn = globals().get("tool_output_log_fields")
     if not callable(tool_output_log_fields_fn):
         tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
+    current_model_id_fn = globals().get("current_model_id")
+    if not callable(current_model_id_fn):
+        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
+    begin_usage_scope_fn = globals().get("begin_usage_scope")
+    if not callable(begin_usage_scope_fn):
+        begin_usage_scope_fn = lambda _agent: None
+    end_usage_scope_fn = globals().get("end_usage_scope")
+    if not callable(end_usage_scope_fn):
+        end_usage_scope_fn = lambda _scope: None
+    observe_context_estimate_fn = globals().get("observe_context_estimate")
+    if not callable(observe_context_estimate_fn):
+        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
+    observe_context_actual_fn = globals().get("observe_context_actual")
+    if not callable(observe_context_actual_fn):
+        observe_context_actual_fn = lambda *_args, **_kwargs: {}
+    emit_token_summary_fn = globals().get("emit_token_summary")
+    if not callable(emit_token_summary_fn):
+        emit_token_summary_fn = lambda *_args, **_kwargs: None
     progress_emit_fn = globals().get("emit_progress")
     if not callable(progress_emit_fn):
         progress_emit_fn = lambda *_args, **_kwargs: False
@@ -1960,6 +2367,17 @@ def agent_loop(messages: list):
             str(status) != "ok",
             str(output or ""),
         )
+    usage_scope = begin_usage_scope_fn("lead")
+    usage_scope_closed = False
+
+    def close_usage_scope():
+        nonlocal usage_scope_closed
+        if usage_scope_closed:
+            return
+        emit_token_summary_fn("lead", current_model_id_fn(), scope=usage_scope)
+        end_usage_scope_fn(usage_scope)
+        usage_scope_closed = True
+
     rounds_without_todo = 0
     tool_error_count = 0
     max_tool_errors = 5
@@ -2027,7 +2445,7 @@ def agent_loop(messages: list):
             "model_request",
             "lead_loop",
             {
-                "model": MODEL,
+                "model": current_model_id_fn(),
                 "message_count": len(messages),
                 "recent_message_count": min(2, len(messages)),
                 "recent_messages_meta": summarize_log_fn(messages[-2:]),
@@ -2035,17 +2453,39 @@ def agent_loop(messages: list):
                 "tool_count": len(lead_tool_schemas),
             },
         )
+        model_id = current_model_id_fn()
+        request_payload = {
+            "system": system_prompt,
+            "messages": messages,
+            "tools": lead_tool_schemas,
+            "max_tokens": 8000,
+        }
+        estimate_meta = observe_context_estimate_fn(
+            "lead",
+            model_id,
+            request_payload,
+            8000,
+            scope=usage_scope,
+        )
         response = client.messages.create(
-            model=MODEL, system=system_prompt, messages=messages,
+            model=model_id, system=system_prompt, messages=messages,
             tools=lead_tool_schemas, max_tokens=8000,
+        )
+        usage_snapshot = snapshot_usage(response)
+        observe_context_actual_fn(
+            "lead",
+            model_id,
+            int(estimate_meta.get("payload_units") or 1),
+            usage_snapshot,
+            scope=usage_scope,
         )
         log_event(
             "model_response",
             "lead_loop",
             {
-                "model": MODEL,
+                "model": model_id,
                 "stop_reason": getattr(response, "stop_reason", None),
-                "usage": snapshot_usage(response),
+                "usage": usage_snapshot,
                 "content": getattr(response, "content", None),
             },
         )
@@ -2058,6 +2498,7 @@ def agent_loop(messages: list):
                 "结束当前轮次并返回结果",
             )
             log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
+            close_usage_scope()
             return
         # Tool execution
         results = []
@@ -2208,6 +2649,7 @@ def agent_loop(messages: list):
                     "max_tool_errors": max_tool_errors,
                 },
             )
+            close_usage_scope()
             return
         # s06: manual compress
         if manual_compress:
@@ -2221,6 +2663,7 @@ def agent_loop(messages: list):
                 "压缩完成后结束本轮",
                 force=True,
             )
+            close_usage_scope()
             return
 
 
@@ -2235,7 +2678,7 @@ if __name__ == "__main__":
         "repl",
         {
             "workdir": str(WORKDIR),
-            "model": MODEL,
+            "model": current_model_id(),
             "log_path": str(LOGGER.log_path) if LOGGER and LOGGER.log_path else None,
             "hook_result": session_hook_result,
         },
@@ -2251,6 +2694,20 @@ if __name__ == "__main__":
         if query.strip().lower() in ("q", "exit", ""):
             log_event("session_end", "repl", {"reason": "user_exit"})
             break
+        if query.strip().startswith("/model"):
+            ok, output = execute_model_command(MODEL_RUNTIME, query.strip())
+            safe_print_text(output)
+            log_event(
+                "repl_command" if ok else "repl_command_error",
+                "repl",
+                {
+                    "command": query.strip(),
+                    "ok": ok,
+                    "output": output,
+                    "active_model": current_model_id(),
+                },
+            )
+            continue
         if query.strip() == "/compact":
             if history:
                 print("[manual compact via /compact]")

@@ -35,13 +35,21 @@ class PromptRuntime:
     def __init__(
         self,
         workdir: Path,
-        model: str,
         tools_provider: Callable[..., list],
         skills_provider: Callable[[], list],
+        model: str = "",
+        model_provider: Callable[[], str] | None = None,
         prompts_dir: Path | None = None,
     ):
         self.workdir = Path(workdir)
-        self.model = str(model)
+        if model_provider is not None and not callable(model_provider):
+            raise PromptRuntimeError("model_provider must be callable")
+        if model_provider is None:
+            fixed_model = str(model or "")
+            self._model_provider = lambda: fixed_model
+        else:
+            self._model_provider = model_provider
+        self.model = str(model or "")
         self.prompts_dir = Path(prompts_dir) if prompts_dir else self.workdir / "prompts"
         self._tools_provider = tools_provider
         self._skills_provider = skills_provider
@@ -65,7 +73,7 @@ class PromptRuntime:
 
         context = {
             "workdir": str(self.workdir),
-            "model": self.model,
+            "model": str(self._model_provider() or ""),
             "agent_name": str(agent_name or meta.get("name") or prompt_name),
             "agent_role": str(agent_role),
             "team_name": str(team_name),

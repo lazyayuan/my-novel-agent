@@ -23,6 +23,9 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("plan_approval", lead_tools)
         self.assertIn("ask_graph_explorer", lead_tools)
         self.assertIn("resolve_character_ids", lead_tools)
+        self.assertIn("shift_story_date", lead_tools)
+        self.assertIn("compare_story_time", lead_tools)
+        self.assertIn("calculate", lead_tools)
 
     def test_lead_tools_exclude_direct_execution_and_mutation(self):
         lead_tools = lead_tool_names()
@@ -69,6 +72,10 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("TodoWrite", plan_tools)
         self.assertIn("TodoWrite", writer_tools)
         self.assertIn("TodoWrite", finalize_tools)
+        for tool_name in ("shift_story_date", "compare_story_time", "calculate"):
+            self.assertIn(tool_name, plan_tools)
+            self.assertIn(tool_name, writer_tools)
+            self.assertIn(tool_name, finalize_tools)
         self.assertNotIn("graph_read_cypher", plan_tools)
         self.assertNotIn("graph_read_cypher", writer_tools)
         self.assertNotIn("graph_read_cypher", finalize_tools)
