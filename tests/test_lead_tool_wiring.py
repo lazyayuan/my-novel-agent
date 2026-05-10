@@ -1,6 +1,7 @@
 import importlib
 import json
 import os
+import shutil
 import time
 import unittest
 from pathlib import Path
@@ -436,6 +437,180 @@ class WriterAgentLiveSmokeTests(unittest.TestCase):
                 output_path.unlink(missing_ok=True)
             else:
                 output_path.write_text(output_original, encoding="utf-8")
+            s_full.BUS.read_inbox("lead")
+
+
+@unittest.skipUnless(
+    _ask_graph_explorer_live_ready(),
+    "Set RUN_LIVE_SMOKE=1 with MODEL_ID, NEO4J_PASSWORD, and Anthropic auth/base URL to run live smoke.",
+)
+class FinalizeAgentLiveSmokeTests(unittest.TestCase):
+    def test_finalize_agent_live_roundtrip_writes_finalization_drafts(self):
+        s_full = importlib.import_module("s_full")
+        s_full.TEAM.ensure_fixed_teammates()
+
+        chapter_id = "chapter_2"
+        chapter_rel_path = "chapters/chapter_2.md"
+        chapter_path = Path(s_full.WORKDIR) / chapter_rel_path
+        draft_dir = Path(s_full.WORKDIR) / "planning" / "finalizations" / chapter_id
+        run_id = f"{int(time.time())}_{os.getpid()}"
+        backup_dir = draft_dir.parent / f"{chapter_id}.backup.{run_id}"
+
+        chapter_path.parent.mkdir(parents=True, exist_ok=True)
+        draft_dir.parent.mkdir(parents=True, exist_ok=True)
+        chapter_original = chapter_path.read_text(encoding="utf-8") if chapter_path.exists() else None
+        draft_backed_up = False
+
+        if draft_dir.exists():
+            if backup_dir.exists():
+                if backup_dir.is_dir():
+                    shutil.rmtree(backup_dir)
+                else:
+                    backup_dir.unlink(missing_ok=True)
+            draft_dir.rename(backup_dir)
+            draft_backed_up = True
+
+        # chapter_path.write_text(
+        #     "\n".join(
+        #         [
+        #             "# CH-002 Live Smoke Chapter",
+        #             "",
+        #             "林暮晨在咖啡店门口停下，决定是否推门进入。",
+        #             "苏晚晴注意到他犹豫的目光，但保持职业边界。",
+        #             "请据此生成终稿审阅草案。",
+        #         ]
+        #     ),
+        #     encoding="utf-8",
+        # )
+
+        ask_calls = []
+        ledger_calls = []
+        card_calls = []
+        graph_calls = []
+        lead_messages = []
+        task_id = None
+
+        original_ask = s_full.TOOL_HANDLERS["ask_graph_explorer"]
+        original_write_ledger = s_full.TOOL_HANDLERS["write_ledger_finalization_draft"]
+        original_write_cards = s_full.TOOL_HANDLERS["write_character_card_finalization_draft"]
+        original_write_graph = s_full.TOOL_HANDLERS["write_graph_finalization_draft"]
+
+        def tracked_ask_graph_explorer(**kw):
+            ask_calls.append(dict(kw))
+            return original_ask(**kw)
+
+        def tracked_write_ledger(**kw):
+            ledger_calls.append(dict(kw))
+            return original_write_ledger(**kw)
+
+        def tracked_write_cards(**kw):
+            card_calls.append(dict(kw))
+            return original_write_cards(**kw)
+
+        def tracked_write_graph(**kw):
+            graph_calls.append(dict(kw))
+            return original_write_graph(**kw)
+
+        s_full.TOOL_HANDLERS["ask_graph_explorer"] = tracked_ask_graph_explorer
+        s_full.TOOL_HANDLERS["write_ledger_finalization_draft"] = tracked_write_ledger
+        s_full.TOOL_HANDLERS["write_character_card_finalization_draft"] = tracked_write_cards
+        s_full.TOOL_HANDLERS["write_graph_finalization_draft"] = tracked_write_graph
+
+        try:
+            task = json.loads(
+                s_full.TASK_MGR.create(
+                    subject=f"[live-smoke] finalize draft for {chapter_id}",
+                    description=(
+                        "请完成该章节的终稿审阅草案：\n"
+                        f"- chapter_id 必须使用 {chapter_id}\n"
+                        f"- chapter_path 必须使用 {chapter_rel_path}\n"
+                        "- 先读取章节并调用 ask_graph_explorer 校对图谱事实\n"
+                        "- 依次调用 write_ledger_finalization_draft、"
+                        "write_character_card_finalization_draft、write_graph_finalization_draft\n"
+                        "- 完成后通知 lead，并把任务更新为 completed"
+                    ),
+                    owner="finalize_agent",
+                )
+            )
+            task_id = int(task["id"])
+
+            expected_files = [
+                draft_dir / "finalization.json",
+                draft_dir / "ledger_actions.json",
+                draft_dir / "card_actions.json",
+                draft_dir / "graph_actions.json",
+            ]
+
+            deadline = time.time() + 2400
+            while time.time() < deadline:
+                time.sleep(2)
+                lead_messages.extend(s_full.BUS.read_inbox("lead"))
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                all_drafts_ready = all(path.exists() for path in expected_files)
+                if (
+                    current_task.get("status") == "completed"
+                    and all_drafts_ready
+                    and ledger_calls
+                    and card_calls
+                    and graph_calls
+                ):
+                    break
+            else:
+                current_task = s_full.TASK_MGR.load_task(task_id)
+                draft_preview = ""
+                finalization_path = draft_dir / "finalization.json"
+                if finalization_path.exists():
+                    draft_preview = finalization_path.read_text(encoding="utf-8")[:500]
+                self.fail(
+                    "finalize_agent live smoke timeout. "
+                    f"task={current_task}, ask_calls={len(ask_calls)}, "
+                    f"ledger_calls={len(ledger_calls)}, card_calls={len(card_calls)}, graph_calls={len(graph_calls)}, "
+                    f"draft_dir_exists={draft_dir.exists()}, draft_preview={draft_preview!r}, "
+                    f"lead_messages={lead_messages[-5:]}"
+                )
+
+            final_task = s_full.TASK_MGR.load_task(task_id)
+            self.assertEqual("completed", final_task.get("status"), final_task)
+            self.assertGreater(len(ask_calls), 0, "finalize_agent did not call ask_graph_explorer")
+            self.assertGreater(len(ledger_calls), 0, "finalize_agent did not call write_ledger_finalization_draft")
+            self.assertGreater(len(card_calls), 0, "finalize_agent did not call write_character_card_finalization_draft")
+            self.assertGreater(len(graph_calls), 0, "finalize_agent did not call write_graph_finalization_draft")
+
+            finalization = json.loads((draft_dir / "finalization.json").read_text(encoding="utf-8"))
+            ledger_draft = json.loads((draft_dir / "ledger_actions.json").read_text(encoding="utf-8"))
+            card_draft = json.loads((draft_dir / "card_actions.json").read_text(encoding="utf-8"))
+            graph_draft = json.loads((draft_dir / "graph_actions.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(chapter_id, finalization.get("chapter_id"))
+            self.assertEqual(chapter_rel_path, finalization.get("chapter_path"))
+            self.assertEqual(chapter_id, ledger_draft.get("chapter_id"))
+            self.assertEqual("ledger", ledger_draft.get("domain"))
+            self.assertEqual(chapter_id, card_draft.get("chapter_id"))
+            self.assertEqual("cards", card_draft.get("domain"))
+            self.assertEqual(chapter_id, graph_draft.get("chapter_id"))
+            self.assertEqual("graph", graph_draft.get("domain"))
+            self.assertTrue(
+                any(str(msg.get("from")) == "finalize_agent" for msg in lead_messages),
+                lead_messages,
+            )
+        finally:
+            s_full.TOOL_HANDLERS["ask_graph_explorer"] = original_ask
+            s_full.TOOL_HANDLERS["write_ledger_finalization_draft"] = original_write_ledger
+            s_full.TOOL_HANDLERS["write_character_card_finalization_draft"] = original_write_cards
+            s_full.TOOL_HANDLERS["write_graph_finalization_draft"] = original_write_graph
+            if task_id is not None:
+                try:
+                    s_full.TASK_MGR.update(task_id, status="deleted")
+                except Exception:
+                    pass
+            if chapter_original is None:
+                chapter_path.unlink(missing_ok=True)
+            else:
+                chapter_path.write_text(chapter_original, encoding="utf-8")
+            if draft_dir.exists():
+                shutil.rmtree(draft_dir)
+            if draft_backed_up and backup_dir.exists():
+                backup_dir.rename(draft_dir)
             s_full.BUS.read_inbox("lead")
 
 

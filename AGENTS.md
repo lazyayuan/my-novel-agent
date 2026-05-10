@@ -98,6 +98,13 @@ python s_full.py
 - 继续保持 `s_full.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
 - 改动若影响运行方式或行为约定，同步更新 `README.md`、`docs/architecture.md`、`docs/runbook.md`。
 
+## 控制台进展播报约定
+- lead 与 teammate 的进展播报格式统一为：`[{agent}] {phase}: {summary} -> {next_step}`。
+- 默认节流 20 秒；同文案重复播报在节流窗口内应跳过；文案变化可立即播报。
+- 成功分支使用紧凑摘要；错误或阻塞分支保留完整错误文本。
+- 播报仅允许公开进展摘要（当前动作、目标上下文、下一步）；不得输出完整内部推理链。
+- `.logs/*.jsonl` 结构化运行日志保持独立，不因控制台播报样式调整而改变字段结构。
+
 ## 改动后最少测试集
 - 改 `novel_ledgers.py` 或 ledger 接线：`python -m unittest tests.test_novel_ledgers -v`
 - 改 `novel_outlines.py` 或 outline 接线：`python -m unittest tests.test_novel_outlines -v`

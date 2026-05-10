@@ -9,7 +9,7 @@
     {
       "name": "writer_agent",
       "role": "writer",
-      "status": "working"
+      "status": "idle"
     },
     {
       "name": "finalize_agent",

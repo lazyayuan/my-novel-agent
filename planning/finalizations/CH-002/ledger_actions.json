@@ -1,0 +1,217 @@
+{
+  "schema_version": 1,
+  "chapter_id": "CH-002",
+  "domain": "ledger",
+  "actions": [
+    {
+      "graph_refs": [
+        "EVT-002-01",
+        "EVT-002-12"
+      ],
+      "id": "DES-001",
+      "note": "CH-002：林暮晨从被动重逢转为主动返回咖啡店，章末认知'她们都给了他机会，而他一次都没有接住'使弥补欲望从模糊愧疚升级为具体行动驱力。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-01",
+        "EVT-002-03"
+      ],
+      "id": "DES-002",
+      "note": "CH-002：他在角落观察、注意到抹去心形、感受'安心与刺痛'并存——靠近与害怕的张力被具体化为行为细节。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-02",
+        "EVT-002-11"
+      ],
+      "id": "DES-003",
+      "note": "CH-002：苏晚晴抹去奶泡心形、对所有客人保持同一标准微笑、微信未通过好友——'假装无所谓'的证据层加厚。",
+      "op": "update"
+    },
+    {
+      "exposure_policy": {
+        "can_intensify": true,
+        "can_reveal": false,
+        "can_transform": true,
+        "can_use": true
+      },
+      "graph_refs": [
+        "EVT-002-06",
+        "EVT-002-07"
+      ],
+      "ledger": "desire",
+      "linked": {
+        "characters": [
+          "char_shen_tingyu",
+          "char_su_wanqing"
+        ],
+        "events": [
+          "EVT-002-06"
+        ]
+      },
+      "note": "CH-002：苏晚晴店内水彩画的笔触被林暮晨认出属于沈听雨风格，制造'两人之间有何关联'的新追读欲望。",
+      "op": "add",
+      "taboo": [
+        "不要在下章立刻揭示完整关联——至少再保留一个章节的悬念。"
+      ],
+      "title": "读者想知道沈听雨和苏晚晴之间有何关联",
+      "usage": [
+        "下一章可通过苏晚晴对画的微妙反应或林暮晨进一步追问来加压。"
+      ]
+    },
+    {
+      "exposure_policy": {
+        "can_intensify": true,
+        "can_reveal": false,
+        "can_transform": true,
+        "can_use": true
+      },
+      "graph_refs": [
+        "EVT-002-05"
+      ],
+      "ledger": "desire",
+      "linked": {
+        "characters": [
+          "char_shen_tingyu"
+        ],
+        "events": [
+          "EVT-002-05"
+        ]
+      },
+      "note": "CH-002：毕业场景揭示前半句'等到有一天你不再躲的时候——'，但后半句仍断裂，制造对完整内容的追读。",
+      "op": "add",
+      "taboo": [
+        "不要让第三方转述这句话的后半句——只有沈听雨本人可以说。"
+      ],
+      "title": "读者想知道沈听雨毕业那天那句断裂的话后半句是什么",
+      "usage": [
+        "可以在沈听雨正式出场时由她本人接上后半句，形成延迟满足。"
+      ]
+    },
+    {
+      "graph_refs": [
+        "EVT-002-08",
+        "EVT-002-09"
+      ],
+      "id": "COST-001",
+      "note": "CH-002：童年画作被父亲批评的记忆浮出水面——'表达会换来评判，评判就是伤害，不表达最安全'的防御逻辑被明确揭示，心理防线继续裂开。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-12"
+      ],
+      "id": "COST-003",
+      "note": "CH-002：章末林暮晨明确认知到'她们都给了他机会，而他一次都没有接住'，不行动的代价从隐性压力变为显性痛苦。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-06"
+      ],
+      "id": "INFO-002",
+      "note": "CH-002：水彩画的沈听雨风格线索加重了'电梯身影即沈听雨'的猜测权重，但尚未直接确认身份。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-08",
+        "EVT-002-09"
+      ],
+      "id": "INFO-003",
+      "note": "CH-002：童年被父亲批评画作的记忆揭示了回避模式的一个具体根源——'表达→评判→伤害→沉默'的回路，但深层全貌仍需继续挖掘。",
+      "op": "update"
+    },
+    {
+      "graph_refs": [
+        "EVT-002-05"
+      ],
+      "id": "INFO-004",
+      "note": "CH-002：毕业场景揭示前半句'等到有一天你不再躲的时候——'，等待时间、沉默回答均已给出，但完整话语仍缺后半段。",
+      "op": "update"
+    },
+    {
+      "exposure_policy": {
+        "can_intensify": true,
+        "can_reveal": false,
+        "can_transform": true,
+        "can_use": true
+      },
+      "graph_refs": [
+        "EVT-002-06",
+        "EVT-002-07"
+      ],
+      "ledger": "info_gap",
+      "linked": {
+        "characters": [
+          "char_shen_tingyu",
+          "char_su_wanqing"
+        ],
+        "events": [
+          "EVT-002-06"
+        ]
+      },
+      "note": "CH-002：林暮晨认出画风属于沈听雨，但无法解释为何挂在苏晚晴店里——制造苏沈关系的新信息缺口。",
+      "op": "add",
+      "title": "沈听雨的画为什么挂在苏晚晴的咖啡店里？",
+      "usage": [
+        "可作为苏晚晴和沈听雨共享过去的第一个可触摸线索，后续通过画作来历逐步展开。"
+      ]
+    },
+    {
+      "exposure_policy": {
+        "can_intensify": true,
+        "can_reveal": false,
+        "can_transform": true,
+        "can_use": true
+      },
+      "graph_refs": [
+        "EVT-002-04",
+        "EVT-002-05"
+      ],
+      "ledger": "info_gap",
+      "linked": {
+        "characters": [
+          "char_shen_tingyu"
+        ],
+        "events": [
+          "EVT-002-05"
+        ]
+      },
+      "note": "CH-002：林暮晨搜索沈听雨几乎无结果——无社交账号、无新闻、仅出现在旧名单和论文致谢中，强化'她在哪、在做什么'的信息缺口。",
+      "op": "add",
+      "title": "沈听雨这七年在哪里、做什么、为何几乎查不到踪迹？",
+      "usage": [
+        "为沈听雨正式出场前的信息真空加压，让每次微量揭示都更有分量。"
+      ]
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "planned": [
+      "update:DES-001",
+      "update:DES-002",
+      "update:DES-003",
+      "add:DES-004",
+      "add:DES-005",
+      "update:COST-001",
+      "update:COST-003",
+      "update:INFO-002",
+      "update:INFO-003",
+      "update:INFO-004",
+      "add:INFO-005",
+      "add:INFO-006"
+    ],
+    "created_ids": {
+      "0": "DES-004",
+      "1": "DES-005",
+      "2": "INFO-005",
+      "3": "INFO-006"
+    },
+    "warnings": [],
+    "errors": []
+  },
+  "updated_at": "2026-05-10T03:12:07Z"
+}

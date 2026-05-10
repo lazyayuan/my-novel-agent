@@ -105,6 +105,7 @@ PROMPTS = None
 HOOKS = None
 FINALIZATION = None
 LOGGER = None
+PROGRESS = None
 
 
 def safe_print_text(text: str):
@@ -120,6 +121,162 @@ def safe_print_text(text: str):
 def log_event(event: str, component: str, data=None):
     if LOGGER:
         LOGGER.log(event, component, data)
+
+
+_PROGRESS_SENSITIVE_RE = re.compile(
+    r"(api[_-]?key|token|password|secret|authorization|auth)",
+    re.IGNORECASE,
+)
+
+
+def _truncate_progress_text(text: str, max_chars: int) -> str:
+    raw = str(text or "").strip()
+    if max_chars <= 0:
+        max_chars = 120
+    if len(raw) <= max_chars:
+        return raw
+    overflow = len(raw) - max_chars
+    return raw[:max_chars] + f"... [truncated {overflow} chars; total={len(raw)}]"
+
+
+def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is_error: bool = False) -> dict:
+    sensitive_re = globals().get("_PROGRESS_SENSITIVE_RE")
+    if sensitive_re is None:
+        sensitive_re = re.compile(
+            r"(api[_-]?key|token|password|secret|authorization|auth)",
+            re.IGNORECASE,
+        )
+    clean_summary = sensitive_re.sub("[REDACTED]", str(summary or ""))
+    clean_next_step = sensitive_re.sub("[REDACTED]", str(next_step or ""))
+    clean_summary = " ".join(clean_summary.split())
+    clean_next_step = " ".join(clean_next_step.split())
+    if not is_error:
+        clean_summary = _truncate_progress_text(clean_summary, max_chars)
+        clean_next_step = _truncate_progress_text(clean_next_step, max_chars)
+    return {"summary": clean_summary, "next_step": clean_next_step}
+
+
+class ProgressReporter:
+    def __init__(
+        self,
+        *,
+        min_interval_sec: int = 20,
+        max_chars: int = 120,
+        now_fn=None,
+        emit_fn=None,
+    ):
+        self.min_interval_sec = max(0, int(min_interval_sec))
+        self.max_chars = max(32, int(max_chars))
+        self._now_fn = now_fn or time.time
+        self._emit_fn = emit_fn or safe_print_text
+        self.last_emit_ts = 0.0
+        self.last_message_hash = None
+
+    def emit(
+        self,
+        agent: str,
+        phase: str,
+        summary: str,
+        next_step: str,
+        *,
+        force: bool = False,
+        is_error: bool = False,
+        error_text: str = "",
+    ) -> bool:
+        payload = to_public_progress(
+            summary,
+            next_step,
+            max_chars=self.max_chars,
+            is_error=is_error,
+        )
+        line = f"[{agent}] {phase}: {payload['summary']} -> {payload['next_step']}"
+        if is_error and error_text:
+            line = line + "\n" + str(error_text)
+        msg_hash = hashlib.sha256(line.encode("utf-8")).hexdigest()
+        now = float(self._now_fn())
+        if not force and self.last_message_hash == msg_hash:
+            if now - self.last_emit_ts < self.min_interval_sec:
+                return False
+        self._emit_fn(line)
+        self.last_emit_ts = now
+        self.last_message_hash = msg_hash
+        return True
+
+
+def _render_todo_progress(output: str) -> str:
+    lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
+    done = sum(1 for line in lines if line.startswith("[x]"))
+    in_progress = sum(1 for line in lines if line.startswith("[>]"))
+    pending = sum(1 for line in lines if line.startswith("[ ]"))
+    if not lines:
+        return "已更新 0 项"
+    return f"已更新 {len(lines)} 项（完成 {done} / 进行中 {in_progress} / 待办 {pending}）"
+
+
+def _tool_progress_snapshot(tool_name: str, output, status: str) -> tuple:
+    if str(status) == "error":
+        return (
+            f"{tool_name} 执行失败",
+            "检查错误并调整下一步",
+            True,
+            str(output or ""),
+        )
+    if str(status) == "blocked":
+        return (
+            f"{tool_name} 已阻止",
+            "根据阻止原因调整工具输入",
+            True,
+            str(output or ""),
+        )
+    if str(tool_name) == "TodoWrite":
+        return (
+            "TodoWrite 已完成",
+            _render_todo_progress(output),
+            False,
+            "",
+        )
+    text = str(output or "").strip()
+    if not text:
+        return (
+            f"{tool_name} 已完成",
+            "继续执行后续步骤",
+            False,
+            "",
+        )
+    first_line = text.splitlines()[0].strip()
+    extra_line_count = max(0, len(text.splitlines()) - 1)
+    if extra_line_count:
+        first_line = f"{first_line} (+{extra_line_count} lines)"
+    return (
+        f"{tool_name} 已完成",
+        first_line,
+        False,
+        "",
+    )
+
+
+def emit_progress(
+    agent: str,
+    phase: str,
+    summary: str,
+    next_step: str,
+    *,
+    force: bool = False,
+    is_error: bool = False,
+    error_text: str = "",
+) -> bool:
+    reporter = globals().get("PROGRESS")
+    if reporter is None or not hasattr(reporter, "emit"):
+        return False
+    return reporter.emit(
+        agent=agent,
+        phase=phase,
+        summary=summary,
+        next_step=next_step,
+        force=force,
+        is_error=is_error,
+        error_text=error_text,
+    )
 
 
 def build_agent_log_context(
@@ -1151,6 +1308,17 @@ class TeammateManager:
         tool_output_log_fields_fn = globals().get("tool_output_log_fields")
         if not callable(tool_output_log_fields_fn):
             tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
+        progress_emit_fn = globals().get("emit_progress")
+        if not callable(progress_emit_fn):
+            progress_emit_fn = lambda *_args, **_kwargs: False
+        tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
+        if not callable(tool_progress_snapshot_fn):
+            tool_progress_snapshot_fn = lambda tool_name, output, status: (
+                f"{tool_name} 完成",
+                str(output or "")[:120],
+                str(status) != "ok",
+                str(output or ""),
+            )
         team_name = self.config["team_name"]
         prompt_name = self._prompt_name_for(name)
         fixed_teammate = is_fixed_teammate(name)
@@ -1170,6 +1338,7 @@ class TeammateManager:
         tool_error_count = 0
         rounds_without_todo = 0
         max_tool_errors = 5
+        started_emitted = False
         log_event(
             "agent_loop_start",
             "team",
@@ -1182,6 +1351,15 @@ class TeammateManager:
         )
         try:
             while True:
+                if not started_emitted:
+                    progress_emit_fn(
+                        name,
+                        "开始处理",
+                        "收到任务并进入执行循环",
+                        "先检查消息与上下文，再请求模型",
+                        force=True,
+                    )
+                    started_emitted = True
                 # -- WORK PHASE --
                 if not skip_work_once:
                     for _ in range(50):
@@ -1195,6 +1373,13 @@ class TeammateManager:
                         for msg in inbox:
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
+                                progress_emit_fn(
+                                    name,
+                                    "阻塞",
+                                    "收到关闭请求",
+                                    "停止当前 teammate 循环",
+                                    force=True,
+                                )
                                 log_event(
                                     "agent_shutdown",
                                     "team",
@@ -1207,6 +1392,13 @@ class TeammateManager:
                                 )
                                 return
                             messages.append({"role": "user", "content": json.dumps(msg)})
+                        if inbox:
+                            progress_emit_fn(
+                                name,
+                                "探查完成",
+                                f"已读取收件箱消息 {len(inbox)} 条",
+                                "合并上下文并准备请求模型",
+                            )
                         try:
                             sys_prompt = PROMPTS.build(
                                 prompt_name,
@@ -1229,6 +1421,12 @@ class TeammateManager:
                                     "tool_count": len(tools),
                                 },
                             )
+                            progress_emit_fn(
+                                name,
+                                "等待模型",
+                                "上下文已准备完成",
+                                "等待模型返回工具动作",
+                            )
                             response = client.messages.create(
                                 model=MODEL, system=sys_prompt, messages=messages,
                                 tools=tools, max_tokens=8000)
@@ -1245,6 +1443,15 @@ class TeammateManager:
                             )
                         except Exception as exc:
                             self._set_status(name, "shutdown")
+                            progress_emit_fn(
+                                name,
+                                "阻塞",
+                                "模型请求失败",
+                                "停止当前 teammate 循环",
+                                is_error=True,
+                                error_text=str(exc),
+                                force=True,
+                            )
                             log_event(
                                 "agent_loop_error",
                                 "team",
@@ -1258,6 +1465,12 @@ class TeammateManager:
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         if response.stop_reason != "tool_use":
+                            progress_emit_fn(
+                                name,
+                                "完成响应",
+                                "模型已返回非工具输出",
+                                "进入空闲等待下一条任务",
+                            )
                             break
                         results = []
                         idle_requested = False
@@ -1292,7 +1505,19 @@ class TeammateManager:
                                     **tool_output_log_fields_fn(block.name, output, status),
                                 },
                             )
-                            print(f"  [{name}] {block.name}: {str(output)[:120]}")
+                            summary, next_step, is_error, detail = tool_progress_snapshot_fn(
+                                block.name,
+                                output,
+                                status,
+                            )
+                            progress_emit_fn(
+                                name,
+                                "工具完成" if status == "ok" else "阻塞",
+                                summary,
+                                next_step,
+                                is_error=is_error,
+                                error_text=detail,
+                            )
                             tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
                             if status == "error":
                                 tool_result["is_error"] = True
@@ -1301,6 +1526,15 @@ class TeammateManager:
                                 used_todo = True
                             if tool_exc is not None and tool_error_count > max_tool_errors:
                                 self._set_status(name, "shutdown")
+                                progress_emit_fn(
+                                    name,
+                                    "阻塞",
+                                    f"{block.name} 连续失败超过阈值",
+                                    "停止当前 teammate 循环",
+                                    is_error=True,
+                                    error_text=str(tool_exc),
+                                    force=True,
+                                )
                                 log_event(
                                     "agent_loop_error",
                                     "team",
@@ -1337,6 +1571,12 @@ class TeammateManager:
                 # -- IDLE PHASE: poll for messages and unclaimed tasks --
                 self._set_status(name, "idle")
                 log_event("agent_idle_enter", "team", base_log_ctx)
+                progress_emit_fn(
+                    name,
+                    "等待任务",
+                    "进入 idle 轮询状态",
+                    "等待新消息或自动认领任务",
+                )
                 resume = False
                 resume_source = None
                 idle_waited = 0
@@ -1352,6 +1592,13 @@ class TeammateManager:
                         for msg in inbox:
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
+                                progress_emit_fn(
+                                    name,
+                                    "阻塞",
+                                    "idle 阶段收到关闭请求",
+                                    "停止当前 teammate 循环",
+                                    force=True,
+                                )
                                 log_event(
                                     "agent_shutdown",
                                     "team",
@@ -1398,6 +1645,13 @@ class TeammateManager:
                     if fixed_teammate:
                         continue
                     self._set_status(name, "shutdown")
+                    progress_emit_fn(
+                        name,
+                        "阻塞",
+                        "idle 超时且无新任务",
+                        "结束当前 teammate 会话",
+                        force=True,
+                    )
                     log_event(
                         "agent_shutdown",
                         "team",
@@ -1410,8 +1664,24 @@ class TeammateManager:
                     "team",
                     {**base_log_ctx, "resume_source": resume_source, "idle_waited_seconds": idle_waited},
                 )
+                progress_emit_fn(
+                    name,
+                    "恢复执行",
+                    f"idle 结束，来源={resume_source}",
+                    "继续处理已接收任务",
+                    force=True,
+                )
         except Exception as exc:
             self._set_status(name, "shutdown")
+            progress_emit_fn(
+                name,
+                "阻塞",
+                "teammate 循环异常",
+                "退出循环并等待人工处理",
+                is_error=True,
+                error_text=str(exc),
+                force=True,
+            )
             log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc)})
             log_event("agent_shutdown", "team", {**base_log_ctx, "reason": "loop_exception"})
             return
@@ -1663,6 +1933,12 @@ PROMPTS = PromptRuntime(
 HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
 LOGGER = RuntimeLogger.from_env(WORKDIR)
+PROGRESS = ProgressReporter(
+    min_interval_sec=20,
+    max_chars=120,
+    now_fn=time.time,
+    emit_fn=safe_print_text,
+)
 
 
 # === SECTION: agent_loop ===
@@ -1673,33 +1949,78 @@ def agent_loop(messages: list):
     tool_output_log_fields_fn = globals().get("tool_output_log_fields")
     if not callable(tool_output_log_fields_fn):
         tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
+    progress_emit_fn = globals().get("emit_progress")
+    if not callable(progress_emit_fn):
+        progress_emit_fn = lambda *_args, **_kwargs: False
+    tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
+    if not callable(tool_progress_snapshot_fn):
+        tool_progress_snapshot_fn = lambda name, output, status: (
+            f"{name} 完成",
+            str(output or "")[:120],
+            str(status) != "ok",
+            str(output or ""),
+        )
     rounds_without_todo = 0
     tool_error_count = 0
     max_tool_errors = 5
+    started_emitted = False
     while True:
+        if not started_emitted:
+            progress_emit_fn(
+                "lead",
+                "开始处理",
+                "收到新请求并进入执行循环",
+                "先整理上下文，再发起模型请求",
+                force=True,
+            )
+            started_emitted = True
         # s06: compression pipeline
         microcompact(messages)
         if estimate_tokens(messages) > TOKEN_THRESHOLD:
             print("[auto-compact triggered]")
             messages[:] = auto_compact(messages)
             log_event("auto_compact", "lead_loop", {"message_count": len(messages)})
+            progress_emit_fn(
+                "lead",
+                "上下文整理",
+                "触发自动压缩",
+                "继续处理最新请求",
+            )
         # s08: drain background notifications
         notifs = BG.drain()
         if notifs:
             txt = "\n".join(f"[bg:{n['task_id']}] {n['status']}: {n['result']}" for n in notifs)
             messages.append({"role": "user", "content": f"<background-results>\n{txt}\n</background-results>"})
             log_event("background_notifications", "lead_loop", {"count": len(notifs), "notifications": notifs})
+            progress_emit_fn(
+                "lead",
+                "探查完成",
+                f"已读取后台通知 {len(notifs)} 条",
+                "整理通知内容并继续执行",
+            )
         # s10: check lead inbox
         inbox = BUS.read_inbox("lead")
         if inbox:
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2)}</inbox>"})
             log_event("lead_inbox_messages", "lead_loop", {"count": len(inbox), "messages": inbox})
+            progress_emit_fn(
+                "lead",
+                "探查完成",
+                f"已读取收件箱消息 {len(inbox)} 条",
+                "合并消息后发起下一轮请求",
+            )
         # LLM call
         system_prompt = PROMPTS.build(
             "lead",
             agent_name="lead",
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
+        )
+        progress_emit_fn(
+            "lead",
+            "等待模型",
+            "上下文已准备完成",
+            "等待模型返回下一步动作",
         )
         lead_tool_schemas = lead_tools()
         log_event(
@@ -1730,6 +2051,12 @@ def agent_loop(messages: list):
         )
         messages.append({"role": "assistant", "content": response.content})
         if response.stop_reason != "tool_use":
+            progress_emit_fn(
+                "lead",
+                "完成响应",
+                "模型已返回非工具输出",
+                "结束当前轮次并返回结果",
+            )
             log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
             return
         # Tool execution
@@ -1774,6 +2101,19 @@ def agent_loop(messages: list):
                             "hook_notes": hook_notes,
                         },
                     )
+                    blocked_summary, blocked_next, blocked_is_error, blocked_detail = tool_progress_snapshot_fn(
+                        block.name,
+                        blocked_output,
+                        "blocked",
+                    )
+                    progress_emit_fn(
+                        "lead",
+                        "阻塞",
+                        blocked_summary,
+                        blocked_next,
+                        is_error=blocked_is_error,
+                        error_text=blocked_detail,
+                    )
                     continue
                 if block.name == "compress":
                     manual_compress = True
@@ -1797,8 +2137,19 @@ def agent_loop(messages: list):
                 )
                 if hook_notes:
                     output = str(output) + "\n" + "\n".join(hook_notes)
-                print(f"> {block.name}:")
-                print(str(output)[:200])
+                snapshot_summary, snapshot_next, snapshot_is_error, snapshot_detail = tool_progress_snapshot_fn(
+                    block.name,
+                    output,
+                    tool_status,
+                )
+                progress_emit_fn(
+                    "lead",
+                    "工具完成" if tool_status == "ok" else "阻塞",
+                    snapshot_summary,
+                    snapshot_next,
+                    is_error=snapshot_is_error,
+                    error_text=snapshot_detail,
+                )
                 tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
                 if tool_status == "error":
                     tool_result["is_error"] = True
@@ -1817,6 +2168,15 @@ def agent_loop(messages: list):
                 )
                 if tool_exc is not None and tool_error_count > max_tool_errors:
                     tool_error_limit_exceeded = True
+                    progress_emit_fn(
+                        "lead",
+                        "阻塞",
+                        f"{block.name} 连续失败超过阈值",
+                        "停止当前轮次并等待人工处理",
+                        is_error=True,
+                        error_text=str(tool_exc),
+                        force=True,
+                    )
                     log_event(
                         "agent_loop_error",
                         "lead_loop",
@@ -1854,6 +2214,13 @@ def agent_loop(messages: list):
             print("[manual compact]")
             messages[:] = auto_compact(messages)
             log_event("manual_compact", "lead_loop", {"message_count": len(messages)})
+            progress_emit_fn(
+                "lead",
+                "上下文整理",
+                "手动触发压缩",
+                "压缩完成后结束本轮",
+                force=True,
+            )
             return
 
 

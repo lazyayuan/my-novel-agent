@@ -6,7 +6,7 @@
 
 ## 总原则
 
-- 需要确认既有节点 ID、关系、时间线锚点、角色认知或账本映射时，先调用 `ask_graph_explorer`。
+- 需要确认既有节点 ID、关系、时间线锚点、角色认知或账本映射或者节点的元数据(包括节点的属性，节点存在的关系)时，先调用 `ask_graph_explorer`。
 - 每个事实型节点尽量带 `source_chapter`、`source_scene`、`source_quote`、`confidence`。
 - action 顺序必须先节点、后关系；先时间线锚点、后挂接场景和事件；先事实节点、后状态/认知/账本映射。
 - 不确定的客观事实不要写成 `Truth`；可写成 `Belief`、`Secret`、`InfoGap`，或放入 `warnings` 等待人工审阅。
