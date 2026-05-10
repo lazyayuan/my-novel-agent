@@ -65,7 +65,9 @@ class RunSubagentToolErrorRecoveryTests(unittest.TestCase):
                 "prompt_name": "subagent_explore",
                 "tool_names": ["bash"],
             },
+            "_subagent_effective_tool_names": lambda profile, _caller_name="": list(profile.get("tool_names", [])),
             "_subagent_tool_schema": lambda name: {"name": name},
+            "is_fixed_teammate": lambda _name: False,
             "run_bash": run_bash_impl,
             "run_read": lambda path, limit=None: "",
             "run_write": lambda path, content: "",
@@ -195,6 +197,85 @@ class RunSubagentToolErrorRecoveryTests(unittest.TestCase):
         self.assertEqual(1, len(summary_calls))
         self.assertTrue(summary_calls[0][0].startswith("subagent-"))
         self.assertEqual(1, len(end_scope_calls))
+
+    def test_subagent_stops_before_request_when_budget_would_be_exceeded(self):
+        client_obj = _FakeClient([])
+        events = []
+
+        def run_bash_impl(command: str):
+            return "ok"
+
+        globals_dict = self._base_globals(client_obj, run_bash_impl, events)
+        globals_dict["subagent_token_budget_for_profile"] = lambda _agent_role: 1200
+        globals_dict["observe_context_estimate"] = (
+            lambda *_args, **_kwargs: {"input_estimate": 500}
+        )
+        run_subagent = _load_run_subagent_func(globals_dict)
+
+        result = run_subagent("请执行任务", agent_type="Explore")
+
+        self.assertIn("budget exceeded", result.lower())
+        self.assertEqual(0, len(client_obj.messages.calls))
+
+    def test_subagent_clamps_max_tokens_to_remaining_budget(self):
+        client_obj = _FakeClient([_Response("end_turn", [_TextBlock("完成")])])
+        events = []
+
+        def run_bash_impl(command: str):
+            return "ok"
+
+        globals_dict = self._base_globals(client_obj, run_bash_impl, events)
+        globals_dict["subagent_token_budget_for_profile"] = lambda _agent_role: 6800
+        globals_dict["observe_context_estimate"] = (
+            lambda *_args, **_kwargs: {"input_estimate": 0}
+        )
+        run_subagent = _load_run_subagent_func(globals_dict)
+
+        run_subagent("请执行任务", agent_type="Explore")
+
+        self.assertEqual(1, len(client_obj.messages.calls))
+        self.assertEqual(6800, client_obj.messages.calls[0]["max_tokens"])
+
+    def test_fixed_teammate_delegated_write_uses_member_write_gate(self):
+        responses = [
+            _Response("tool_use", [_ToolUseBlock("tool-1", "write_file", {"path": "chapters/ch2.md", "content": "x"})]),
+            _Response("end_turn", [_TextBlock("完成")]),
+        ]
+        client_obj = _FakeClient(responses)
+        events = []
+        write_gate_calls = []
+
+        class _TeamStub:
+            config = {"team_name": "default"}
+
+            @staticmethod
+            def _write_file_for_member(name: str, path: str, content: str) -> str:
+                write_gate_calls.append((name, path, content))
+                return f"gated write {name}::{path}"
+
+            @staticmethod
+            def _edit_file_for_member(name: str, path: str, old_text: str, new_text: str) -> str:
+                return "gated edit"
+
+        globals_dict = self._base_globals(client_obj, lambda _cmd: "ok", events)
+        globals_dict["_subagent_profile"] = lambda _agent_type: {
+            "agent_role": "general-purpose",
+            "prompt_name": "subagent_general",
+            "tool_names": ["read_file", "write_file", "edit_file"],
+        }
+        globals_dict["is_fixed_teammate"] = lambda name: name == "plan_agent"
+        globals_dict["TEAM"] = _TeamStub()
+
+        def _unexpected_write(path: str, content: str):
+            raise AssertionError("run_write should not be called for fixed teammate delegated writes")
+
+        globals_dict["run_write"] = _unexpected_write
+        run_subagent = _load_run_subagent_func(globals_dict)
+
+        result = run_subagent("请执行任务", agent_type="general-purpose", caller_name="plan_agent")
+
+        self.assertEqual("完成", result)
+        self.assertEqual([("plan_agent", "chapters/ch2.md", "x")], write_gate_calls)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ sections:
   - core
   - read_file_sources
   - novel_outlines
+  - subagent_delegation
   - owned_tasking
   - tool_rules
 dynamic:

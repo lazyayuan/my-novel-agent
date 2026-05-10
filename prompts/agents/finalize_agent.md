@@ -3,6 +3,7 @@ name: finalize_agent
 sections:
   - core
   - read_file_sources
+  - subagent_delegation
   - novel_ledgers
   - owned_tasking
   - tool_rules

@@ -5,6 +5,7 @@ sections:
   - read_file_sources
   - novel_outlines
   - character_cards
+  - subagent_delegation
   - owned_tasking
   - tool_rules
 dynamic:

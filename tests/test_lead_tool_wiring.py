@@ -46,6 +46,25 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn("tools=lead_tool_schemas", source)
         self.assertNotIn("tools=TOOLS, max_tokens=8000,\n        )", source)
 
+    def test_generic_teammate_default_tools_include_task(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        default_tools_block = source.split("def _default_tool_names(self) -> list:", 1)[1].split(
+            "def _tool_schemas_by_name", 1
+        )[0]
+        self.assertIn('"task"', default_tools_block)
+
+    def test_teammate_task_dispatch_threads_caller_identity(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        dispatch_block = source.split("def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:", 1)[1].split(
+            "def _find_auto_claim_task", 1
+        )[0]
+        self.assertIn('if tool_name == "task":', dispatch_block)
+        self.assertIn("caller_name=name", dispatch_block)
+
     def test_graph_explorer_profile_reuses_subagent_loop(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -61,6 +80,15 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"get_graph_context"', profile_block)
         self.assertNotIn('"lookup_graph"', profile_block)
         self.assertNotIn('"read_file"', profile_block)
+
+    def test_non_graph_subagent_profiles_exclude_bash(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        explore_block = source.split('"Explore": {', 1)[1].split("},", 1)[0]
+        general_block = source.split('"general-purpose": {', 1)[1].split("},", 1)[0]
+        self.assertNotIn('"bash"', explore_block)
+        self.assertNotIn('"bash"', general_block)
 
     def test_graph_explorer_tools_are_not_exposed_in_global_tools_list(self):
         root = Path(__file__).resolve().parents[1]

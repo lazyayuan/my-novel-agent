@@ -421,6 +421,29 @@ Return JSON only.
         ):
             self.assertIn(marker, finalize_prompt)
 
+    def test_repository_subagent_delegation_section_inclusion_rules(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=repo_root / "prompts",
+            tools_provider=lambda ctx: [{"name": "task", "description": "delegate", "input_schema": {"properties": {}}}],
+            skills_provider=lambda: [],
+        )
+
+        section_marker = "`task` is the model-visible delegation tool"
+        plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
+        writer_prompt = runtime.build("writer_agent", agent_name="writer_agent", agent_role="writer")
+        finalize_prompt = runtime.build("finalize_agent", agent_name="finalize_agent", agent_role="finalizer")
+        teammate_prompt = runtime.build("teammate", agent_name="worker-1", agent_role="teammate")
+        lead_prompt = runtime.build("lead", agent_name="lead", agent_role="lead")
+
+        self.assertIn(section_marker, plan_prompt)
+        self.assertIn(section_marker, writer_prompt)
+        self.assertIn(section_marker, finalize_prompt)
+        self.assertIn(section_marker, teammate_prompt)
+        self.assertNotIn(section_marker, lead_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

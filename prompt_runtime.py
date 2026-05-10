@@ -60,6 +60,7 @@ class PromptRuntime:
         agent_name: str = "",
         agent_role: str = "",
         team_name: str = "",
+        runtime_context: dict | None = None,
     ) -> str:
         meta, body = self._load_agent(prompt_name)
         sections = meta.get("sections", [])
@@ -79,6 +80,9 @@ class PromptRuntime:
             "team_name": str(team_name),
             "current_date": datetime.date.today().isoformat(),
         }
+        if isinstance(runtime_context, dict):
+            for key, value in runtime_context.items():
+                context[str(key)] = value
 
         parts = []
         for section_name in sections:

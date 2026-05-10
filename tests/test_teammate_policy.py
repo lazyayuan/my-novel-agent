@@ -54,6 +54,7 @@ class TeammatePolicyTests(unittest.TestCase):
         }
 
         self.assertTrue(excluded.isdisjoint(lead_tools))
+        self.assertNotIn("task", lead_tools)
 
     def test_fixed_teammate_tools_exclude_bash(self):
         plan_tools = fixed_teammate_tool_names("plan_agent")
@@ -88,6 +89,9 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("write_file", plan_tools)
         self.assertIn("write_file", writer_tools)
         self.assertNotIn("write_file", finalize_tools)
+        self.assertIn("task", plan_tools)
+        self.assertIn("task", writer_tools)
+        self.assertIn("task", finalize_tools)
         self.assertNotIn("draft_chapter_finalization", finalize_tools)
         self.assertIn("write_ledger_finalization_draft", finalize_tools)
         self.assertIn("write_character_card_finalization_draft", finalize_tools)

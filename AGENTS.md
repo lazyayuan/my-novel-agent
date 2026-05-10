@@ -40,6 +40,10 @@ python s_full.py
   - `default_model` 命中 `models[].id`
   - `models[].id` 非空
   - `models[].context_window` 为正整数
+- 可选：`subagent_token_budgets`，用于按 profile 配置单次子代理预算。
+  - `default` 必填且为正整数
+  - 可选覆盖键：`Explore` / `general-purpose` / `graph_explorer`
+  - 不允许未知键
 - 可选：`ANTHROPIC_BASE_URL`（设置后会清理 `ANTHROPIC_AUTH_TOKEN`）。
 - 图谱配置：`NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `NEO4J_PROJECT_ID`
 - 日志配置：`NOVEL_AGENT_LOG` / `NOVEL_AGENT_LOG_MAX_CHARS`
@@ -107,6 +111,7 @@ python s_full.py
 ## 协作与工具边界
 - lead 仅是协调者：只拿只读上下文、`ask_graph_explorer`、任务板、队友通信、计划审批、`TodoWrite`、`load_skill`。
 - lead 禁止直接拿：shell、文件写、直接起子代理、后台命令、直接 teammate spawn、直接 claim task、idle、`graph_read_cypher`、任何故事状态写入工具。
+- 固定队友与通用队友可使用 `task` 做受控短期子代理委派；固定队友委派仍受原有写路径与任务归属边界限制。
 - 继续保持 `s_full.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
 - 改动若影响运行方式或行为约定，同步更新 `README.md`、`docs/architecture.md`、`docs/runbook.md`。
 

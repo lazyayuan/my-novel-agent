@@ -186,6 +186,18 @@ def context_window_for_model(model_id: str):
     return cfg.get("context_window")
 
 
+def subagent_token_budget_for_profile(agent_role: str):
+    runtime = globals().get("MODEL_RUNTIME")
+    if runtime is not None and hasattr(runtime, "subagent_token_budget"):
+        try:
+            budget = runtime.subagent_token_budget(str(agent_role))
+        except Exception:
+            budget = None
+        if isinstance(budget, int) and budget > 0:
+            return int(budget)
+    return None
+
+
 def observe_context_estimate(agent: str, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None) -> dict:
     active_scope = scope or current_usage_scope()
     if not active_scope:
@@ -931,12 +943,12 @@ def _subagent_profile(agent_type: str) -> dict:
         "Explore": {
             "prompt_name": "subagent_explore",
             "agent_role": "Explore",
-            "tool_names": ["bash", "read_file"],
+            "tool_names": ["read_file"],
         },
         "general-purpose": {
             "prompt_name": "subagent_general",
             "agent_role": "general-purpose",
-            "tool_names": ["bash", "read_file", "write_file", "edit_file"],
+            "tool_names": ["read_file", "write_file", "edit_file"],
         },
         "graph_explorer": {
             "prompt_name": "graph_explorer",
@@ -945,6 +957,19 @@ def _subagent_profile(agent_type: str) -> dict:
         },
     }
     return profiles.get(requested, profiles["Explore"])
+
+
+def _subagent_effective_tool_names(profile: dict, caller_name: str = "") -> list[str]:
+    tool_names = [str(name) for name in profile.get("tool_names", [])]
+    if str(profile.get("agent_role", "")) != "general-purpose":
+        return tool_names
+
+    caller = str(caller_name or "").strip()
+    if not caller or not is_fixed_teammate(caller):
+        return tool_names
+
+    allowed = set(fixed_teammate_tool_names(caller))
+    return [name for name in tool_names if name in allowed]
 
 
 def _subagent_profile_for_prompt_agent(agent_name: str):
@@ -960,7 +985,7 @@ def _subagent_profile_for_prompt_agent(agent_name: str):
     return _subagent_profile(key)
 
 
-def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
+def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = "") -> str:
     summarize_log_fn = globals().get("summarize_log_value")
     if not callable(summarize_log_fn):
         summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
@@ -988,18 +1013,53 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     snapshot_usage_fn = globals().get("snapshot_usage")
     if not callable(snapshot_usage_fn):
         snapshot_usage_fn = lambda _resp: {}
+    subagent_token_budget_fn = globals().get("subagent_token_budget_for_profile")
+    if not callable(subagent_token_budget_fn):
+        subagent_token_budget_fn = lambda _agent_role: None
+
+    def _token_int(value, default: int = 0) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return int(default)
+        return max(0, parsed)
+
     profile = _subagent_profile(agent_type)
     agent_role = str(profile["agent_role"])
     prompt_name = str(profile["prompt_name"])
-    sub_tools = [_subagent_tool_schema(name) for name in profile["tool_names"]]
+    caller = str(caller_name or "").strip()
+    caller_is_fixed = bool(caller and is_fixed_teammate(caller))
+    tool_names = _subagent_effective_tool_names(profile, caller)
+    sub_tools = [_subagent_tool_schema(name) for name in tool_names]
+
+    def _delegated_write(path: str, content: str) -> str:
+        if caller_is_fixed:
+            write_gate = getattr(globals().get("TEAM"), "_write_file_for_member", None)
+            if callable(write_gate):
+                return str(write_gate(caller, path, content))
+        return run_write(path, content)
+
+    def _delegated_edit(path: str, old_text: str, new_text: str) -> str:
+        if caller_is_fixed:
+            edit_gate = getattr(globals().get("TEAM"), "_edit_file_for_member", None)
+            if callable(edit_gate):
+                return str(edit_gate(caller, path, old_text, new_text))
+        return run_edit(path, old_text, new_text)
+
     sub_handlers = {
         "bash": lambda **kw: run_bash(kw["command"]),
         "read_file": lambda **kw: run_read(kw["path"], kw.get("limit")),
-        "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
-        "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
+        "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
+        "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_text"], kw["new_text"]),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
     }
     agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
+    budget_limit = subagent_token_budget_fn(agent_role)
+    if not isinstance(budget_limit, int) or budget_limit <= 0:
+        budget_limit = None
+    budget_used = 0
+    budget_block_message = ""
+    default_max_tokens = 8000
     usage_scope = begin_usage_scope_fn(agent_name)
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
     base_log_ctx = build_agent_log_context(
@@ -1008,6 +1068,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
         agent_type=agent_role,
         agent_run_id=agent_run_id,
         prompt_name=prompt_name,
+        caller_name=caller,
+        caller_is_fixed=caller_is_fixed,
     )
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
@@ -1017,16 +1079,44 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     log_event(
         "agent_loop_start",
         "subagent",
-        {**base_log_ctx, "tool_count": len(sub_tools), "max_rounds": 30},
+        {**base_log_ctx, "tool_count": len(sub_tools), "max_rounds": 30, "budget_limit": budget_limit},
     )
     try:
         for round_index in range(1, 31):
             round_log_ctx = {**base_log_ctx, "round_index": round_index}
+            request_max_tokens = default_max_tokens
+            if budget_limit is not None:
+                remaining_budget = max(0, int(budget_limit) - int(budget_used))
+                if remaining_budget <= 0:
+                    termination_reason = "budget_exhausted"
+                    budget_block_message = (
+                        f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}. "
+                        f"Stopped before another model request."
+                    )
+                    log_event(
+                        "subagent_budget_exceeded",
+                        "subagent",
+                        {
+                            **round_log_ctx,
+                            "budget_limit": budget_limit,
+                            "budget_used": budget_used,
+                            "remaining_budget": remaining_budget,
+                            "request_skipped": True,
+                        },
+                    )
+                    break
+                request_max_tokens = min(default_max_tokens, remaining_budget)
+
             system_prompt = PROMPTS.build(
                 prompt_name,
                 agent_name=agent_name,
                 agent_role=agent_role,
                 team_name=TEAM.config.get("team_name", "default"),
+                runtime_context={
+                    "subagent_caller_name": caller,
+                    "subagent_caller_is_fixed": caller_is_fixed,
+                    "subagent_requested_profile": agent_role,
+                },
             )
             log_event(
                 "model_request",
@@ -1039,6 +1129,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                     "recent_messages_meta": summarize_log_fn(sub_msgs[-2:]),
                     "system_prompt_len": len(system_prompt),
                     "tool_count": len(sub_tools),
+                    "max_tokens": request_max_tokens,
                 },
             )
             model_id = current_model_id_fn()
@@ -1046,21 +1137,45 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                 "system": system_prompt,
                 "messages": sub_msgs,
                 "tools": sub_tools,
-                "max_tokens": 8000,
+                "max_tokens": request_max_tokens,
             }
             estimate_meta = observe_context_estimate_fn(
                 agent_name,
                 model_id,
                 request_payload,
-                8000,
+                request_max_tokens,
                 scope=usage_scope,
             )
+            input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
+            if budget_limit is not None:
+                projected_budget = int(budget_used) + int(input_estimate) + int(request_max_tokens)
+                if projected_budget > int(budget_limit):
+                    termination_reason = "budget_exceeded"
+                    budget_block_message = (
+                        f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}, "
+                        f"next_input_estimate={input_estimate}, reserved_output={request_max_tokens}. "
+                        f"Request blocked before model call."
+                    )
+                    log_event(
+                        "subagent_budget_exceeded",
+                        "subagent",
+                        {
+                            **round_log_ctx,
+                            "budget_limit": budget_limit,
+                            "budget_used": budget_used,
+                            "next_input_estimate": input_estimate,
+                            "reserved_output": request_max_tokens,
+                            "request_skipped": True,
+                        },
+                    )
+                    break
+
             resp = client.messages.create(
                 model=model_id,
                 system=system_prompt,
                 messages=sub_msgs,
                 tools=sub_tools,
-                max_tokens=8000,
+                max_tokens=request_max_tokens,
             )
             usage_snapshot = snapshot_usage(resp)
             observe_context_actual_fn(
@@ -1081,6 +1196,12 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
                     "content": getattr(resp, "content", None),
                 },
             )
+            if budget_limit is not None:
+                usage_input = _token_int((usage_snapshot or {}).get("input_tokens"))
+                usage_output = _token_int((usage_snapshot or {}).get("output_tokens"))
+                consumed_input = usage_input if usage_input > 0 else input_estimate
+                consumed_output = usage_output if usage_output > 0 else int(request_max_tokens)
+                budget_used += int(consumed_input) + int(consumed_output)
             sub_msgs.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason != "tool_use":
                 termination_reason = "completed"
@@ -1149,8 +1270,16 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
         log_event(
             "agent_shutdown",
             "subagent",
-            {**base_log_ctx, "reason": termination_reason, "had_response": resp is not None},
+            {
+                **base_log_ctx,
+                "reason": termination_reason,
+                "had_response": resp is not None,
+                "budget_limit": budget_limit,
+                "budget_used": budget_used,
+            },
         )
+    if budget_block_message:
+        return budget_block_message
     if resp:
         return "".join(b.text for b in resp.content if hasattr(b, "text")) or "(no summary)"
     return "(subagent failed)"
@@ -1452,7 +1581,7 @@ class TeammateManager:
         return bool(thread and thread.is_alive())
 
     def _default_tool_names(self) -> list:
-        return ["bash", "read_file", "write_file", "edit_file", "send_message", "idle", "claim_task", "TodoWrite"]
+        return ["bash", "read_file", "write_file", "edit_file", "task", "send_message", "idle", "claim_task", "TodoWrite"]
 
     def _tool_schemas_by_name(self, tool_names: list) -> list:
         schema_map = {tool["name"]: tool for tool in TOOLS}
@@ -1569,6 +1698,18 @@ class TeammateManager:
             return f"Error: {name} does not have write_file permission"
         return run_write(path, content)
 
+    def _edit_file_for_member(self, name: str, path: str, old_text: str, new_text: str) -> str:
+        try:
+            target_path = safe_path(path)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        if not can_write_path(name, target_path, WORKDIR):
+            roots = fixed_teammate_write_roots(name)
+            if roots:
+                return f"Error: {name} may only write under: {', '.join(roots)}"
+            return f"Error: {name} does not have edit_file permission"
+        return run_edit(path, old_text, new_text)
+
     def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
         if tool_name == "send_message":
             return self.bus.send(name, tool_input["to"], tool_input["content"])
@@ -1584,6 +1725,19 @@ class TeammateManager:
             )
         if tool_name == "write_file":
             return self._write_file_for_member(name, tool_input["path"], tool_input["content"])
+        if tool_name == "edit_file":
+            return self._edit_file_for_member(
+                name,
+                tool_input["path"],
+                tool_input["old_text"],
+                tool_input["new_text"],
+            )
+        if tool_name == "task":
+            return run_subagent(
+                tool_input["prompt"],
+                tool_input.get("agent_type", "Explore"),
+                caller_name=name,
+            )
         handler = TOOL_HANDLERS.get(tool_name)
         if not handler:
             return f"Unknown tool: {tool_name}"
@@ -2107,7 +2261,7 @@ TOOL_HANDLERS = {
         kw.get("timeline_id", "TL-MAIN"),
     ),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
-    "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
+    "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore"), caller_name=kw.get("caller_name", "")),
     "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
         kw["question"],
         kw.get("current_chapter"),
@@ -2307,7 +2461,9 @@ def tools_for_prompt(context: dict = None) -> list:
         return lead_tools()
     subagent_profile = _subagent_profile_for_prompt_agent(agent_name)
     if subagent_profile:
-        return [_subagent_tool_schema(name) for name in subagent_profile["tool_names"]]
+        caller_name = str(ctx.get("subagent_caller_name", "")).strip()
+        tool_names = _subagent_effective_tool_names(subagent_profile, caller_name)
+        return [_subagent_tool_schema(name) for name in tool_names]
     if is_fixed_teammate(agent_name):
         return TEAM.tools_for_agent(agent_name)
     return TOOLS

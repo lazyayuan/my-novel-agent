@@ -42,6 +42,7 @@ class ModelRuntime:
         self._default_model_id = ""
         self._active_model_id = ""
         self._registry_raw: dict | None = None
+        self._subagent_token_budgets: dict[str, int] | None = None
         self.reload()
 
     def reload(self):
@@ -63,6 +64,7 @@ class ModelRuntime:
         self._active_model_id = fallback.id
         self._registry_raw = None
         self._has_registry = False
+        self._subagent_token_budgets = None
 
     def has_registry(self) -> bool:
         return self._has_registry
@@ -91,6 +93,18 @@ class ModelRuntime:
         for model_id in self._ordered_ids:
             rows.append(self.model_config(model_id))
         return rows
+
+    def subagent_token_budget(self, profile: str) -> int | None:
+        budgets = self._subagent_token_budgets
+        if not isinstance(budgets, dict):
+            return None
+        key = str(profile or "").strip()
+        if key in budgets:
+            return int(budgets[key])
+        default_budget = budgets.get("default")
+        if isinstance(default_budget, int):
+            return int(default_budget)
+        return None
 
     def switch_model(self, model_id: str):
         target = str(model_id or "").strip()
@@ -173,10 +187,43 @@ class ModelRuntime:
                 "config/models.json: 'default_model' must reference a model id from 'models'"
             )
 
+        budgets = self._parse_subagent_token_budgets(data.get("subagent_token_budgets"))
+
         self._models = models
         self._ordered_ids = ordered_ids
         self._default_model_id = default_model
         self._active_model_id = default_model
+        self._subagent_token_budgets = budgets
+
+    @staticmethod
+    def _parse_subagent_token_budgets(raw) -> dict[str, int] | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise ModelConfigError("config/models.json: 'subagent_token_budgets' must be an object")
+
+        allowed_keys = {"default", "Explore", "general-purpose", "graph_explorer"}
+        unknown_keys = sorted(str(key) for key in raw.keys() if str(key) not in allowed_keys)
+        if unknown_keys:
+            raise ModelConfigError(
+                "config/models.json: 'subagent_token_budgets' has unknown key(s): "
+                + ", ".join(unknown_keys)
+            )
+
+        if "default" not in raw:
+            raise ModelConfigError("config/models.json: 'subagent_token_budgets.default' is required")
+
+        budgets: dict[str, int] = {}
+        for key in ("default", "Explore", "general-purpose", "graph_explorer"):
+            if key not in raw:
+                continue
+            value = raw.get(key)
+            if not isinstance(value, int) or value <= 0:
+                raise ModelConfigError(
+                    f"config/models.json: 'subagent_token_budgets.{key}' must be a positive integer"
+                )
+            budgets[key] = int(value)
+        return budgets
 
     @staticmethod
     def _atomic_write_json(path: Path, payload: dict):

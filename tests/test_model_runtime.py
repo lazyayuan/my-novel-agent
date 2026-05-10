@@ -93,6 +93,63 @@ class ModelRuntimeTests(unittest.TestCase):
         self.assertEqual("model-a", runtime.active_model_id())
         self.assertEqual(before, config_path.read_text(encoding="utf-8"))
 
+    def test_loads_optional_subagent_token_budgets(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000},
+                ],
+                "subagent_token_budgets": {
+                    "default": 60000,
+                    "Explore": 30000,
+                    "general-purpose": 45000,
+                    "graph_explorer": 25000,
+                },
+            }
+        )
+
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+
+        self.assertEqual(30000, runtime.subagent_token_budget("Explore"))
+        self.assertEqual(45000, runtime.subagent_token_budget("general-purpose"))
+        self.assertEqual(25000, runtime.subagent_token_budget("graph_explorer"))
+        self.assertEqual(60000, runtime.subagent_token_budget("unknown"))
+
+    def test_omitted_subagent_token_budgets_returns_none(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000},
+                ],
+            }
+        )
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+        self.assertIsNone(runtime.subagent_token_budget("Explore"))
+        self.assertIsNone(runtime.subagent_token_budget("general-purpose"))
+        self.assertIsNone(runtime.subagent_token_budget("graph_explorer"))
+
+    def test_rejects_invalid_subagent_budget_config(self):
+        cases = [
+            {"Explore": 30000},
+            {"default": "60000"},
+            {"default": -1},
+            {"default": 60000, "explore": 30000},
+            {"default": 60000, "general-purpose": 0},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self._write_models(
+                    {
+                        "default_model": "model-a",
+                        "models": [{"id": "model-a", "context_window": 200000}],
+                        "subagent_token_budgets": payload,
+                    }
+                )
+                with self.assertRaises(ModelConfigError):
+                    ModelRuntime(self.root, env_model_id="fallback-model")
+
 
 if __name__ == "__main__":
     unittest.main()
