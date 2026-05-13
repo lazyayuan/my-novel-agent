@@ -56,6 +56,12 @@ from character_cards import validate_character_card_updates as preview_character
 from chapter_finalization import build_finalization_task_request
 from chapter_finalization import ChapterFinalizationError
 from chapter_finalization import ChapterFinalizationManager
+from context_compaction import CompactionDecision
+from context_compaction import decide_compaction_from_estimate
+from context_compaction import extract_summary_text
+from context_compaction import rule_compact_messages
+from context_compaction import shrink_summary_delta
+from context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
 from file_source_rules import validate_file_source_path
 from graph_seed import CHAPTER_1_GRAPH_SEED
@@ -196,6 +202,40 @@ def subagent_token_budget_for_profile(agent_role: str):
         if isinstance(budget, int) and budget > 0:
             return int(budget)
     return None
+
+
+def plan_context_compaction(*, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None):
+    active_scope = scope or current_usage_scope()
+    tracker = (active_scope or {}).get("tracker")
+    window = context_window_for_model(model_id)
+    if tracker is None or not hasattr(tracker, "estimate"):
+        return (
+            CompactionDecision(
+                tier=0,
+                projected_ratio=None,
+                estimated_input_tokens=0,
+                context_window=window if isinstance(window, int) and window > 0 else None,
+            ),
+            {},
+        )
+    try:
+        estimate = tracker.estimate(
+            payload,
+            model_id=str(model_id),
+            context_window=window if isinstance(window, int) and window > 0 else None,
+            max_output_tokens=int(max_output_tokens),
+        )
+    except Exception:
+        return (
+            CompactionDecision(
+                tier=0,
+                projected_ratio=None,
+                estimated_input_tokens=0,
+                context_window=window if isinstance(window, int) and window > 0 else None,
+            ),
+            {},
+        )
+    return decide_compaction_from_estimate(estimate, context_window=window), estimate
 
 
 def observe_context_estimate(agent: str, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None) -> dict:
@@ -1361,12 +1401,27 @@ def auto_compact(messages: list) -> list:
     snapshot_usage_fn = globals().get("snapshot_usage")
     if not callable(snapshot_usage_fn):
         snapshot_usage_fn = lambda _resp: {}
+    rule_compact_messages_fn = globals().get("rule_compact_messages")
+    if not callable(rule_compact_messages_fn):
+        rule_compact_messages_fn = lambda msgs, **_kwargs: {"messages": list(msgs), "changed": False, "tier": 2, "stats": {}}
+    split_messages_for_summary_fn = globals().get("split_messages_for_summary")
+    if not callable(split_messages_for_summary_fn):
+        split_messages_for_summary_fn = lambda msgs, **_kwargs: (
+            list(msgs[:-8]),
+            list(msgs[-8:]),
+            max(0, len(msgs) - 8),
+        )
+    extract_summary_text_fn = globals().get("extract_summary_text")
+    if not callable(extract_summary_text_fn):
+        extract_summary_text_fn = lambda text: str(text or "").strip()
+    shrink_summary_delta_fn = globals().get("shrink_summary_delta")
+    if not callable(shrink_summary_delta_fn):
+        shrink_summary_delta_fn = lambda msgs: list(msgs[max(0, len(msgs) // 2):])
     TRANSCRIPT_DIR.mkdir(exist_ok=True)
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
     with open(path, "w", encoding="utf-8") as f:
         for msg in messages:
             f.write(json.dumps(msg, default=str) + "\n")
-    conv_text = json.dumps(messages, default=str)[-80000:]
     usage_scope = current_usage_scope_fn()
     standalone_scope = False
     if usage_scope is None:
@@ -1374,37 +1429,94 @@ def auto_compact(messages: list) -> list:
         standalone_scope = True
     scope_agent = str((usage_scope or {}).get("agent") or "compact")
     model_id = current_model_id_fn()
-    request_payload = {
-        "messages": [{"role": "user", "content": f"Summarize for continuity:\n{conv_text}"}],
-        "max_tokens": 2000,
-    }
-    estimate_meta = observe_context_estimate_fn(
-        scope_agent,
-        model_id,
-        request_payload,
-        2000,
-        scope=usage_scope,
+    rule_result = rule_compact_messages_fn(
+        messages,
+        tier=2,
+        protected_tail_messages=8,
     )
-    resp = client.messages.create(
-        model=model_id,
-        messages=[{"role": "user", "content": f"Summarize for continuity:\n{conv_text}"}],
-        max_tokens=2000,
+    source_messages = list(getattr(rule_result, "messages", None) or rule_result.get("messages") or list(messages))
+    summary_delta, protected_tail, _protected_start = split_messages_for_summary_fn(
+        source_messages,
+        protected_tail_messages=8,
     )
-    usage_snapshot = snapshot_usage_fn(resp)
-    observe_context_actual_fn(
-        scope_agent,
-        model_id,
-        int(estimate_meta.get("payload_units") or 1),
-        usage_snapshot,
-        scope=usage_scope,
-    )
-    if standalone_scope:
-        emit_token_summary_fn(scope_agent, model_id, scope=usage_scope)
-        end_usage_scope_fn(usage_scope)
-    summary = resp.content[0].text
-    return [
-        {"role": "user", "content": f"[Compressed. Transcript: {path}]\n{summary}"},
-    ]
+    if not summary_delta:
+        if standalone_scope:
+            emit_token_summary_fn(scope_agent, model_id, scope=usage_scope)
+            end_usage_scope_fn(usage_scope)
+        return source_messages
+
+    summary_messages = list(summary_delta)
+    response = None
+    last_exc = None
+    max_attempts = 3
+    try:
+        for attempt in range(max_attempts):
+            old_history_text = json.dumps(summary_messages, ensure_ascii=False, default=str)
+            summary_prompt = (
+                "You are compacting a novel-agent session.\n\n"
+                "Write private reasoning in <analysis>. It will be discarded.\n"
+                "Write only durable handoff state in <summary>. The summary will replace old context.\n\n"
+                "Rules:\n"
+                "- Preserve all non-tool user instructions exactly unless they are extremely long.\n"
+                "- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n"
+                "- Do not turn unknown graph evidence into facts.\n"
+                "- Do not invent node IDs, ledger IDs, chapter IDs, scene IDs, or timeline facts.\n"
+                "- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, graph_refs, warnings.\n"
+                "- For outline and character-card facts, include only what affects the current work.\n"
+                "- Prefer current authoritative story sources over old assistant narration.\n"
+                "- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n"
+                "- Treat ask_graph_explorer output as expensive graph evidence that should be preserved.\n"
+                "- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.\n"
+                "- The protected tail will be appended after this summary, so do not repeat it verbatim.\n\n"
+                "<old_history>\n"
+                f"{old_history_text}\n"
+                "</old_history>"
+            )
+            request_message = {"role": "user", "content": summary_prompt}
+            request_payload = {
+                "messages": [request_message],
+                "max_tokens": 2000,
+            }
+            estimate_meta = observe_context_estimate_fn(
+                scope_agent,
+                model_id,
+                request_payload,
+                2000,
+                scope=usage_scope,
+            )
+            try:
+                response = client.messages.create(
+                    model=model_id,
+                    messages=[request_message],
+                    max_tokens=2000,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_attempts - 1 or len(summary_messages) <= 1:
+                    raise
+                summary_messages = shrink_summary_delta_fn(summary_messages)
+                continue
+            usage_snapshot = snapshot_usage_fn(response)
+            observe_context_actual_fn(
+                scope_agent,
+                model_id,
+                int(estimate_meta.get("payload_units") or 1),
+                usage_snapshot,
+                scope=usage_scope,
+            )
+            raw_text = "".join(block.text for block in getattr(response, "content", []) if hasattr(block, "text"))
+            summary = extract_summary_text_fn(raw_text)
+            return [
+                {"role": "user", "content": f"<compressed_context>{summary}</compressed_context>"},
+                *protected_tail,
+            ]
+        if last_exc is not None:
+            raise last_exc
+        return source_messages
+    finally:
+        if standalone_scope:
+            emit_token_summary_fn(scope_agent, model_id, scope=usage_scope)
+            end_usage_scope_fn(usage_scope)
 
 
 # === SECTION: file_tasks (s07) ===
@@ -1778,6 +1890,13 @@ class TeammateManager:
         progress_emit_fn = globals().get("emit_progress")
         if not callable(progress_emit_fn):
             progress_emit_fn = lambda *_args, **_kwargs: False
+        plan_context_compaction_fn = globals().get("plan_context_compaction")
+        if not callable(plan_context_compaction_fn):
+            plan_context_compaction_fn = lambda **_kwargs: (
+                {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
+                {},
+            )
+        rule_compact_messages_fn = globals().get("rule_compact_messages")
         tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
         if not callable(tool_progress_snapshot_fn):
             tool_progress_snapshot_fn = lambda tool_name, output, status: (
@@ -1786,6 +1905,17 @@ class TeammateManager:
                 str(status) != "ok",
                 str(output or ""),
             )
+
+        def decision_value(decision, key: str, default=None):
+            if isinstance(decision, dict):
+                return decision.get(key, default)
+            return getattr(decision, key, default)
+
+        def result_value(result, key: str, default=None):
+            if isinstance(result, dict):
+                return result.get(key, default)
+            return getattr(result, key, default)
+
         team_name = self.config["team_name"]
         prompt_name = self._prompt_name_for(name)
         fixed_teammate = is_fixed_teammate(name)
@@ -1805,6 +1935,8 @@ class TeammateManager:
         tool_error_count = 0
         rounds_without_todo = 0
         max_tool_errors = 5
+        auto_tier3_failures = 0
+        auto_tier3_disabled = False
         started_emitted = False
         usage_scope = begin_usage_scope_fn(name)
         usage_scope_closed = False
@@ -1920,6 +2052,143 @@ class TeammateManager:
                                 "tools": tools,
                                 "max_tokens": 8000,
                             }
+                            if fixed_teammate:
+                                compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
+                                    model_id=model_id,
+                                    payload=request_payload,
+                                    max_output_tokens=8000,
+                                    scope=usage_scope,
+                                )
+                                requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
+                                if requested_tier >= 3 and not auto_tier3_disabled:
+                                    try:
+                                        compacted_messages = auto_compact(messages)
+                                    except Exception as exc:
+                                        auto_tier3_failures += 1
+                                        if auto_tier3_failures >= 3:
+                                            auto_tier3_disabled = True
+                                        log_event(
+                                            "context_compaction",
+                                            "team",
+                                            {
+                                                **round_log_ctx,
+                                                "agent": name,
+                                                "tier": 3,
+                                                "requested_tier": requested_tier,
+                                                "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                                "error": str(exc),
+                                                "summary_called": True,
+                                                "changed": False,
+                                                "circuit_open": auto_tier3_disabled,
+                                                "consecutive_failures": auto_tier3_failures,
+                                            },
+                                        )
+                                        progress_emit_fn(
+                                            name,
+                                            "上下文整理",
+                                            f"Tier 3 摘要压缩失败 {auto_tier3_failures} 次",
+                                            "保留原上下文并继续请求模型",
+                                            is_error=True,
+                                            error_text=str(exc),
+                                        )
+                                    else:
+                                        auto_tier3_failures = 0
+                                        if compacted_messages != messages:
+                                            messages[:] = list(compacted_messages)
+                                            request_payload = {
+                                                "system": sys_prompt,
+                                                "messages": messages,
+                                                "tools": tools,
+                                                "max_tokens": 8000,
+                                            }
+                                            _, after_compaction_estimate = plan_context_compaction_fn(
+                                                model_id=model_id,
+                                                payload=request_payload,
+                                                max_output_tokens=8000,
+                                                scope=usage_scope,
+                                            )
+                                            log_event(
+                                                "context_compaction",
+                                                "team",
+                                                {
+                                                    **round_log_ctx,
+                                                    "agent": name,
+                                                    "tier": 3,
+                                                    "requested_tier": requested_tier,
+                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                                    "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                                                    "summary_called": True,
+                                                    "circuit_open": False,
+                                                },
+                                            )
+                                            progress_emit_fn(
+                                                name,
+                                                "上下文整理",
+                                                "Tier 3 已生成结构化 handoff 摘要",
+                                                "继续请求模型",
+                                            )
+                                applied_tier = min(requested_tier, 2)
+                                if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
+                                    try:
+                                        compaction_result = rule_compact_messages_fn(
+                                            messages,
+                                            tier=applied_tier,
+                                            protected_tail_messages=8,
+                                        )
+                                    except Exception as exc:
+                                        log_event(
+                                            "context_compaction",
+                                            "team",
+                                            {
+                                                **round_log_ctx,
+                                                "agent": name,
+                                                "tier": applied_tier,
+                                                "requested_tier": requested_tier,
+                                                "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                                "error": str(exc),
+                                                "summary_called": False,
+                                                "changed": False,
+                                            },
+                                        )
+                                    else:
+                                        if bool(result_value(compaction_result, "changed", False)):
+                                            messages[:] = list(result_value(compaction_result, "messages", messages))
+                                            stats = dict(result_value(compaction_result, "stats", {}) or {})
+                                            request_payload = {
+                                                "system": sys_prompt,
+                                                "messages": messages,
+                                                "tools": tools,
+                                                "max_tokens": 8000,
+                                            }
+                                            _, after_compaction_estimate = plan_context_compaction_fn(
+                                                model_id=model_id,
+                                                payload=request_payload,
+                                                max_output_tokens=8000,
+                                                scope=usage_scope,
+                                            )
+                                            graph_hits = int(stats.get("graph_evidence_preserved") or 0)
+                                            log_event(
+                                                "context_compaction",
+                                                "team",
+                                                {
+                                                    **round_log_ctx,
+                                                    "agent": name,
+                                                    "tier": applied_tier,
+                                                    "requested_tier": requested_tier,
+                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                                    "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                                                    "summary_called": False,
+                                                    **stats,
+                                                },
+                                            )
+                                            progress_emit_fn(
+                                                name,
+                                                "上下文整理",
+                                                f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
+                                                "继续请求模型",
+                                            )
                             estimate_meta = observe_context_estimate_fn(
                                 name,
                                 model_id,
@@ -2515,6 +2784,13 @@ def agent_loop(messages: list):
     progress_emit_fn = globals().get("emit_progress")
     if not callable(progress_emit_fn):
         progress_emit_fn = lambda *_args, **_kwargs: False
+    plan_context_compaction_fn = globals().get("plan_context_compaction")
+    if not callable(plan_context_compaction_fn):
+        plan_context_compaction_fn = lambda **_kwargs: (
+            {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
+            {},
+        )
+    rule_compact_messages_fn = globals().get("rule_compact_messages")
     tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
     if not callable(tool_progress_snapshot_fn):
         tool_progress_snapshot_fn = lambda name, output, status: (
@@ -2523,6 +2799,17 @@ def agent_loop(messages: list):
             str(status) != "ok",
             str(output or ""),
         )
+
+    def decision_value(decision, key: str, default=None):
+        if isinstance(decision, dict):
+            return decision.get(key, default)
+        return getattr(decision, key, default)
+
+    def result_value(result, key: str, default=None):
+        if isinstance(result, dict):
+            return result.get(key, default)
+        return getattr(result, key, default)
+
     usage_scope = begin_usage_scope_fn("lead")
     usage_scope_closed = False
 
@@ -2537,6 +2824,8 @@ def agent_loop(messages: list):
     rounds_without_todo = 0
     tool_error_count = 0
     max_tool_errors = 5
+    auto_tier3_failures = 0
+    auto_tier3_disabled = False
     started_emitted = False
     while True:
         if not started_emitted:
@@ -2548,18 +2837,6 @@ def agent_loop(messages: list):
                 force=True,
             )
             started_emitted = True
-        # s06: compression pipeline
-        microcompact(messages)
-        if estimate_tokens(messages) > TOKEN_THRESHOLD:
-            print("[auto-compact triggered]")
-            messages[:] = auto_compact(messages)
-            log_event("auto_compact", "lead_loop", {"message_count": len(messages)})
-            progress_emit_fn(
-                "lead",
-                "上下文整理",
-                "触发自动压缩",
-                "继续处理最新请求",
-            )
         # s08: drain background notifications
         notifs = BG.drain()
         if notifs:
@@ -2616,6 +2893,138 @@ def agent_loop(messages: list):
             "tools": lead_tool_schemas,
             "max_tokens": 8000,
         }
+        compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
+            model_id=model_id,
+            payload=request_payload,
+            max_output_tokens=8000,
+            scope=usage_scope,
+        )
+        requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
+        if requested_tier >= 3 and not auto_tier3_disabled:
+            try:
+                compacted_messages = auto_compact(messages)
+            except Exception as exc:
+                auto_tier3_failures += 1
+                if auto_tier3_failures >= 3:
+                    auto_tier3_disabled = True
+                log_event(
+                    "context_compaction",
+                    "lead_loop",
+                    {
+                        "agent": "lead",
+                        "tier": 3,
+                        "requested_tier": requested_tier,
+                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                        "error": str(exc),
+                        "summary_called": True,
+                        "changed": False,
+                        "circuit_open": auto_tier3_disabled,
+                        "consecutive_failures": auto_tier3_failures,
+                    },
+                )
+                progress_emit_fn(
+                    "lead",
+                    "上下文整理",
+                    f"Tier 3 摘要压缩失败 {auto_tier3_failures} 次",
+                    "保留原上下文并继续请求模型",
+                    is_error=True,
+                    error_text=str(exc),
+                )
+            else:
+                auto_tier3_failures = 0
+                if compacted_messages != messages:
+                    messages[:] = list(compacted_messages)
+                    request_payload = {
+                        "system": system_prompt,
+                        "messages": messages,
+                        "tools": lead_tool_schemas,
+                        "max_tokens": 8000,
+                    }
+                    _, after_compaction_estimate = plan_context_compaction_fn(
+                        model_id=model_id,
+                        payload=request_payload,
+                        max_output_tokens=8000,
+                        scope=usage_scope,
+                    )
+                    log_event(
+                        "context_compaction",
+                        "lead_loop",
+                        {
+                            "agent": "lead",
+                            "tier": 3,
+                            "requested_tier": requested_tier,
+                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                            "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                            "summary_called": True,
+                            "circuit_open": False,
+                        },
+                    )
+                    progress_emit_fn(
+                        "lead",
+                        "上下文整理",
+                        "Tier 3 已生成结构化 handoff 摘要",
+                        "继续请求模型",
+                    )
+        applied_tier = min(requested_tier, 2)
+        if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
+            try:
+                compaction_result = rule_compact_messages_fn(
+                    messages,
+                    tier=applied_tier,
+                    protected_tail_messages=8,
+                )
+            except Exception as exc:
+                log_event(
+                    "context_compaction",
+                    "lead_loop",
+                    {
+                        "agent": "lead",
+                        "tier": applied_tier,
+                        "requested_tier": requested_tier,
+                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                        "error": str(exc),
+                        "summary_called": False,
+                        "changed": False,
+                    },
+                )
+            else:
+                if bool(result_value(compaction_result, "changed", False)):
+                    messages[:] = list(result_value(compaction_result, "messages", messages))
+                    stats = dict(result_value(compaction_result, "stats", {}) or {})
+                    request_payload = {
+                        "system": system_prompt,
+                        "messages": messages,
+                        "tools": lead_tool_schemas,
+                        "max_tokens": 8000,
+                    }
+                    _, after_compaction_estimate = plan_context_compaction_fn(
+                        model_id=model_id,
+                        payload=request_payload,
+                        max_output_tokens=8000,
+                        scope=usage_scope,
+                    )
+                    graph_hits = int(stats.get("graph_evidence_preserved") or 0)
+                    log_event(
+                        "context_compaction",
+                        "lead_loop",
+                        {
+                            "agent": "lead",
+                            "tier": applied_tier,
+                            "requested_tier": requested_tier,
+                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                            "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                            "summary_called": False,
+                            **stats,
+                        },
+                    )
+                    progress_emit_fn(
+                        "lead",
+                        "上下文整理",
+                        f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
+                        "继续请求模型",
+                    )
         estimate_meta = observe_context_estimate_fn(
             "lead",
             model_id,
@@ -2810,15 +3219,28 @@ def agent_loop(messages: list):
         # s06: manual compress
         if manual_compress:
             print("[manual compact]")
-            messages[:] = auto_compact(messages)
-            log_event("manual_compact", "lead_loop", {"message_count": len(messages)})
-            progress_emit_fn(
-                "lead",
-                "上下文整理",
-                "手动触发压缩",
-                "压缩完成后结束本轮",
-                force=True,
-            )
+            try:
+                messages[:] = auto_compact(messages)
+            except Exception as exc:
+                log_event("manual_compact_error", "lead_loop", {"error": str(exc), "message_count": len(messages)})
+                progress_emit_fn(
+                    "lead",
+                    "阻塞",
+                    "手动压缩失败",
+                    "保留原上下文并结束本轮",
+                    is_error=True,
+                    error_text=str(exc),
+                    force=True,
+                )
+            else:
+                log_event("manual_compact", "lead_loop", {"message_count": len(messages)})
+                progress_emit_fn(
+                    "lead",
+                    "上下文整理",
+                    "手动触发 Tier 3 压缩",
+                    "压缩完成后结束本轮",
+                    force=True,
+                )
             close_usage_scope()
             return
 
@@ -2867,7 +3289,10 @@ if __name__ == "__main__":
         if query.strip() == "/compact":
             if history:
                 print("[manual compact via /compact]")
-                history[:] = auto_compact(history)
+                try:
+                    history[:] = auto_compact(history)
+                except Exception as exc:
+                    safe_print_text(f"/compact failed: {exc}")
             log_event("repl_command", "repl", {"command": "/compact", "history_len": len(history)})
             continue
         if query.strip() == "/tasks":

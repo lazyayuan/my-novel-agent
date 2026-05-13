@@ -152,6 +152,7 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```
 
 ## OpenSpec 约束（精简）
+- 先落盘openspec文档再开始实现 而不是先实现再落盘openspec文档
 - 只要是“行为变更”，先读对应 `openspec/changes/<change-id>/` 的 proposal/design/spec/tasks。
 - 对 ledger / graph / prompt-hook / finalization / runtime logging / outline / character-card / lead-policy / graph-explorer 的“实质行为改动”，必须同步更新对应 OpenSpec，避免规范漂移。
 

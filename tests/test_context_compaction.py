@@ -1,0 +1,176 @@
+import unittest
+
+
+class _ToolUseBlock:
+    def __init__(self, block_id: str, name: str, tool_input: dict):
+        self.type = "tool_use"
+        self.id = block_id
+        self.name = name
+        self.input = tool_input
+
+
+class ContextCompactionTests(unittest.TestCase):
+    def test_extract_summary_text_discards_analysis(self):
+        from context_compaction import extract_summary_text
+
+        raw = "<analysis>private</analysis>\n<summary>保留这段</summary>"
+
+        self.assertEqual("保留这段", extract_summary_text(raw))
+
+    def test_decide_compaction_uses_projected_ratio_thresholds(self):
+        from context_compaction import decide_compaction_from_estimate
+
+        self.assertEqual(
+            0,
+            decide_compaction_from_estimate(
+                {"input_estimate": 1000, "projected_ratio": None},
+                context_window=None,
+            ).tier,
+        )
+        self.assertEqual(
+            1,
+            decide_compaction_from_estimate(
+                {"input_estimate": 1000, "projected_ratio": 0.60},
+                context_window=200000,
+            ).tier,
+        )
+        self.assertEqual(
+            2,
+            decide_compaction_from_estimate(
+                {"input_estimate": 1000, "projected_ratio": 0.80},
+                context_window=200000,
+            ).tier,
+        )
+        self.assertEqual(
+            3,
+            decide_compaction_from_estimate(
+                {"input_estimate": 1000, "projected_ratio": 0.95},
+                context_window=200000,
+            ).tier,
+        )
+
+    def test_read_file_result_is_replaced_with_reread_placeholder(self):
+        from context_compaction import rule_compact_messages
+
+        messages = [
+            {"role": "user", "content": "请读取章节"},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "read_file", {"path": "chapters/chapter_2.md"})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "A" * 200}]},
+            {"role": "user", "content": "继续"},
+        ]
+
+        result = rule_compact_messages(
+            messages,
+            tier=1,
+            protected_tail_messages=1,
+            protected_tail_input_tokens=0,
+        )
+
+        self.assertTrue(result.changed)
+        self.assertEqual(
+            "[read_file compacted: path=chapters/chapter_2.md, chars=200; reread if exact text is needed]",
+            result.messages[2]["content"][0]["content"],
+        )
+
+    def test_story_source_results_use_parameter_placeholders(self):
+        from context_compaction import rule_compact_messages
+
+        messages = [
+            {"role": "user", "content": "准备故事状态"},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_outline_brief", {"current_chapter": "CH-002", "current_volume": "VOL-001", "recent_chapter_count": 10})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "outline data"}]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-2", "get_ledger_brief", {"current_chapter": "CH-002", "include_locked": True, "max_items_per_type": 10})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "ledger data"}]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-3", "get_character_cards", {"character_ids": ["char_lin_muchen", "char_su_wanqing"]})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-3", "content": "card data"}]},
+            {"role": "user", "content": "继续当前工作"},
+        ]
+
+        result = rule_compact_messages(
+            messages,
+            tier=1,
+            protected_tail_messages=1,
+            protected_tail_input_tokens=0,
+        )
+
+        self.assertEqual(
+            "[outline_brief compacted: current_chapter=CH-002, current_volume=VOL-001, recent_chapter_count=10; rerun get_outline_brief if needed]",
+            result.messages[2]["content"][0]["content"],
+        )
+        self.assertEqual(
+            "[ledger_brief compacted: current_chapter=CH-002, ledger_types=all, include_locked=true, max_items_per_type=10; rerun get_ledger_brief if needed]",
+            result.messages[4]["content"][0]["content"],
+        )
+        self.assertEqual(
+            "[character_cards compacted: character_ids=char_lin_muchen,char_su_wanqing; rerun get_character_cards if needed]",
+            result.messages[6]["content"][0]["content"],
+        )
+
+    def test_graph_evidence_and_coordination_results_are_preserved(self):
+        from context_compaction import rule_compact_messages
+
+        messages = [
+            {"role": "user", "content": "查图并更新进度"},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "ask_graph_explorer", {"question": "谁知道真相？"})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "graph-confirmed: ..."}]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-2", "TodoWrite", {"items": [{"content": "补图谱"}]})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "todo updated"}]},
+            {"role": "user", "content": "继续"},
+        ]
+
+        result = rule_compact_messages(
+            messages,
+            tier=2,
+            protected_tail_messages=1,
+            protected_tail_input_tokens=0,
+        )
+
+        self.assertEqual("graph-confirmed: ...", result.messages[2]["content"][0]["content"])
+        self.assertEqual("todo updated", result.messages[4]["content"][0]["content"])
+
+    def test_user_messages_are_preserved_and_old_assistant_text_is_truncated(self):
+        from context_compaction import rule_compact_messages
+
+        assistant_text = "旧说明" * 40
+        messages = [
+            {"role": "user", "content": "这是用户原始要求，不能改写。"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "继续"},
+        ]
+
+        result = rule_compact_messages(
+            messages,
+            tier=2,
+            protected_tail_messages=1,
+            protected_tail_input_tokens=0,
+        )
+
+        self.assertEqual("这是用户原始要求，不能改写。", result.messages[0]["content"])
+        self.assertEqual(
+            assistant_text[:50] + f"... [truncated; original_chars={len(assistant_text)}]",
+            result.messages[1]["content"],
+        )
+
+    def test_protected_tail_keeps_tool_use_and_tool_result_together(self):
+        from context_compaction import rule_compact_messages
+
+        messages = [
+            {"role": "user", "content": "开始"},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "read_file", {"path": "chapters/chapter_2.md"})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "A" * 200}]},
+        ]
+
+        result = rule_compact_messages(
+            messages,
+            tier=1,
+            protected_tail_messages=1,
+            protected_tail_input_tokens=0,
+        )
+
+        self.assertFalse(result.changed)
+        self.assertEqual(2, result.stats["protected_messages"])
+        self.assertEqual("A" * 200, result.messages[2]["content"][0]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()
