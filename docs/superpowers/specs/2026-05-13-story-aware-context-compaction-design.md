@@ -13,7 +13,7 @@ Project: my-novel-agent
 - `microcompact()` 只清理旧 `tool_result`，不理解小说项目里的工具来源差异。
 - `auto_compact()` 会把全部历史替换成一条摘要，容易丢失近端上下文、图谱证据和用户原始意图。
 
-本设计目标是用最小改动补上“小说项目感知”的压缩策略：规则层只做机械占位和裁剪；只有最后兜底才调用 LLM 生成结构化 handoff。
+本设计目标是用最小改动补上“小说项目感知”的压缩策略：规则层只做参数占位和固定长度截断；只有最后兜底才调用 LLM 生成结构化 handoff。
 
 ## 2. 目标
 
@@ -71,7 +71,7 @@ V1 目标：
 
 处理：
 
-- Tier 1 / Tier 2：保护区外替换成基于 tool input 的机械占位符。
+- Tier 1 / Tier 2：保护区外替换成基于 tool input 的参数占位符。
 - 不保留结构化要点，因为结构化要点需要语义抽取，属于 Tier 3 的 LLM 摘要职责。
 - Tier 3：LLM 可以从旧历史中提取 `Story Source Cache`，但必须遵守“权威状态仍以工具重读为准”。
 
@@ -146,13 +146,13 @@ V1 目标：
 处理：
 
 - Tier 1：通常不处理。
-- Tier 2：保护区外替换为机械占位符。
+- Tier 2：保护区外替换为固定长度截断文本，不做语义总结。
 - 不做语义总结，不推断“当前任务状态”。
 
-占位符示例：
+截断示例：
 
 ```text
-[assistant message compacted: text_blocks=2, tool_uses=read_file,get_ledger_brief, chars=4210]
+旧 assistant 说明文本前 50 个字符... [truncated; original_chars=4210]
 ```
 
 ## 4. 水位线
@@ -232,8 +232,8 @@ Pair-aware 规则：
 
 在 Tier 1 基础上：
 
-- 旧 assistant 文本替换为机械占位符。
-- 非关键工具结果统一压成更短占位符；非关键不包括 `ask_graph_explorer`、`TodoWrite` 与 task/inbox/team 协作状态源。
+- 旧 assistant 文本替换为前 50 个字符 + `[truncated; original_chars=N]`。
+- 非关键工具结果统一压成前 50 个字符 + `[truncated; original_chars=N]`；非关键不包括 `ask_graph_explorer`、`TodoWrite` 与 task/inbox/team 协作状态源。
 - 仍保留用户非工具消息。
 - 仍完整保留 `ask_graph_explorer`。
 - 仍完整保留 `TodoWrite` 与 task/inbox/team 协作状态源。
@@ -467,7 +467,7 @@ V1 接入点：
 - 保护区外 `get_character_cards` 被替换为参数占位符。
 - `ask_graph_explorer` 在 Tier 1 / Tier 2 中完整保留。
 - `TodoWrite` 与 task/inbox/team 协作状态源在 Tier 1 / Tier 2 中完整保留。
-- 旧 assistant 文本在 Tier 2 中被机械占位。
+- 旧 assistant 文本在 Tier 2 中被替换为前 50 个字符 + `[truncated; original_chars=N]`。
 - Tier 3 只写入 `<summary>`，不保留 `<analysis>`。
 - 连续 Tier 3 失败 3 次触发熔断。
 
@@ -509,7 +509,7 @@ openspec/changes/YYYY-MM-DD-add-story-aware-context-compaction/
 
 - 新增 `context_compaction.py`。
 - 实现保护区与 pair-aware 边界。
-- 实现 Tier 1 / Tier 2 机械占位。
+- 实现 Tier 1 / Tier 2 参数占位与 50 字符截断。
 - 接入 lead loop。
 - 加单元测试。
 
