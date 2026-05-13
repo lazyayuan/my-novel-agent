@@ -118,6 +118,7 @@ V1 目标：
 对象：
 
 - `task_list` / `task_get` / `task_create` / `task_update` / `claim_task`。
+- `TodoWrite`。
 - `read_inbox` 结果和 team inbox 往返。
 - `send_message` / `broadcast` / `shutdown_request` / `plan_approval` 等协作状态回执。
 
@@ -125,6 +126,7 @@ V1 目标：
 
 - 这类结果通常 token 占用不大，但信息密度高。
 - `read_inbox` 这类操作可能是破坏性读取，结果进入 messages 后不能假设还能重复读取。
+- `TodoWrite` 是当前任务意图、执行顺序和进度的显式状态，不应被压成普通成功回执。
 - task 状态和审批/关闭回执直接影响协作连续性，压掉容易造成队友状态漂移。
 
 处理：
@@ -221,7 +223,7 @@ Pair-aware 规则：
 
 - `read_file` 结果替换为占位符。
 - 旧 `get_outline_brief` / `get_ledger_brief` / `get_character_cards` 结果替换为参数占位符。
-- task/inbox/team 协作状态源完整保留。
+- `TodoWrite` 与 task/inbox/team 协作状态源完整保留。
 - `ask_graph_explorer` 完整保留。
 
 ### 6.3 Tier 2：规则强压缩
@@ -231,10 +233,10 @@ Pair-aware 规则：
 在 Tier 1 基础上：
 
 - 旧 assistant 文本替换为机械占位符。
-- 非关键工具结果统一压成更短占位符；非关键不包括 `ask_graph_explorer` 与 task/inbox/team 协作状态源。
+- 非关键工具结果统一压成更短占位符；非关键不包括 `ask_graph_explorer`、`TodoWrite` 与 task/inbox/team 协作状态源。
 - 仍保留用户非工具消息。
 - 仍完整保留 `ask_graph_explorer`。
-- 仍完整保留 task/inbox/team 协作状态源。
+- 仍完整保留 `TodoWrite` 与 task/inbox/team 协作状态源。
 
 ### 6.4 Tier 3：LLM 结构化摘要
 
@@ -280,7 +282,7 @@ Rules:
 - Prefer current authoritative story sources over old assistant narration.
 - Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.
 - Treat ask_graph_explorer output as expensive graph evidence that should be preserved.
-- Treat task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.
+- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.
 - The protected tail will be appended after this summary, so do not repeat it verbatim.
 
 <analysis>
@@ -416,7 +418,7 @@ V1 接入点：
 - Tier 1 / Tier 2 失败：保留原 messages，记录日志，不阻断模型请求。
 - Tier 3 失败：保留原 messages，记录日志，不删除历史。
 - 连续自动 Tier 3 失败超过 3 次：当前 agent run 停止自动 Tier 3，只允许手动 `/compact`。
-- 如果 Tier 3 摘要请求本身超长：缩小摘要 delta，优先保留 `ask_graph_explorer`、task/inbox/team 协作状态源、用户消息和保护区，最多重试 2 次。
+- 如果 Tier 3 摘要请求本身超长：缩小摘要 delta，优先保留 `ask_graph_explorer`、`TodoWrite`、task/inbox/team 协作状态源、用户消息和保护区，最多重试 2 次。
 
 ## 12. 可观测性
 
@@ -464,7 +466,7 @@ V1 接入点：
 - 保护区外 `get_ledger_brief` 被替换为参数占位符。
 - 保护区外 `get_character_cards` 被替换为参数占位符。
 - `ask_graph_explorer` 在 Tier 1 / Tier 2 中完整保留。
-- task/inbox/team 协作状态源在 Tier 1 / Tier 2 中完整保留。
+- `TodoWrite` 与 task/inbox/team 协作状态源在 Tier 1 / Tier 2 中完整保留。
 - 旧 assistant 文本在 Tier 2 中被机械占位。
 - Tier 3 只写入 `<summary>`，不保留 `<analysis>`。
 - 连续 Tier 3 失败 3 次触发熔断。
