@@ -22,7 +22,7 @@ V1 目标：
 - 用 active model 的 `context_window` 和已存在的 usage 校准机制触发压缩。
 - 保护最近上下文、用户非工具消息、图谱证据和必要的任务连续性。
 - 对可重读工具结果采用激进占位，不维护复杂缓存。
-- 对 `ask_graph_explorer` 结果做特殊保护，避免压缩后重复查图。
+- 对 `ask_graph_explorer` 结果做特殊保护，Tier 1 / Tier 2 必须完整保留，避免压缩后重复查图。
 - 将 LLM 摘要限制在高水位兜底，不让常规压缩依赖模型。
 - 加入压缩失败熔断和基本可观测性。
 
@@ -52,9 +52,9 @@ V1 目标：
 
 处理：
 
-- Tier 1 / Tier 2：保护区外也尽量保留原始 `ask_graph_explorer` 结果。
-- 如果结果过长，使用规则截断，只保留 answer、evidence、confidence、next_read 附近文本；不得把 `unknown` 改写成事实。
-- Tier 3：摘要 prompt 必须要求保留 `Graph Evidence Cache`。
+- Tier 1 / Tier 2：完整保留原始 `ask_graph_explorer` 结果，不做占位、截断或规则改写。
+- Tier 3：将完整 `ask_graph_explorer` 结果作为高优先级摘要输入，摘要 prompt 必须要求保留 `Graph Evidence Cache`。
+- 任何层级都不得把 `unknown` 改写成事实。
 
 ### 3.2 中保护：故事状态源
 
@@ -113,32 +113,44 @@ V1 目标：
 [read_file compacted: path=chapters/chapter_2.md, chars=18420; reread if exact text is needed]
 ```
 
-### 3.4 低保护：协作与过程信息
+### 3.4 高保护：协作状态源
+
+对象：
+
+- `task_list` / `task_get` / `task_create` / `task_update` / `claim_task`。
+- `read_inbox` 结果和 team inbox 往返。
+- `send_message` / `broadcast` / `shutdown_request` / `plan_approval` 等协作状态回执。
+
+原因：
+
+- 这类结果通常 token 占用不大，但信息密度高。
+- `read_inbox` 这类操作可能是破坏性读取，结果进入 messages 后不能假设还能重复读取。
+- task 状态和审批/关闭回执直接影响协作连续性，压掉容易造成队友状态漂移。
+
+处理：
+
+- Tier 1 / Tier 2：完整保留，不做占位、截断或规则改写。
+- Tier 3：可进入结构化摘要，但必须保留任务 id、owner、status、blockedBy、审批/关闭 request_id 等硬字段。
+- 不把 `read_inbox` 结果当作可重读来源。
+
+### 3.5 低保护：过程噪声
 
 对象：
 
 - 旧 assistant 说明文本。
-- `task_list` / `task_get` / `send_message` / `read_inbox` / team inbox 往返。
 - 旧工具执行过程描述。
+- 不含状态字段的短成功回执。
 
 处理：
 
-- Tier 1 / Tier 2 不做语义总结。
-- 保护区外替换为机械占位。
-- 当前任务状态需要时重新调用 `task_list` 或读取 inbox，不让压缩器猜测。
+- Tier 1：通常不处理。
+- Tier 2：保护区外替换为机械占位符。
+- 不做语义总结，不推断“当前任务状态”。
 
 占位符示例：
 
 ```text
 [assistant message compacted: text_blocks=2, tool_uses=read_file,get_ledger_brief, chars=4210]
-```
-
-```text
-[inbox compacted: messages=4, types=message,plan_approval_response]
-```
-
-```text
-[task tool_result compacted: tool=task_list, chars=2380; rerun task_list if current task state is needed]
 ```
 
 ## 4. 水位线
@@ -209,8 +221,8 @@ Pair-aware 规则：
 
 - `read_file` 结果替换为占位符。
 - 旧 `get_outline_brief` / `get_ledger_brief` / `get_character_cards` 结果替换为参数占位符。
-- 旧 task/inbox 类结果替换为机械占位符。
-- `ask_graph_explorer` 默认保留。
+- task/inbox/team 协作状态源完整保留。
+- `ask_graph_explorer` 完整保留。
 
 ### 6.3 Tier 2：规则强压缩
 
@@ -219,9 +231,10 @@ Pair-aware 规则：
 在 Tier 1 基础上：
 
 - 旧 assistant 文本替换为机械占位符。
-- 非关键工具结果统一压成更短占位符。
+- 非关键工具结果统一压成更短占位符；非关键不包括 `ask_graph_explorer` 与 task/inbox/team 协作状态源。
 - 仍保留用户非工具消息。
-- 仍保护 `ask_graph_explorer`，除非结果过长才规则截断。
+- 仍完整保留 `ask_graph_explorer`。
+- 仍完整保留 task/inbox/team 协作状态源。
 
 ### 6.4 Tier 3：LLM 结构化摘要
 
@@ -267,6 +280,7 @@ Rules:
 - Prefer current authoritative story sources over old assistant narration.
 - Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.
 - Treat ask_graph_explorer output as expensive graph evidence that should be preserved.
+- Treat task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.
 - The protected tail will be appended after this summary, so do not repeat it verbatim.
 
 <analysis>
@@ -402,7 +416,7 @@ V1 接入点：
 - Tier 1 / Tier 2 失败：保留原 messages，记录日志，不阻断模型请求。
 - Tier 3 失败：保留原 messages，记录日志，不删除历史。
 - 连续自动 Tier 3 失败超过 3 次：当前 agent run 停止自动 Tier 3，只允许手动 `/compact`。
-- 如果 Tier 3 摘要请求本身超长：缩小摘要 delta，优先保留 `ask_graph_explorer`、用户消息和保护区，最多重试 2 次。
+- 如果 Tier 3 摘要请求本身超长：缩小摘要 delta，优先保留 `ask_graph_explorer`、task/inbox/team 协作状态源、用户消息和保护区，最多重试 2 次。
 
 ## 12. 可观测性
 
@@ -423,6 +437,7 @@ V1 接入点：
     "read_file_compacted": 5,
     "story_source_compacted": 3,
     "graph_evidence_preserved": 2,
+    "coordination_state_preserved": 4,
     "assistant_compacted": 8,
     "summary_called": false
   }
@@ -448,7 +463,8 @@ V1 接入点：
 - 保护区外 `get_outline_brief` 被替换为参数占位符。
 - 保护区外 `get_ledger_brief` 被替换为参数占位符。
 - 保护区外 `get_character_cards` 被替换为参数占位符。
-- `ask_graph_explorer` 在 Tier 1 / Tier 2 中被保留。
+- `ask_graph_explorer` 在 Tier 1 / Tier 2 中完整保留。
+- task/inbox/team 协作状态源在 Tier 1 / Tier 2 中完整保留。
 - 旧 assistant 文本在 Tier 2 中被机械占位。
 - Tier 3 只写入 `<summary>`，不保留 `<analysis>`。
 - 连续 Tier 3 失败 3 次触发熔断。
