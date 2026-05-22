@@ -33,7 +33,7 @@ NOT a teaching session -- this is the "put it all together" reference.
     |  Plan gate (s10): submit -> approve/reject                        |
     +------------------------------------------------------------------+
 
-    REPL commands: /compact /tasks /team /inbox /chapter_status /chapter_done /finalize_apply /finalize_retry_graph /finalize_skip
+    REPL commands: /compact /tasks /team /inbox /mcp status /novel status /novel list /novel new /novel restore /chapter_status /chapter_done /finalize_apply /finalize_retry_graph /finalize_skip
 """
 
 import json
@@ -76,9 +76,13 @@ from model_runtime import execute_model_command
 from model_runtime import ContextUsageTracker
 from model_runtime import ModelConfigError
 from model_runtime import ModelRuntime
+from mcp_runtime import MCPRuntime
 from openviking_memory import flatten_text_content
 from openviking_memory import OpenVikingMemoryRuntime
 from prompt_runtime import PromptRuntime
+from novel_workspace import apply_active_novel_graph_project
+from novel_workspace import NovelWorkspaceError
+from novel_workspace import NovelWorkspaceManager
 from runtime_logging import list_session_logs
 from runtime_logging import render_session_view
 from runtime_logging import RuntimeLogger
@@ -103,6 +107,11 @@ if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
 WORKDIR = Path.cwd()
+ACTIVE_GRAPH_PROJECT_ID = apply_active_novel_graph_project(
+    WORKDIR,
+    env=os.environ,
+    fallback_project_id=os.getenv("NEO4J_PROJECT_ID", "my-novel-agent"),
+)
 client = Anthropic(base_url=os.getenv("ANTHROPIC_BASE_URL"))
 try:
     MODEL_RUNTIME = ModelRuntime(WORKDIR, env_model_id=os.getenv("MODEL_ID"))
@@ -128,6 +137,7 @@ HOOKS = None
 FINALIZATION = None
 LOGGER = None
 MEMORY_RUNTIME = None
+MCP_RUNTIME = None
 PROGRESS = None
 USAGE_SCOPES = threading.local()
 
@@ -1306,10 +1316,13 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
     profile = _subagent_profile(agent_type)
     agent_role = str(profile["agent_role"])
     prompt_name = str(profile["prompt_name"])
+    agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
     caller = str(caller_name or "").strip()
     caller_is_fixed = bool(caller and is_fixed_teammate(caller))
     tool_names = _subagent_effective_tool_names(profile, caller)
     sub_tools = [_subagent_tool_schema(name) for name in tool_names]
+    if globals().get("MCP_RUNTIME") is not None:
+        sub_tools.extend(MCP_RUNTIME.tools_for_agent(agent_name))
 
     def _delegated_write(path: str, content: str) -> str:
         if caller_is_fixed:
@@ -1338,7 +1351,6 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
             caller_name=caller or agent_name,
         ),
     }
-    agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
     budget_limit = subagent_token_budget_fn(agent_role)
     if not isinstance(budget_limit, int) or budget_limit <= 0:
         budget_limit = None
@@ -1506,8 +1518,11 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 output = None
                 tool_exc = None
                 try:
-                    h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
-                    output = str(h(**tool_input))
+                    if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(b.name):
+                        output = str(MCP_RUNTIME.call_tool(b.name, tool_input, agent_name=agent_name))
+                    else:
+                        h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
+                        output = str(h(**tool_input))
                 except Exception as exc:
                     status = "error"
                     tool_error_count += 1
@@ -1952,16 +1967,19 @@ class TeammateManager:
             "TodoWrite",
         ]
 
-    def _tool_schemas_by_name(self, tool_names: list) -> list:
+    def _tool_schemas_by_name(self, tool_names: list, agent_name: str = "") -> list:
         schema_map = {tool["name"]: tool for tool in TOOLS}
-        return [schema_map[name] for name in tool_names if name in schema_map]
+        tools = [schema_map[name] for name in tool_names if name in schema_map]
+        if agent_name and globals().get("MCP_RUNTIME") is not None:
+            tools.extend(MCP_RUNTIME.tools_for_agent(agent_name))
+        return tools
 
     def tools_for_agent(self, name: str) -> list:
         if is_fixed_teammate(name):
-            return self._tool_schemas_by_name(fixed_teammate_tool_names(name))
+            return self._tool_schemas_by_name(fixed_teammate_tool_names(name), agent_name=name)
         member = self._find(name)
         if member:
-            return self._tool_schemas_by_name(self._default_tool_names())
+            return self._tool_schemas_by_name(self._default_tool_names(), agent_name=name)
         return []
 
     def _prompt_name_for(self, name: str) -> str:
@@ -2126,6 +2144,8 @@ class TeammateManager:
                 tool_input.get("options"),
                 caller_name=name,
             )
+        if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(tool_name):
+            return MCP_RUNTIME.call_tool(tool_name, tool_input, agent_name=name)
         handler = TOOL_HANDLERS.get(tool_name)
         if not handler:
             return f"Unknown tool: {tool_name}"
@@ -3046,13 +3066,19 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
 
-def tool_schemas_by_name(tool_names: list) -> list:
+def tool_schemas_by_name(tool_names: list, agent_name: str = "") -> list:
     schema_map = {tool["name"]: tool for tool in TOOLS}
-    return [schema_map[name] for name in tool_names if name in schema_map]
+    tools = [schema_map[name] for name in tool_names if name in schema_map]
+    if agent_name and globals().get("MCP_RUNTIME") is not None:
+        tools.extend(MCP_RUNTIME.tools_for_agent(agent_name))
+    return tools
 
 
 def lead_tools() -> list:
-    return tool_schemas_by_name(lead_tool_names())
+    tools = tool_schemas_by_name(lead_tool_names())
+    if globals().get("MCP_RUNTIME") is not None:
+        tools.extend(MCP_RUNTIME.tools_for_agent("lead"))
+    return tools
 
 
 def tools_for_prompt(context: dict = None) -> list:
@@ -3064,7 +3090,10 @@ def tools_for_prompt(context: dict = None) -> list:
     if subagent_profile:
         caller_name = str(ctx.get("subagent_caller_name", "")).strip()
         tool_names = _subagent_effective_tool_names(subagent_profile, caller_name)
-        return [_subagent_tool_schema(name) for name in tool_names]
+        tools = [_subagent_tool_schema(name) for name in tool_names]
+        if globals().get("MCP_RUNTIME") is not None:
+            tools.extend(MCP_RUNTIME.tools_for_agent(agent_name))
+        return tools
     if is_fixed_teammate(agent_name):
         return TEAM.tools_for_agent(agent_name)
     return TOOLS
@@ -3079,6 +3108,9 @@ PROMPTS = PromptRuntime(
 HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
 MEMORY_RUNTIME = OpenVikingMemoryRuntime.from_env()
+MCP_RUNTIME = MCPRuntime(WORKDIR)
+MCP_RUNTIME.initialize()
+NOVEL_WORKSPACE = NovelWorkspaceManager(WORKDIR, env_graph_project_id=ACTIVE_GRAPH_PROJECT_ID)
 PROGRESS = ProgressReporter(
     min_interval_sec=20,
     max_chars=120,
@@ -3241,6 +3273,14 @@ def _render_memory_status() -> str:
                 session_id=getattr(MEMORY_RUNTIME, "session_id", ""),
             )
     return MEMORY_RUNTIME.render_status()
+
+
+def _current_session_id() -> str:
+    return LOGGER.session_id if LOGGER is not None else ""
+
+
+def _current_log_path():
+    return LOGGER.log_path if LOGGER is not None else None
 
 
 # === SECTION: agent_loop ===
@@ -3693,7 +3733,10 @@ def agent_loop(messages: list, turn_query: str = ""):
                 tool_status = "ok"
                 tool_exc = None
                 try:
-                    output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
+                    if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(block.name):
+                        output = MCP_RUNTIME.call_tool(block.name, hook_context["tool_input"], agent_name="lead")
+                    else:
+                        output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
                 except Exception as e:
                     tool_status = "error"
                     tool_error_count += 1
@@ -3856,6 +3899,85 @@ if __name__ == "__main__":
                 },
             )
             continue
+        if query.strip() == "/novel status":
+            output = NOVEL_WORKSPACE.render_status()
+            safe_print_text(output)
+            log_event("repl_command", "novel_workspace", {"command": "/novel status", "output": output})
+            continue
+        if query.strip() == "/novel list":
+            output = NOVEL_WORKSPACE.render_archive_list()
+            safe_print_text(output)
+            log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
+            continue
+        if query.strip().startswith("/novel new"):
+            parts = query.strip().split(maxsplit=2)
+            name = parts[2] if len(parts) == 3 else ""
+            _request_openviking_commit("novel_new", allow_disabled=False)
+            try:
+                result = NOVEL_WORKSPACE.start_new_novel(
+                    name=name,
+                    current_session_id=_current_session_id(),
+                    current_log_path=_current_log_path(),
+                )
+                active = result["active"]
+                safe_print_text(
+                    f"New novel ready: {active['name']}\n"
+                    f"graph_project_id={active['graph_project_id']}\n"
+                    "Current workspace was archived and cleared. Restart `python s_full.py` to continue."
+                )
+                log_event(
+                    "repl_command",
+                    "novel_workspace",
+                    {
+                        "command": "/novel new",
+                        "name": active.get("name"),
+                        "graph_project_id": active.get("graph_project_id"),
+                        "archive_id": (result.get("archived_current") or {}).get("archive_id"),
+                    },
+                )
+                log_event("session_end", "repl", {"reason": "novel_new", "archive_id": (result.get("archived_current") or {}).get("archive_id")})
+                break
+            except NovelWorkspaceError as exc:
+                safe_print_text(f"Novel workspace error: {exc}")
+                log_event("repl_command_error", "novel_workspace", {"command": "/novel new", "error": str(exc)})
+                continue
+        if query.strip().startswith("/novel restore"):
+            parts = query.strip().split(maxsplit=2)
+            if len(parts) != 3:
+                output = "Usage: /novel restore <archive-id>"
+                safe_print_text(output)
+                log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
+                continue
+            _request_openviking_commit("novel_restore", allow_disabled=False)
+            try:
+                result = NOVEL_WORKSPACE.restore_archive(
+                    parts[2],
+                    current_session_id=_current_session_id(),
+                    current_log_path=_current_log_path(),
+                )
+                active = result["active"]
+                safe_print_text(
+                    f"Archive restored: {parts[2]}\n"
+                    f"name={active['name']} graph_project_id={active['graph_project_id']}\n"
+                    "Current workspace was archived before restore. Restart `python s_full.py` to continue."
+                )
+                log_event(
+                    "repl_command",
+                    "novel_workspace",
+                    {
+                        "command": "/novel restore",
+                        "archive_id": parts[2],
+                        "name": active.get("name"),
+                        "graph_project_id": active.get("graph_project_id"),
+                        "pre_restore_archive_id": (result.get("pre_restore_archive") or {}).get("archive_id"),
+                    },
+                )
+                log_event("session_end", "repl", {"reason": "novel_restore", "archive_id": parts[2]})
+                break
+            except NovelWorkspaceError as exc:
+                safe_print_text(f"Novel workspace error: {exc}")
+                log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": str(exc)})
+                continue
         if query.strip() == "/session current":
             output = _render_session_current()
             safe_print_text(output)
@@ -3897,6 +4019,11 @@ if __name__ == "__main__":
             output = _render_session_current()
             safe_print_text(output)
             log_event("repl_command", "repl", {"command": "/session new", "output": output})
+            continue
+        if query.strip() == "/mcp status":
+            output = MCP_RUNTIME.render_status()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/mcp status", "output": output})
             continue
         if query.strip() == "/memory status":
             output = _render_memory_status()

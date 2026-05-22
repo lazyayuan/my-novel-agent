@@ -107,6 +107,20 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"name": "get_graph_context"', tools_block)
         self.assertNotIn('"name": "lookup_graph"', tools_block)
 
+    def test_mcp_tools_are_dynamic_role_scoped_tools(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        self.assertIn("from mcp_runtime import MCPRuntime", source)
+        self.assertIn("MCP_RUNTIME = MCPRuntime(WORKDIR)", source)
+        self.assertIn("MCP_RUNTIME.initialize()", source)
+        self.assertIn('MCP_RUNTIME.tools_for_agent("lead")', source)
+        self.assertIn("MCP_RUNTIME.tools_for_agent(agent_name)", source)
+        self.assertIn("MCP_RUNTIME.call_tool(", source)
+
+        tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
+        self.assertNotIn('"name": "mcp__', tools_block)
+
     def test_resolve_character_ids_schema_is_registered(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")

@@ -54,6 +54,7 @@ coverage.xml
 # Environments
 .env
 config/models.json
+config/mcp_servers.json
 .hooks.json
 .hooks.trusted
 .venv
@@ -71,3 +72,4 @@ venv.bak/
 
 # Local runtime observability
 .logs/
+.novels/

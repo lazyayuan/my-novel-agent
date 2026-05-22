@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "example": {
+      "enabled": false,
+      "command": "python",
+      "args": ["path/to/server.py"],
+      "allowed_agents": ["lead"],
+      "allowed_tools": ["search"],
+      "env": {}
+    }
+  }
+}
