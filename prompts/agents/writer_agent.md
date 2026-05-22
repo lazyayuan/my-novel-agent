@@ -8,6 +8,7 @@ sections:
   - subagent_delegation
   - owned_tasking
   - tool_rules
+  - novel
 dynamic:
   - tools
   - runtime_context

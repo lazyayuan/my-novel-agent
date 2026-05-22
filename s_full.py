@@ -76,7 +76,11 @@ from model_runtime import execute_model_command
 from model_runtime import ContextUsageTracker
 from model_runtime import ModelConfigError
 from model_runtime import ModelRuntime
+from openviking_memory import flatten_text_content
+from openviking_memory import OpenVikingMemoryRuntime
 from prompt_runtime import PromptRuntime
+from runtime_logging import list_session_logs
+from runtime_logging import render_session_view
 from runtime_logging import RuntimeLogger
 from story_time import calculate as story_calculate
 from story_time import compare_story_time as story_compare_story_time
@@ -123,6 +127,7 @@ PROMPTS = None
 HOOKS = None
 FINALIZATION = None
 LOGGER = None
+MEMORY_RUNTIME = None
 PROGRESS = None
 USAGE_SCOPES = threading.local()
 
@@ -506,6 +511,191 @@ def emit_progress(
     )
 
 
+class UserQuestionManager:
+    def __init__(self, *, emit_fn=None, now_fn=None):
+        self._emit_fn = emit_fn or safe_print_text
+        self._now_fn = now_fn or time.time
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._pending = {}
+        self._pending_order = []
+        self._seq = 0
+
+    def _next_id_locked(self) -> str:
+        self._seq += 1
+        return f"Q{self._seq:04d}"
+
+    def _normalize_options(self, options) -> list:
+        if not isinstance(options, list):
+            return []
+        normalized = []
+        for item in options:
+            text = str(item or "").strip()
+            if text:
+                normalized.append(text)
+        return normalized
+
+    def _build_entry_locked(self, agent: str, question: str, context: str = "", options: list = None) -> dict:
+        now = float(self._now_fn())
+        entry = {
+            "id": self._next_id_locked(),
+            "agent": str(agent or "").strip() or "unknown",
+            "question": str(question or "").strip(),
+            "context": str(context or "").strip(),
+            "options": self._normalize_options(options),
+            "created_at": now,
+            "status": "pending",
+            "answered_at": None,
+            "answer": "",
+            "source": "",
+        }
+        self._pending[entry["id"]] = entry
+        self._pending_order.append(entry["id"])
+        return entry
+
+    def _emit_pending_question(self, entry: dict):
+        lines = [
+            f"[ask_user] {entry['id']} @{entry['agent']}: {entry['question']}",
+        ]
+        if entry.get("context"):
+            lines.append(f"[ask_user] context: {entry['context']}")
+        options = list(entry.get("options") or [])
+        if options:
+            lines.append(f"[ask_user] options: {' | '.join(options)}")
+        lines.append(
+            f"[ask_user] 回答方式：直接输入可答复唯一待答问题，或使用 /answer {entry['id']} <内容>"
+        )
+        for line in lines:
+            self._emit_fn(line)
+
+    def ask_direct(
+        self,
+        agent: str,
+        question: str,
+        context: str = "",
+        options: list = None,
+        input_fn=input,
+    ) -> dict:
+        question_text = str(question or "").strip()
+        if not question_text:
+            return {"ok": False, "error": "question_required"}
+        context_text = str(context or "").strip()
+        option_list = self._normalize_options(options)
+        prompt_lines = [f"[ask_user] @{str(agent or '').strip() or 'lead'}: {question_text}"]
+        if context_text:
+            prompt_lines.append(f"context: {context_text}")
+        if option_list:
+            prompt_lines.append(f"options: {' | '.join(option_list)}")
+        prompt_lines.append("answer> ")
+        answer = str(input_fn("\n".join(prompt_lines)))
+        return {
+            "ok": True,
+            "question_id": None,
+            "agent": str(agent or "").strip() or "lead",
+            "question": question_text,
+            "answer": answer,
+            "source": "interactive_prompt",
+        }
+
+    def ask_and_wait(
+        self,
+        agent: str,
+        question: str,
+        context: str = "",
+        options: list = None,
+    ) -> dict:
+        question_text = str(question or "").strip()
+        if not question_text:
+            return {"ok": False, "error": "question_required"}
+        with self._cond:
+            entry = self._build_entry_locked(agent, question_text, context=context, options=options)
+        self._emit_pending_question(entry)
+        with self._cond:
+            while entry.get("status") == "pending":
+                self._cond.wait()
+            return {
+                "ok": True,
+                "question_id": entry.get("id"),
+                "agent": entry.get("agent"),
+                "question": entry.get("question"),
+                "answer": entry.get("answer", ""),
+                "source": entry.get("source", ""),
+            }
+
+    def submit_answer(self, answer: str, question_id: str = "", source: str = "manual") -> dict:
+        answer_text = str(answer or "")
+        if not answer_text.strip():
+            return {"ok": False, "error": "answer_required"}
+        qid = str(question_id or "").strip()
+        src = str(source or "").strip() or "manual"
+        with self._cond:
+            if qid:
+                entry = self._pending.get(qid)
+                if not entry:
+                    return {"ok": False, "error": "question_not_found", "question_id": qid}
+            else:
+                pending_ids = [item for item in self._pending_order if item in self._pending]
+                if not pending_ids:
+                    return {"ok": False, "error": "no_pending_questions"}
+                if len(pending_ids) > 1:
+                    return {
+                        "ok": False,
+                        "error": "multiple_pending_questions",
+                        "pending_ids": pending_ids,
+                    }
+                qid = pending_ids[0]
+                entry = self._pending[qid]
+            entry["answer"] = answer_text
+            entry["source"] = src
+            entry["status"] = "answered"
+            entry["answered_at"] = float(self._now_fn())
+            self._pending.pop(qid, None)
+            self._pending_order = [item for item in self._pending_order if item != qid]
+            self._cond.notify_all()
+            return {
+                "ok": True,
+                "question_id": qid,
+                "agent": entry.get("agent"),
+                "question": entry.get("question"),
+                "answer": answer_text,
+                "source": src,
+            }
+
+    def pending_snapshot(self) -> list:
+        with self._lock:
+            items = []
+            for qid in self._pending_order:
+                entry = self._pending.get(qid)
+                if not entry:
+                    continue
+                items.append(
+                    {
+                        "id": entry.get("id"),
+                        "agent": entry.get("agent"),
+                        "question": entry.get("question"),
+                        "context": entry.get("context"),
+                        "options": list(entry.get("options") or []),
+                        "created_at": entry.get("created_at"),
+                    }
+                )
+            return items
+
+    def render_pending(self) -> str:
+        pending = self.pending_snapshot()
+        if not pending:
+            return "(no pending user questions)"
+        lines = []
+        for item in pending:
+            line = f"{item['id']} @{item['agent']}: {item['question']}"
+            if item.get("context"):
+                line = line + f" | context={item['context']}"
+            options = list(item.get("options") or [])
+            if options:
+                line = line + f" | options={' | '.join(options)}"
+            lines.append(line)
+        return "\n".join(lines)
+
+
 def build_agent_log_context(
     agent_name: str,
     agent_kind: str,
@@ -739,6 +929,40 @@ def run_validate_timeline_order(timepoints: list = None, chapter_id: str = None,
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
+def run_ask_user(
+    question: str,
+    context: str = None,
+    options: list = None,
+    caller_name: str = "lead",
+) -> str:
+    agent_name = str(caller_name or "").strip() or "lead"
+    if threading.current_thread() is threading.main_thread():
+        result = USER_QUESTIONS.ask_direct(
+            agent_name,
+            question,
+            context=context or "",
+            options=options,
+        )
+    else:
+        result = USER_QUESTIONS.ask_and_wait(
+            agent_name,
+            question,
+            context=context or "",
+            options=options,
+        )
+    log_event(
+        "ask_user_answered",
+        "ask_user",
+        {
+            "agent": agent_name,
+            "question_id": result.get("question_id"),
+            "ok": bool(result.get("ok")),
+            "source": result.get("source"),
+        },
+    )
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
 def run_ask_graph_explorer(
     question: str,
     current_chapter: str = None,
@@ -748,6 +972,7 @@ def run_ask_graph_explorer(
     context: str = None,
     source_paths: list = None,
     max_rows: int = 25,
+    caller_name: str = "",
 ) -> str:
     config = GraphConfig.from_env()
     try:
@@ -773,7 +998,7 @@ def run_ask_graph_explorer(
         "Use graph evidence first, then return concise findings and unknowns.\n"
         f"{json.dumps(packet, ensure_ascii=False, indent=2)}"
     )
-    return run_subagent(prompt, agent_type="graph_explorer")
+    return run_subagent(prompt, agent_type="graph_explorer", caller_name=caller_name)
 
 
 def apply_graph_actions(actions: list) -> dict:
@@ -974,6 +1199,20 @@ def _subagent_tool_schema(name: str) -> dict:
                 "required": ["cypher"],
             },
         }
+    if name == "ask_user":
+        return {
+            "name": "ask_user",
+            "description": "Ask the user a clarifying question and wait for the answer.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "context": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["question"],
+            },
+        }
     raise ValueError(f"Unknown subagent tool schema: {name}")
 
 
@@ -983,17 +1222,17 @@ def _subagent_profile(agent_type: str) -> dict:
         "Explore": {
             "prompt_name": "subagent_explore",
             "agent_role": "Explore",
-            "tool_names": ["read_file"],
+            "tool_names": ["read_file", "ask_user"],
         },
         "general-purpose": {
             "prompt_name": "subagent_general",
             "agent_role": "general-purpose",
-            "tool_names": ["read_file", "write_file", "edit_file"],
+            "tool_names": ["read_file", "write_file", "edit_file", "ask_user"],
         },
         "graph_explorer": {
             "prompt_name": "graph_explorer",
             "agent_role": "graph_explorer",
-            "tool_names": ["graph_read_cypher"],
+            "tool_names": ["graph_read_cypher", "ask_user"],
         },
     }
     return profiles.get(requested, profiles["Explore"])
@@ -1092,6 +1331,12 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_text"], kw["new_text"]),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
+        "ask_user": lambda **kw: run_ask_user(
+            kw["question"],
+            kw.get("context"),
+            kw.get("options"),
+            caller_name=caller or agent_name,
+        ),
     }
     agent_name = f"subagent-{agent_role.lower().replace('_', '-')}"
     budget_limit = subagent_token_budget_fn(agent_role)
@@ -1693,7 +1938,19 @@ class TeammateManager:
         return bool(thread and thread.is_alive())
 
     def _default_tool_names(self) -> list:
-        return ["bash", "read_file", "write_file", "edit_file", "task", "send_message", "idle", "claim_task", "TodoWrite"]
+        return [
+            "bash",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "task",
+            "ask_graph_explorer",
+            "ask_user",
+            "send_message",
+            "idle",
+            "claim_task",
+            "TodoWrite",
+        ]
 
     def _tool_schemas_by_name(self, tool_names: list) -> list:
         schema_map = {tool["name"]: tool for tool in TOOLS}
@@ -1848,6 +2105,25 @@ class TeammateManager:
             return run_subagent(
                 tool_input["prompt"],
                 tool_input.get("agent_type", "Explore"),
+                caller_name=name,
+            )
+        if tool_name == "ask_graph_explorer":
+            return run_ask_graph_explorer(
+                tool_input["question"],
+                tool_input.get("current_chapter"),
+                tool_input.get("scene_id"),
+                tool_input.get("character_ids"),
+                tool_input.get("ledger_ids"),
+                tool_input.get("context"),
+                tool_input.get("source_paths"),
+                tool_input.get("max_rows", 25),
+                caller_name=name,
+            )
+        if tool_name == "ask_user":
+            return run_ask_user(
+                tool_input["question"],
+                tool_input.get("context"),
+                tool_input.get("options"),
                 caller_name=name,
             )
         handler = TOOL_HANDLERS.get(tool_name)
@@ -2487,6 +2763,49 @@ TASK_MGR = TaskManager()
 BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
+USER_QUESTIONS = UserQuestionManager()
+
+
+def _render_pending_questions() -> str:
+    return USER_QUESTIONS.render_pending()
+
+
+def _answer_result_text(result: dict) -> str:
+    if not isinstance(result, dict):
+        return "Error: invalid answer result"
+    if not bool(result.get("ok")):
+        error = str(result.get("error") or "answer_failed")
+        if error == "multiple_pending_questions":
+            pending = list(result.get("pending_ids") or [])
+            if pending:
+                return f"Error: multiple pending questions. Use /answer <id> <answer>. Pending: {', '.join(pending)}"
+            return "Error: multiple pending questions. Use /answer <id> <answer>."
+        if error == "no_pending_questions":
+            return "Error: no pending user questions."
+        if error == "question_not_found":
+            return f"Error: unknown question id '{result.get('question_id', '')}'."
+        if error == "answer_required":
+            return "Error: answer cannot be empty."
+        return f"Error: {error}"
+    return (
+        f"Answered {result.get('question_id') or '(direct)'} for @{result.get('agent', 'unknown')}: "
+        f"{result.get('answer', '')}"
+    )
+
+
+def _submit_pending_answer(answer: str, *, question_id: str = "", source: str = "manual") -> dict:
+    result = USER_QUESTIONS.submit_answer(answer, question_id=question_id, source=source)
+    if bool(result.get("ok")):
+        log_event(
+            "ask_user_answer_submitted",
+            "ask_user",
+            {
+                "question_id": result.get("question_id"),
+                "agent": result.get("agent"),
+                "source": source,
+            },
+        )
+    return result
 
 
 # === SECTION: shutdown_protocol (s10) ===
@@ -2540,6 +2859,13 @@ TOOL_HANDLERS = {
         kw.get("context"),
         kw.get("source_paths"),
         kw.get("max_rows", 25),
+        kw.get("caller_name", ""),
+    ),
+    "ask_user": lambda **kw: run_ask_user(
+        kw["question"],
+        kw.get("context"),
+        kw.get("options"),
+        kw.get("caller_name", "lead"),
     ),
     "load_skill":       lambda **kw: SKILLS.load(kw["name"]),
     "compress":         lambda **kw: "Compressing...",
@@ -2640,6 +2966,12 @@ TOOLS = [
          "context": {"type": "string", "description": "Optional caller context or constraints for the explorer."},
          "source_paths": {"type": "array", "description": "Optional workspace file paths related to this question.", "items": {"type": "string"}},
          "max_rows": {"type": "integer", "description": "Row cap for graph query evidence. Runtime clamps to [1, 100]. Defaults to 25.", "default": 25, "minimum": 1, "maximum": 100}
+     }, "required": ["question"]}},
+    {"name": "ask_user", "description": "Ask the user a clarifying question and wait for an explicit answer.",
+     "input_schema": {"type": "object", "properties": {
+         "question": {"type": "string", "description": "Question that must be answered before continuing."},
+         "context": {"type": "string", "description": "Optional short context shown to the user to clarify why this question is needed."},
+         "options": {"type": "array", "description": "Optional candidate answers shown as plain text choices.", "items": {"type": "string"}}
      }, "required": ["question"]}},
     {"name": "load_skill", "description": "Load specialized knowledge by name.",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Skill name from the available skills list in the current prompt context."}}, "required": ["name"]}},
@@ -2746,7 +3078,7 @@ PROMPTS = PromptRuntime(
 )
 HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
-LOGGER = RuntimeLogger.from_env(WORKDIR)
+MEMORY_RUNTIME = OpenVikingMemoryRuntime.from_env()
 PROGRESS = ProgressReporter(
     min_interval_sec=20,
     max_chars=120,
@@ -2755,8 +3087,164 @@ PROGRESS = ProgressReporter(
 )
 
 
+def _relative_workdir_path(path: Path) -> str:
+    target = Path(path)
+    try:
+        return str(target.relative_to(WORKDIR))
+    except Exception:
+        return str(target)
+
+
+def _log_openviking_error(phase: str, error: str, **extra):
+    payload = {"phase": str(phase), "error": str(error)}
+    payload.update(extra)
+    log_event("openviking_error", "memory", payload)
+
+
+def _start_repl_session(*, session_id: str = "") -> dict:
+    global LOGGER
+    LOGGER = RuntimeLogger.from_env(WORKDIR, session_id=session_id or None)
+    session_hook_result = HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
+    log_event(
+        "session_start",
+        "repl",
+        {
+            "workdir": str(WORKDIR),
+            "model": current_model_id(),
+            "log_path": _relative_workdir_path(LOGGER.log_path) if LOGGER and LOGGER.log_path else None,
+            "hook_result": session_hook_result,
+        },
+    )
+    memory_result = {"ok": False, "skipped": "uninitialized"}
+    if MEMORY_RUNTIME is not None:
+        memory_result = MEMORY_RUNTIME.start_session(LOGGER.session_id)
+        if memory_result.get("ok"):
+            log_event(
+                "openviking_session_ready",
+                "memory",
+                {
+                    "session_id": LOGGER.session_id,
+                    "path": getattr(MEMORY_RUNTIME, "path", ""),
+                },
+            )
+        elif memory_result.get("error"):
+            _log_openviking_error(
+                "session_ready",
+                memory_result.get("error"),
+                session_id=LOGGER.session_id,
+                path=getattr(MEMORY_RUNTIME, "path", ""),
+            )
+    return {"session_hook_result": session_hook_result, "memory_result": memory_result}
+
+
+def _sync_openviking_message(role: str, content) -> dict:
+    if MEMORY_RUNTIME is None:
+        return {"ok": False, "skipped": "uninitialized"}
+    result = MEMORY_RUNTIME.sync_message(role, content)
+    if result.get("ok"):
+        log_event(
+            "openviking_message_synced",
+            "memory",
+            {
+                "session_id": getattr(MEMORY_RUNTIME, "session_id", ""),
+                "role": str(role),
+                "chars": int(result.get("chars") or 0),
+            },
+        )
+    elif result.get("error"):
+        _log_openviking_error(
+            "sync_message",
+            result.get("error"),
+            session_id=getattr(MEMORY_RUNTIME, "session_id", ""),
+            role=str(role),
+        )
+    return result
+
+
+def _request_openviking_commit(reason: str, *, allow_disabled: bool) -> dict:
+    if MEMORY_RUNTIME is None:
+        return {"ok": False, "skipped": "uninitialized"}
+    log_event(
+        "openviking_commit_requested",
+        "memory",
+        {
+            "session_id": getattr(MEMORY_RUNTIME, "session_id", ""),
+            "reason": str(reason),
+        },
+    )
+    result = MEMORY_RUNTIME.commit(allow_disabled=allow_disabled)
+    if result.get("ok"):
+        commit_result = dict(result.get("result") or {})
+        log_event(
+            "openviking_commit_status",
+            "memory",
+            {
+                "session_id": getattr(MEMORY_RUNTIME, "session_id", ""),
+                "reason": str(reason),
+                **commit_result,
+            },
+        )
+    elif result.get("error"):
+        _log_openviking_error(
+            "commit",
+            result.get("error"),
+            session_id=getattr(MEMORY_RUNTIME, "session_id", ""),
+            reason=str(reason),
+        )
+    return result
+
+
+def _render_session_current() -> str:
+    if LOGGER is None:
+        return "session: (not started)"
+    lines = [
+        f"session_id: {LOGGER.session_id}",
+        f"log_file: {_relative_workdir_path(LOGGER.log_path) if LOGGER.log_path else '(none)'}",
+        f"openviking_session_id: {getattr(MEMORY_RUNTIME, 'session_id', '') or LOGGER.session_id}",
+    ]
+    if MEMORY_RUNTIME is not None:
+        lines.append(f"memory_enabled: {'on' if MEMORY_RUNTIME.enabled else 'off'}")
+        lines.append(f"memory_ready: {'yes' if MEMORY_RUNTIME.ready else 'no'}")
+    return "\n".join(lines)
+
+
+def _render_session_list() -> str:
+    items = list_session_logs(WORKDIR)
+    if not items:
+        return "(no sessions)"
+    lines = []
+    for item in items:
+        marker = "*" if item.get("is_current") else " "
+        lines.append(f"{marker} {item['session_id']}  {item['relative_log_path']}")
+    return "\n".join(lines)
+
+
+def _render_memory_status() -> str:
+    if MEMORY_RUNTIME is None:
+        return "OpenViking memory runtime unavailable."
+    if getattr(MEMORY_RUNTIME, "last_commit", {}).get("task_id"):
+        task_result = MEMORY_RUNTIME.refresh_commit_status()
+        if task_result.get("ok"):
+            log_event(
+                "openviking_commit_status",
+                "memory",
+                {
+                    "session_id": getattr(MEMORY_RUNTIME, "session_id", ""),
+                    "reason": "status_poll",
+                    **dict(task_result.get("result") or {}),
+                },
+            )
+        elif task_result.get("error"):
+            _log_openviking_error(
+                "task_status",
+                task_result.get("error"),
+                session_id=getattr(MEMORY_RUNTIME, "session_id", ""),
+            )
+    return MEMORY_RUNTIME.render_status()
+
+
 # === SECTION: agent_loop ===
-def agent_loop(messages: list):
+def agent_loop(messages: list, turn_query: str = ""):
     summarize_log_fn = globals().get("summarize_log_value")
     if not callable(summarize_log_fn):
         summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
@@ -2827,6 +3315,82 @@ def agent_loop(messages: list):
     auto_tier3_failures = 0
     auto_tier3_disabled = False
     started_emitted = False
+    memory_runtime = globals().get("MEMORY_RUNTIME")
+    memory_block = ""
+    turn_query_text = str(turn_query or "").strip()
+    if not turn_query_text:
+        for message in reversed(messages):
+            if str(message.get("role", "")) != "user":
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content.strip():
+                turn_query_text = content.strip()
+                break
+    if memory_runtime is not None and turn_query_text:
+        try:
+            memory_result = memory_runtime.prepare_turn(turn_query_text)
+        except Exception as exc:
+            memory_result = {"ok": False, "error": str(exc)}
+        if memory_result.get("ok"):
+            search_result = dict(memory_result.get("result") or {})
+            log_event(
+                "openviking_search",
+                "memory",
+                {
+                    "session_id": getattr(memory_runtime, "session_id", ""),
+                    "query": turn_query_text,
+                    "memory_count": len(list(search_result.get("memories") or [])),
+                },
+            )
+            memory_block = str(memory_result.get("memory_block") or "")
+            injected_contexts = list(memory_result.get("used_contexts") or [])
+            if memory_block.strip():
+                log_event(
+                    "openviking_memory_injected",
+                    "memory",
+                    {
+                        "session_id": getattr(memory_runtime, "session_id", ""),
+                        "count": len(injected_contexts),
+                        "contexts": injected_contexts,
+                        "chars": len(memory_block),
+                    },
+                )
+            if injected_contexts and hasattr(memory_runtime, "record_used"):
+                try:
+                    used_result = memory_runtime.record_used(injected_contexts)
+                except Exception as exc:
+                    used_result = {"ok": False, "error": str(exc)}
+                if used_result.get("ok"):
+                    log_event(
+                        "openviking_session_used",
+                        "memory",
+                        {
+                            "session_id": getattr(memory_runtime, "session_id", ""),
+                            "contexts": injected_contexts,
+                        },
+                    )
+                elif used_result.get("error"):
+                    log_event(
+                        "openviking_error",
+                        "memory",
+                        {
+                            "phase": "session_used",
+                            "session_id": getattr(memory_runtime, "session_id", ""),
+                            "contexts": injected_contexts,
+                            "error": used_result.get("error"),
+                        },
+                    )
+        elif memory_result.get("error"):
+            log_event(
+                "openviking_error",
+                "memory",
+                {
+                    "phase": "search",
+                    "session_id": getattr(memory_runtime, "session_id", ""),
+                    "query": turn_query_text,
+                    "error": memory_result.get("error"),
+                },
+            )
     while True:
         if not started_emitted:
             progress_emit_fn(
@@ -2867,6 +3431,8 @@ def agent_loop(messages: list):
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
         )
+        if memory_block:
+            system_prompt = system_prompt + "\n\n" + memory_block
         progress_emit_fn(
             "lead",
             "等待模型",
@@ -3247,31 +3813,35 @@ def agent_loop(messages: list):
 
 # === SECTION: repl ===
 if __name__ == "__main__":
+    _start_repl_session()
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
-    session_hook_result = HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
-    log_event(
-        "session_start",
-        "repl",
-        {
-            "workdir": str(WORKDIR),
-            "model": current_model_id(),
-            "log_path": str(LOGGER.log_path) if LOGGER and LOGGER.log_path else None,
-            "hook_result": session_hook_result,
-        },
-    )
     history = []
     while True:
         try:
             query = input("\033[36ms_full >> \033[0m")
         except (EOFError, KeyboardInterrupt):
+            _request_openviking_commit("session_end", allow_disabled=False)
             log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
             break
         log_event("user_input", "repl", {"query": query})
         if query.strip().lower() in ("q", "exit", ""):
+            _request_openviking_commit("session_end", allow_disabled=False)
             log_event("session_end", "repl", {"reason": "user_exit"})
             break
+        if not query.strip().startswith("/"):
+            direct_answer = _submit_pending_answer(query, source="direct_input")
+            if bool(direct_answer.get("ok")):
+                output = _answer_result_text(direct_answer)
+                safe_print_text(output)
+                log_event("repl_command", "repl", {"command": "<direct_answer>", "output": output})
+                continue
+            if str(direct_answer.get("error", "")) != "no_pending_questions":
+                output = _answer_result_text(direct_answer)
+                safe_print_text(output)
+                log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
+                continue
         if query.strip().startswith("/model"):
             ok, output = execute_model_command(MODEL_RUNTIME, query.strip())
             safe_print_text(output)
@@ -3284,6 +3854,115 @@ if __name__ == "__main__":
                     "output": output,
                     "active_model": current_model_id(),
                 },
+            )
+            continue
+        if query.strip() == "/session current":
+            output = _render_session_current()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/session current", "output": output})
+            continue
+        if query.strip() == "/session list":
+            output = _render_session_list()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/session list", "output": output})
+            continue
+        if query.strip().startswith("/session show"):
+            parts = query.strip().split(maxsplit=2)
+            if len(parts) != 3:
+                output = "Usage: /session show <session-id>"
+                safe_print_text(output)
+                log_event("repl_command_error", "repl", {"command": "/session show", "error": "invalid_usage"})
+                continue
+            try:
+                output = render_session_view(WORKDIR, parts[2])
+                safe_print_text(output)
+                log_event(
+                    "repl_command",
+                    "repl",
+                    {"command": "/session show", "session_id": parts[2], "output": output},
+                )
+            except Exception as exc:
+                safe_print_text(str(exc))
+                log_event(
+                    "repl_command_error",
+                    "repl",
+                    {"command": "/session show", "session_id": parts[2], "error": str(exc)},
+                )
+            continue
+        if query.strip() == "/session new":
+            _request_openviking_commit("session_new", allow_disabled=False)
+            log_event("session_end", "repl", {"reason": "session_new"})
+            history = []
+            _start_repl_session()
+            output = _render_session_current()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/session new", "output": output})
+            continue
+        if query.strip() == "/memory status":
+            output = _render_memory_status()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/memory status", "output": output})
+            continue
+        if query.strip() == "/memory commit":
+            result = _request_openviking_commit("manual", allow_disabled=True)
+            if result.get("ok"):
+                output = json.dumps(result.get("result") or {}, ensure_ascii=False, indent=2)
+            else:
+                output = str(result.get("error") or result.get("skipped") or "memory commit skipped")
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/memory commit", "output": output})
+            continue
+        if query.strip() == "/memory on":
+            if MEMORY_RUNTIME is not None:
+                MEMORY_RUNTIME.set_enabled(True)
+                if not MEMORY_RUNTIME.ready and LOGGER is not None:
+                    retry = MEMORY_RUNTIME.start_session(LOGGER.session_id)
+                    if retry.get("ok"):
+                        log_event(
+                            "openviking_session_ready",
+                            "memory",
+                            {
+                                "session_id": LOGGER.session_id,
+                                "path": getattr(MEMORY_RUNTIME, "path", ""),
+                            },
+                        )
+                    elif retry.get("error"):
+                        _log_openviking_error(
+                            "session_ready",
+                            retry.get("error"),
+                            session_id=LOGGER.session_id,
+                            path=getattr(MEMORY_RUNTIME, "path", ""),
+                        )
+            output = _render_memory_status()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/memory on", "output": output})
+            continue
+        if query.strip() == "/memory off":
+            if MEMORY_RUNTIME is not None:
+                MEMORY_RUNTIME.set_enabled(False)
+            output = _render_memory_status()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/memory off", "output": output})
+            continue
+        if query.strip() == "/questions":
+            output = _render_pending_questions()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/questions", "output": output})
+            continue
+        if query.strip().startswith("/answer"):
+            parts = query.strip().split(maxsplit=2)
+            if len(parts) != 3:
+                output = "Usage: /answer <question_id> <answer>"
+                safe_print_text(output)
+                log_event("repl_command_error", "repl", {"command": "/answer", "error": "invalid_usage"})
+                continue
+            result = _submit_pending_answer(parts[2], question_id=parts[1], source="slash_answer")
+            output = _answer_result_text(result)
+            safe_print_text(output)
+            log_event(
+                "repl_command" if bool(result.get("ok")) else "repl_command_error",
+                "repl",
+                {"command": "/answer", "question_id": parts[1], "output": output},
             )
             continue
         if query.strip() == "/compact":
@@ -3441,10 +4120,14 @@ if __name__ == "__main__":
         if graph_pending_notice:
             safe_print_text(graph_pending_notice)
             log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
+        _sync_openviking_message("user", query)
         history.append({"role": "user", "content": query})
         log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
-        agent_loop(history)
+        agent_loop(history, turn_query=query)
         response_content = history[-1]["content"]
+        assistant_text = flatten_text_content(response_content).strip()
+        if assistant_text:
+            _sync_openviking_message("assistant", assistant_text)
         if isinstance(response_content, list):
             for block in response_content:
                 if hasattr(block, "text"):

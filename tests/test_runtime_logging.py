@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import unittest
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,29 @@ class RuntimeLoggingTests(unittest.TestCase):
         self.assertEqual("user_input", first["event"])
         self.assertEqual("model_response", second["event"])
         self.assertGreater(second["seq"], first["seq"])
+
+    def test_session_id_and_log_path_use_session_oriented_layout(self):
+        logger = RuntimeLogger(self.root, enabled=True, max_chars=200)
+
+        self.assertRegex(logger.session_id, r"^\d{12}-[0-9a-f]{4}$")
+        self.assertIsNotNone(logger.log_path)
+        self.assertEqual(f"session_{logger.session_id}.jsonl", logger.log_path.name)
+        self.assertEqual(logger.session_id[:8], logger.log_path.parent.name)
+
+    def test_current_session_pointer_is_written(self):
+        logger = RuntimeLogger(self.root, enabled=True, max_chars=200)
+
+        current_path = self.root / ".logs" / "current.json"
+        self.assertTrue(current_path.exists())
+        payload = json.loads(current_path.read_text(encoding="utf-8"))
+        self.assertEqual(1, payload["version"])
+        self.assertEqual(logger.session_id, payload["session_id"])
+        self.assertEqual(logger.session_id, payload["openviking_session_id"])
+        self.assertEqual(
+            str(Path(".logs") / logger.session_id[:8] / f"session_{logger.session_id}.jsonl"),
+            payload["log_file"],
+        )
+        self.assertRegex(payload["created_at"], r"^\d{4}-\d{2}-\d{2}T")
 
     def test_from_env_enablement_and_disablement(self):
         old = os.environ.get("NOVEL_AGENT_LOG")

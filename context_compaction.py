@@ -9,6 +9,7 @@ GRAPH_EVIDENCE_TOOLS = {"ask_graph_explorer"}
 STORY_SOURCE_TOOLS = {"get_outline_brief", "get_ledger_brief", "get_character_cards"}
 COORDINATION_TOOLS = {
     "TodoWrite",
+    "ask_user",
     "task_list",
     "task_get",
     "task_create",

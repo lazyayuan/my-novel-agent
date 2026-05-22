@@ -41,6 +41,112 @@ def _env_max_chars(value: Optional[str]) -> int:
     return max(32, parsed)
 
 
+def _local_dt_from_epoch(now_epoch: float) -> datetime:
+    return datetime.fromtimestamp(now_epoch, tz=timezone.utc).astimezone()
+
+
+def build_session_id(now_epoch: float, suffix: Optional[str] = None) -> str:
+    local_dt = _local_dt_from_epoch(now_epoch)
+    tail = str(suffix or uuid.uuid4().hex[:4]).strip().lower()[:4] or uuid.uuid4().hex[:4]
+    return f"{local_dt.strftime('%Y%m%d%H%M')}-{tail}"
+
+
+def session_log_relative_path(session_id: str) -> Path:
+    session_text = str(session_id or "").strip()
+    if not session_text:
+        raise ValueError("session_id is required")
+    return Path(".logs") / session_text[:8] / f"session_{session_text}.jsonl"
+
+
+def session_log_path(workdir: Path, session_id: str) -> Path:
+    return Path(workdir) / session_log_relative_path(session_id)
+
+
+def current_session_pointer_path(workdir: Path) -> Path:
+    return Path(workdir) / ".logs" / "current.json"
+
+
+def list_session_logs(workdir: Path) -> list[dict]:
+    root = Path(workdir) / ".logs"
+    current = load_current_session_pointer(workdir) or {}
+    current_id = str(current.get("session_id") or "").strip()
+    items = []
+    for log_path in sorted(root.glob("*/session_*.jsonl"), reverse=True):
+        name = log_path.stem
+        if not name.startswith("session_"):
+            continue
+        session_id = name[len("session_") :]
+        items.append(
+            {
+                "session_id": session_id,
+                "log_path": log_path,
+                "relative_log_path": session_log_relative_path(session_id),
+                "is_current": session_id == current_id,
+            }
+        )
+    return items
+
+
+def load_current_session_pointer(workdir: Path) -> Optional[dict]:
+    path = current_session_pointer_path(workdir)
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def render_session_view(workdir: Path, session_id: str, *, max_preview_chars: int = 180) -> str:
+    log_path = session_log_path(workdir, session_id)
+    if not log_path.exists():
+        raise FileNotFoundError(f"Session log not found: {log_path}")
+
+    def preview(value: Any) -> str:
+        if isinstance(value, dict):
+            if "query" in value:
+                text = str(value.get("query") or "")
+            elif "command" in value:
+                text = str(value.get("command") or "")
+            elif "tool_name" in value:
+                text = f"{value.get('tool_name')} status={value.get('status', '')}".strip()
+            elif "message" in value:
+                text = str(value.get("message") or "")
+            elif "content" in value:
+                text = str(value.get("content") or "")
+            else:
+                text = json.dumps(value, ensure_ascii=False, default=str)
+        elif value is None:
+            text = ""
+        else:
+            text = str(value)
+        clean = " ".join(text.split())
+        if len(clean) <= max_preview_chars:
+            return clean
+        overflow = len(clean) - max_preview_chars
+        return clean[:max_preview_chars] + f"... [truncated {overflow} chars; total={len(clean)}]"
+
+    lines = [
+        f"session={session_id}",
+        f"log={session_log_relative_path(session_id)}",
+    ]
+    for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            payload = json.loads(raw_line)
+        except Exception:
+            lines.append(f"[invalid-json] {raw_line[:max_preview_chars]}")
+            continue
+        seq = payload.get("seq", "?")
+        ts = str(payload.get("ts") or "")
+        event = str(payload.get("event") or "")
+        component = str(payload.get("component") or "")
+        detail = preview(payload.get("data"))
+        lines.append(f"[{seq}] {ts} {event} [{component}] {detail}".rstrip())
+    return "\n".join(lines)
+
+
 class RuntimeLogger:
     """Write sanitized event logs without breaking runtime behavior."""
 
@@ -51,6 +157,7 @@ class RuntimeLogger:
         enabled: bool = True,
         max_chars: int = DEFAULT_MAX_CHARS,
         now_fn=None,
+        session_id: Optional[str] = None,
     ):
         self.workdir = Path(workdir)
         self.enabled = bool(enabled)
@@ -59,25 +166,38 @@ class RuntimeLogger:
         self._lock = threading.Lock()
         self._seq = 0
         self._warned = False
-        self.session_id = f"{int(self._now_fn())}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        now_epoch = float(self._now_fn())
+        self.created_at = _local_dt_from_epoch(now_epoch).isoformat(timespec="seconds")
+        self.session_id = str(session_id or build_session_id(now_epoch))
         self.log_path: Optional[Path] = None
+        self.current_path: Optional[Path] = None
 
-        if not self.enabled:
-            return
-
-        logs_dir = self.workdir / ".logs"
         try:
+            logs_dir = self.workdir / ".logs"
             logs_dir.mkdir(parents=True, exist_ok=True)
-            self.log_path = logs_dir / f"session_{int(self._now_fn())}_{os.getpid()}.jsonl"
+            self.log_path = session_log_path(self.workdir, self.session_id)
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.current_path = current_session_pointer_path(self.workdir)
+            pointer_payload = {
+                "version": 1,
+                "session_id": self.session_id,
+                "log_file": str(session_log_relative_path(self.session_id)),
+                "openviking_session_id": self.session_id,
+                "created_at": self.created_at,
+            }
+            self.current_path.write_text(
+                json.dumps(pointer_payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         except Exception as exc:  # pragma: no cover - defensive path
             self.enabled = False
             self._warn_once(f"Runtime logging disabled: {exc}")
 
     @classmethod
-    def from_env(cls, workdir: Path) -> "RuntimeLogger":
+    def from_env(cls, workdir: Path, *, session_id: Optional[str] = None) -> "RuntimeLogger":
         enabled = _env_logging_enabled(os.getenv("NOVEL_AGENT_LOG"))
         max_chars = _env_max_chars(os.getenv("NOVEL_AGENT_LOG_MAX_CHARS"))
-        return cls(workdir, enabled=enabled, max_chars=max_chars)
+        return cls(workdir, enabled=enabled, max_chars=max_chars, session_id=session_id)
 
     def log(self, event: str, component: str, data: Any = None):
         if not self.enabled or not self.log_path:

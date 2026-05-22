@@ -115,6 +115,8 @@ class ContextCompactionTests(unittest.TestCase):
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "graph-confirmed: ..."}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-2", "TodoWrite", {"items": [{"content": "补图谱"}]})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "todo updated"}]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-3", "ask_user", {"question": "你想让谁先出场？"})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-3", "content": "{\"answer\": \"林暮晨\"}"}]},
             {"role": "user", "content": "继续"},
         ]
 
@@ -127,6 +129,7 @@ class ContextCompactionTests(unittest.TestCase):
 
         self.assertEqual("graph-confirmed: ...", result.messages[2]["content"][0]["content"])
         self.assertEqual("todo updated", result.messages[4]["content"][0]["content"])
+        self.assertEqual("{\"answer\": \"林暮晨\"}", result.messages[6]["content"][0]["content"])
 
     def test_user_messages_are_preserved_and_old_assistant_text_is_truncated(self):
         from context_compaction import rule_compact_messages

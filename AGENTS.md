@@ -174,7 +174,6 @@ python s_full.py
 - lead 禁止直接拿：shell、文件写、直接起子代理、后台命令、直接 teammate spawn、直接 claim task、idle、`graph_read_cypher`、任何故事状态写入工具。
 - 固定队友与通用队友可使用 `task` 做受控短期子代理委派；固定队友委派仍受原有写路径与任务归属边界限制。
 - 继续保持 `s_full.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
-- 改动若影响运行方式或行为约定，同步更新 `README.md`、`docs/architecture.md`、`docs/runbook.md`。
 
 ## 控制台进展播报约定
 - lead 与 teammate 的进展播报格式统一为：`[{agent}] {phase}: {summary} -> {next_step}`。
@@ -211,11 +210,6 @@ python s_full.py
 $env:RUN_LIVE_SMOKE='1'
 python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```
-
-## OpenSpec 约束（精简）
-- 先落盘openspec文档再开始实现 而不是先实现再落盘openspec文档
-- 只要是“行为变更”，先读对应 `openspec/changes/<change-id>/` 的 proposal/design/spec/tasks。
-- 对 ledger / graph / prompt-hook / finalization / runtime logging / outline / character-card / lead-policy / graph-explorer 的“实质行为改动”，必须同步更新对应 OpenSpec，避免规范漂移。
 
 ## 常用命令
 ```text

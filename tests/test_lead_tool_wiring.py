@@ -54,8 +54,9 @@ class LeadToolWiringTests(unittest.TestCase):
             "def _tool_schemas_by_name", 1
         )[0]
         self.assertIn('"task"', default_tools_block)
+        self.assertIn('"ask_user"', default_tools_block)
 
-    def test_teammate_task_dispatch_threads_caller_identity(self):
+    def test_teammate_dispatch_threads_caller_identity(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
@@ -64,6 +65,8 @@ class LeadToolWiringTests(unittest.TestCase):
         )[0]
         self.assertIn('if tool_name == "task":', dispatch_block)
         self.assertIn("caller_name=name", dispatch_block)
+        self.assertIn('if tool_name == "ask_graph_explorer":', dispatch_block)
+        self.assertIn('if tool_name == "ask_user":', dispatch_block)
 
     def test_graph_explorer_profile_reuses_subagent_loop(self):
         root = Path(__file__).resolve().parents[1]
@@ -72,10 +75,12 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('"graph_explorer": {', source)
         self.assertIn('"prompt_name": "graph_explorer"', source)
         self.assertIn('"graph_read_cypher"', source)
-        self.assertIn('return run_subagent(prompt, agent_type="graph_explorer")', source)
+        self.assertIn('return run_subagent(prompt, agent_type="graph_explorer", caller_name=caller_name)', source)
+        self.assertIn("caller_name: str = \"\"", source)
 
         profile_block = source.split('"graph_explorer": {', 1)[1].split("},", 1)[0]
-        self.assertIn('"tool_names": ["graph_read_cypher"]', profile_block)
+        self.assertIn('"graph_read_cypher"', profile_block)
+        self.assertIn('"ask_user"', profile_block)
         self.assertNotIn('"get_graph_contract"', profile_block)
         self.assertNotIn('"get_graph_context"', profile_block)
         self.assertNotIn('"lookup_graph"', profile_block)
@@ -96,6 +101,7 @@ class LeadToolWiringTests(unittest.TestCase):
 
         tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
         self.assertIn('"name": "ask_graph_explorer"', tools_block)
+        self.assertIn('"name": "ask_user"', tools_block)
         self.assertNotIn('"name": "graph_read_cypher"', tools_block)
         self.assertNotIn('"name": "get_graph_contract"', tools_block)
         self.assertNotIn('"name": "get_graph_context"', tools_block)
@@ -176,6 +182,7 @@ class LeadToolWiringTests(unittest.TestCase):
                 "source_paths",
                 "max_rows",
             ],
+            "ask_user": ["question", "context", "options"],
             "task_create": ["subject", "description", "owner"],
             "task_get": ["task_id"],
             "task_update": ["task_id", "status", "add_blocked_by", "remove_blocked_by"],

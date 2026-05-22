@@ -15,6 +15,7 @@ class TeammatePolicyTests(unittest.TestCase):
         lead_tools = lead_tool_names()
 
         self.assertIn("TodoWrite", lead_tools)
+        self.assertIn("ask_user", lead_tools)
         self.assertIn("load_skill", lead_tools)
         self.assertIn("task_create", lead_tools)
         self.assertIn("task_list", lead_tools)
@@ -73,6 +74,9 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertIn("TodoWrite", plan_tools)
         self.assertIn("TodoWrite", writer_tools)
         self.assertIn("TodoWrite", finalize_tools)
+        self.assertIn("ask_user", plan_tools)
+        self.assertIn("ask_user", writer_tools)
+        self.assertIn("ask_user", finalize_tools)
         for tool_name in ("shift_story_date", "compare_story_time", "calculate"):
             self.assertIn(tool_name, plan_tools)
             self.assertIn(tool_name, writer_tools)

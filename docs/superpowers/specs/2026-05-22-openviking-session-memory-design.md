@@ -95,19 +95,19 @@ OpenViking 不决定小说事实。OpenViking 返回的内容只能作为 recall
 - `planning/finalizations/CH-###/`
 - `chapters/` 下的章节文件
 
-## OpenViking API 文档来源
+## OpenViking 文档来源
 
-如果实现时不清楚 OpenViking API 的具体用法，应优先查阅本地文档目录：
+当前接入以本地 embedded 模式为准，应优先查阅：
 
 ```text
-D:\agent-memory\OpenViking\docs\zh\api
+D:\agent-memory\OpenViking\docs\zh\getting-started\02-quickstart.md
 ```
 
-核心文件：
+需要进一步确认细节时，再查：
 
-- `01-overview.md`：API 概览、连接模式、认证、响应格式和端点总览。
-- `05-sessions.md`：会话创建、消息写入、`session_used`、`commit_session`、后台 task 查询。
-- `06-retrieval.md`：`find`、`search`、检索参数、结果结构和渐进式读取。
+- `D:\agent-memory\OpenViking\docs\zh\api\05-sessions.md`
+- `D:\agent-memory\OpenViking\docs\zh\api\06-retrieval.md`
+- `D:\agent-memory\OpenViking\openviking\sync_client.py`
 
 ## 运行流程
 
@@ -116,8 +116,9 @@ D:\agent-memory\OpenViking\docs\zh\api
 1. 运行时创建带日期前缀的 session id。
 2. 运行时初始化 `.logs/YYYYMMDD/session_<session-id>.jsonl`。
 3. 运行时写入 `.logs/current.json`。
-4. 运行时初始化 OpenViking，并调用 `get_session(session_id, auto_create=True)` 或等价的创建/恢复逻辑。
-5. 运行时记录 `openviking_session_ready` 日志事件。
+4. 运行时通过 `ov.OpenViking(path=...)` 初始化本地客户端，并调用 `initialize()`。
+5. 运行时调用 `get_session(session_id, auto_create=True)` 或等价的创建/恢复逻辑。
+6. 运行时记录 `openviking_session_ready` 日志事件。
 
 ### 用户请求
 
@@ -170,7 +171,7 @@ viking://agent/memories
 </openviking_memory>
 ```
 
-只有实际渲染进 `<openviking_memory>` 的结果才算“已注入”。运行时可以记录这些 URI，并对它们调用 `session_used(contexts=[...])`。被筛掉或因 token budget 丢弃的 search 结果不记录为 used。
+只有实际渲染进 `<openviking_memory>` 的结果才算“已注入”。如果本地 session 对象暴露 `used(contexts=[...])`，运行时可以记录这些 URI；被筛掉或因 token budget 丢弃的 search 结果不记录为 used。
 
 ## Lead 与 Teammate 边界
 

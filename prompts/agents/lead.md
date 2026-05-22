@@ -5,6 +5,7 @@ sections:
   - read_file_sources
   - lead_story_context
   - lead_coordination
+  - novel
   - skills
   - tool_rules
 dynamic:
