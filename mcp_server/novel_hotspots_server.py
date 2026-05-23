@@ -7,10 +7,11 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Annotated, Any, Callable, Literal
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
+from pydantic import Field
 
 try:
     from mcp.server.fastmcp import FastMCP
@@ -470,10 +471,22 @@ if FastMCP is not None:
 
     @mcp.tool(name="crawl_new_book_hotspots")
     def _crawl_new_book_hotspots_tool(
-        source: str = "both",
-        fanqie_category: str = "",
-        limit: int = MAX_LIMIT,
-        intro_max_chars: int = 300,
+        source: Annotated[
+            Literal["both", "qidian", "fanqie"],
+            Field(description="要抓取的来源：both=起点和番茄，qidian=仅起点，fanqie=仅番茄。"),
+        ] = "both",
+        fanqie_category: Annotated[
+            str,
+            Field(description="番茄男频新书榜分类名或分类ID；source 为 fanqie/both 时必填，例如 西方奇幻 或 1141。"),
+        ] = "",
+        limit: Annotated[
+            int,
+            Field(description="最多返回书籍数量，范围 1 到 100。", ge=1, le=MAX_LIMIT),
+        ] = MAX_LIMIT,
+        intro_max_chars: Annotated[
+            int,
+            Field(description="每本书简介最大字符数，0 表示不返回简介。", ge=0),
+        ] = 300,
     ) -> str:
         """Crawl Qidian and/or Fanqie new-book hotspot lists."""
         return crawl_new_book_hotspots(

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import unittest
@@ -186,6 +187,23 @@ class QidianParserTests(unittest.TestCase):
 
 
 class MCPToolTests(unittest.TestCase):
+    def test_fastmcp_tool_schema_describes_arguments(self):
+        if hotspots.mcp is None:
+            self.skipTest("mcp is not installed")
+
+        tools = asyncio.run(hotspots.mcp.list_tools())
+        tool = next(item for item in tools if item.name == "crawl_new_book_hotspots")
+        properties = tool.inputSchema["properties"]
+
+        self.assertIn("description", properties["source"])
+        self.assertEqual(["both", "qidian", "fanqie"], properties["source"]["enum"])
+        self.assertIn("description", properties["fanqie_category"])
+        self.assertEqual(1, properties["limit"]["minimum"])
+        self.assertEqual(100, properties["limit"]["maximum"])
+        self.assertIn("description", properties["limit"])
+        self.assertEqual(0, properties["intro_max_chars"]["minimum"])
+        self.assertIn("description", properties["intro_max_chars"])
+
     def test_tool_returns_unified_json_with_mock_fetchers(self):
         def fanqie_fetcher(fanqie_category, limit, intro_max_chars):
             return hotspots.CrawlResult(
