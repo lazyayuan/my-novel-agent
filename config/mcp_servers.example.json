@@ -7,6 +7,16 @@
       "allowed_agents": ["lead"],
       "allowed_tools": ["search"],
       "env": {}
+    },
+    "novel_hotspots": {
+      "enabled": false,
+      "command": "python",
+      "args": ["mcp_server/novel_hotspots_server.py"],
+      "allowed_agents": ["lead"],
+      "allowed_tools": ["crawl_new_book_hotspots"],
+      "env": {
+        "QIDIAN_TOPHUB_RANKS": "签约作者新书榜=https://tophub.today/n/MZd7B93vrO;新人作者新书榜=https://tophub.today/n/RrvWVk1o5z"
+      }
     }
   }
 }

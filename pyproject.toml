@@ -6,10 +6,12 @@ readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
     "anthropic",
+    "beautifulsoup4",
     "mcp",
     "neo4j",
     "python-dotenv",
     "PyYAML",
+    "requests",
 ]
 
 [build-system]
