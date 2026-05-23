@@ -33,7 +33,7 @@ NOT a teaching session -- this is the "put it all together" reference.
     |  Plan gate (s10): submit -> approve/reject                        |
     +------------------------------------------------------------------+
 
-    REPL commands: /compact /tasks /team /inbox /mcp status /novel status /novel list /novel new /novel restore /chapter_status /chapter_done /finalize_apply /finalize_retry_graph /finalize_skip
+    REPL commands: input / at the prompt for the current command list.
 """
 
 import json
@@ -80,6 +80,9 @@ from mcp_runtime import MCPRuntime
 from openviking_memory import flatten_text_content
 from openviking_memory import OpenVikingMemoryRuntime
 from prompt_runtime import PromptRuntime
+from repl_commands import render_repl_command_help
+from repl_input import create_repl_prompt
+from repl_input import read_repl_input
 from novel_workspace import apply_active_novel_graph_project
 from novel_workspace import NovelWorkspaceError
 from novel_workspace import NovelWorkspaceManager
@@ -3861,9 +3864,10 @@ if __name__ == "__main__":
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
     history = []
+    repl_prompt = create_repl_prompt()
     while True:
         try:
-            query = input("\033[36ms_full >> \033[0m")
+            query = read_repl_input(repl_prompt, "\033[36ms_full >> \033[0m")
         except (EOFError, KeyboardInterrupt):
             _request_openviking_commit("session_end", allow_disabled=False)
             log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
@@ -3885,6 +3889,11 @@ if __name__ == "__main__":
                 safe_print_text(output)
                 log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
                 continue
+        if query.strip() == "/":
+            output = render_repl_command_help()
+            safe_print_text(output)
+            log_event("repl_command", "repl", {"command": "/", "output": output})
+            continue
         if query.strip().startswith("/model"):
             ok, output = execute_model_command(MODEL_RUNTIME, query.strip())
             safe_print_text(output)

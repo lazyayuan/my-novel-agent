@@ -1,0 +1,91 @@
+import sys
+
+from repl_commands import REPL_COMMANDS
+
+try:
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.completion import Completer
+    from prompt_toolkit.completion import Completion
+    from prompt_toolkit.formatted_text import ANSI
+    from prompt_toolkit.key_binding import KeyBindings
+    from prompt_toolkit.shortcuts import CompleteStyle
+except ImportError:
+    PromptSession = None
+    Completer = object
+    Completion = None
+    ANSI = None
+    KeyBindings = None
+    CompleteStyle = None
+
+
+class SlashCommandCompleter(Completer):
+    def __init__(self, commands=None):
+        self.commands = list(commands or REPL_COMMANDS)
+
+    def get_completions(self, document, complete_event):
+        if Completion is None:
+            return
+        text = document.text_before_cursor
+        if not text.startswith("/"):
+            return
+        for command in self.commands:
+            if command.usage.startswith(text) or command.insert_text.startswith(text):
+                yield Completion(
+                    command.insert_text,
+                    start_position=-len(text),
+                    display=command.usage,
+                    display_meta=command.description,
+                )
+
+
+def accept_selected_completion_or_submit(event):
+    buffer = event.current_buffer
+    complete_state = getattr(buffer, "complete_state", None)
+    completion = getattr(complete_state, "current_completion", None)
+    if completion is None:
+        buffer.validate_and_handle()
+        return
+
+    buffer.apply_completion(completion)
+    if not completion.text.endswith(" "):
+        buffer.validate_and_handle()
+
+
+def create_repl_key_bindings():
+    if KeyBindings is None:
+        return None
+    bindings = KeyBindings()
+
+    @bindings.add("enter")
+    def _(event):
+        accept_selected_completion_or_submit(event)
+
+    return bindings
+
+
+def create_repl_prompt(stdin=None):
+    stdin = stdin or sys.stdin
+    if PromptSession is None or not stdin.isatty():
+        return None
+    try:
+        return PromptSession(
+            completer=SlashCommandCompleter(),
+            complete_while_typing=True,
+            complete_style=CompleteStyle.COLUMN,
+            enable_history_search=False,
+            key_bindings=create_repl_key_bindings(),
+            reserve_space_for_menu=8,
+        )
+    except Exception:
+        return None
+
+
+def read_repl_input(session, prompt_text):
+    if session is None:
+        return input(prompt_text)
+    try:
+        if ANSI is not None:
+            return session.prompt(ANSI(prompt_text))
+        return session.prompt(prompt_text)
+    except RuntimeError:
+        return input(prompt_text)
