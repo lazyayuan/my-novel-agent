@@ -3867,7 +3867,7 @@ if __name__ == "__main__":
     repl_prompt = create_repl_prompt()
     while True:
         try:
-            query = read_repl_input(repl_prompt, "\033[36ms_full >> \033[0m")
+            query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m")
         except (EOFError, KeyboardInterrupt):
             _request_openviking_commit("session_end", allow_disabled=False)
             log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
@@ -3932,7 +3932,7 @@ if __name__ == "__main__":
                 safe_print_text(
                     f"New novel ready: {active['name']}\n"
                     f"graph_project_id={active['graph_project_id']}\n"
-                    "Current workspace was archived and cleared. Restart `python s_full.py` to continue."
+                    "Current workspace was archived and cleared. Restart the novel agent process to continue."
                 )
                 log_event(
                     "repl_command",
@@ -3968,7 +3968,7 @@ if __name__ == "__main__":
                 safe_print_text(
                     f"Archive restored: {parts[2]}\n"
                     f"name={active['name']} graph_project_id={active['graph_project_id']}\n"
-                    "Current workspace was archived before restore. Restart `python s_full.py` to continue."
+                    "Current workspace was archived before restore. Restart the novel agent process to continue."
                 )
                 log_event(
                     "repl_command",

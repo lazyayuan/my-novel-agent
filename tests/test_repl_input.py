@@ -61,6 +61,13 @@ class ReplInputTests(unittest.TestCase):
         self.assertIn("create_repl_prompt()", source)
         self.assertIn("read_repl_input(repl_prompt", source)
 
+    def test_repl_prompt_uses_novel_agent_label(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        self.assertIn("novel-agent >>", source)
+        self.assertNotIn("s_full >>", source)
+
     def test_prompt_creation_falls_back_when_prompt_toolkit_cannot_attach_console(self):
         import repl_input
 
