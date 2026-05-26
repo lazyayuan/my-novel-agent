@@ -2835,6 +2835,35 @@ def handle_plan_review(request_id: str, approve: bool, feedback: str = "") -> st
 
 
 # === SECTION: tool_dispatch (s02) ===
+
+def _normalize_tool_input(tool_input: dict, tool_schema: dict) -> dict:
+    """修正模型常见的参数格式错误。"""
+    schema_props = tool_schema.get("properties", {})
+    normalized = {}
+    for key, value in tool_input.items():
+        # 修正 1: 可选字段传 null → 跳过
+        if value is None:
+            continue
+        prop_schema = schema_props.get(key)
+        if prop_schema and prop_schema.get("type") == "array":
+            # 修正 2: JSON 字符串 → 解析为 list
+            if isinstance(value, str):
+                try:
+                    parsed = json.loads(value)
+                    if isinstance(parsed, list):
+                        value = parsed
+                except (json.JSONDecodeError, ValueError):
+                    pass
+            # 修正 3: 裸字符串 → 包装为单元素 list
+            if isinstance(value, str):
+                value = [value]
+            # 修正 4: 空对象 → 空 list
+            if isinstance(value, dict) and not value:
+                value = []
+        normalized[key] = value
+    return normalized
+
+
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
     "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
