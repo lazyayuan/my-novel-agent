@@ -2087,6 +2087,10 @@ class TeammateManager:
         return run_edit(path, old_text, new_text)
 
     def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
+        # 自动修正常见格式错误
+        _tool_def = next((t for t in TOOLS if t["name"] == tool_name), None)
+        if _tool_def:
+            tool_input = _normalize_tool_input(tool_input, _tool_def.get("input_schema", {}))
         if tool_name == "send_message":
             return self.bus.send(name, tool_input["to"], tool_input["content"])
         if tool_name == "claim_task":
