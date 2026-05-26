@@ -221,11 +221,12 @@ class LeadToolWiringTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        repl_block = source.split('if query.strip().startswith("/chapter_done"):', 1)[1].split('if query.strip().startswith("/finalize_apply"):', 1)[0]
-        self.assertIn("create_chapter_finalization_task", repl_block)
-        self.assertNotIn("FINALIZATION.draft_chapter", repl_block)
-        self.assertNotIn("run_chapter_finalizer", repl_block)
-        self.assertNotIn("run_chapter_finalization_graph_context", repl_block)
+        finalization_block = source.split("def _handle_repl_finalization_commands", 1)[1].split("def _dispatch_repl_command", 1)[0]
+        self.assertIn('if cmd.startswith("/chapter_done")', finalization_block)
+        self.assertIn("create_chapter_finalization_task", finalization_block)
+        self.assertNotIn("FINALIZATION.draft_chapter", finalization_block)
+        self.assertNotIn("run_chapter_finalizer", finalization_block)
+        self.assertNotIn("run_chapter_finalization_graph_context", finalization_block)
 
     def test_domain_finalization_draft_tools_are_registered(self):
         root = Path(__file__).resolve().parents[1]

@@ -1,40 +1,5 @@
 #!/usr/bin/env python3
 # Harness: all mechanisms combined -- the complete cockpit for the model.
-"""
-s_full.py - Full Reference Agent
-
-Capstone implementation combining every mechanism from s01-s11.
-Session s12 (task-aware worktree isolation) is taught separately.
-NOT a teaching session -- this is the "put it all together" reference.
-
-    +------------------------------------------------------------------+
-    |                        FULL AGENT                                 |
-    |                                                                   |
-    |  System prompt (s05 skills, task-first + optional todo nag)      |
-    |                                                                   |
-    |  Before each LLM call:                                            |
-    |  +--------------------+  +------------------+  +--------------+  |
-    |  | Microcompact (s06) |  | Drain bg (s08)   |  | Check inbox  |  |
-    |  | Auto-compact (s06) |  | notifications    |  | (s09)        |  |
-    |  +--------------------+  +------------------+  +--------------+  |
-    |                                                                   |
-    |  Tool dispatch (s02 pattern):                                     |
-    |  +--------+----------+----------+---------+-----------+          |
-    |  | bash   | read     | write    | edit    | TodoWrite |          |
-    |  | task   | load_sk  | compress | bg_run  | bg_check  |          |
-    |  | t_crt  | t_get    | t_upd    | t_list  | spawn_tm  |          |
-    |  | list_tm| send_msg | rd_inbox | bcast   | shutdown  |          |
-    |  | plan   | idle     | claim    |         |           |          |
-    |  +--------+----------+----------+---------+-----------+          |
-    |                                                                   |
-    |  Subagent (s04):  spawn -> work -> return summary                 |
-    |  Teammate (s09):  spawn -> work -> idle -> auto-claim (s11)      |
-    |  Shutdown (s10):  request_id handshake                            |
-    |  Plan gate (s10): submit -> approve/reject                        |
-    +------------------------------------------------------------------+
-
-    REPL commands: input / at the prompt for the current command list.
-"""
 
 import json
 import hashlib
@@ -64,7 +29,7 @@ from context_compaction import shrink_summary_delta
 from context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
 from file_source_rules import validate_file_source_path
-from graph_seed import CHAPTER_1_GRAPH_SEED
+
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
@@ -129,6 +94,8 @@ SKILLS_DIR = WORKDIR / "skills"
 TRANSCRIPT_DIR = WORKDIR / ".transcripts"
 LEDGER_ROOT = WORKDIR / "ledgers"
 TOKEN_THRESHOLD = 100000
+_ctx_request_count = 0
+_CTX_PRINT_INTERVAL = 5
 POLL_INTERVAL = 5
 IDLE_TIMEOUT = 60
 
@@ -256,7 +223,18 @@ def plan_context_compaction(*, model_id: str, payload: dict, max_output_tokens: 
     return decide_compaction_from_estimate(estimate, context_window=window), estimate
 
 
+def _ctx_bar(pct: float, width: int = 10) -> str:
+    filled = round(pct / 100 * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _compact_ctx_line(agent: str, pct: float, input_tokens: int, window: int) -> str:
+    return f"[{agent}] ctx: {_ctx_bar(pct)} {pct:.0f}% ({input_tokens // 1000}k/{window // 1000}k)"
+
+
 def observe_context_estimate(agent: str, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None) -> dict:
+    global _ctx_request_count
+    _ctx_request_count += 1
     active_scope = scope or current_usage_scope()
     if not active_scope:
         return {}
@@ -270,21 +248,11 @@ def observe_context_estimate(agent: str, model_id: str, payload: dict, max_outpu
         context_window=window if isinstance(window, int) else None,
         max_output_tokens=int(max_output_tokens),
     )
-    input_estimate = int(estimate.get("input_estimate") or 0)
-    if isinstance(window, int) and window > 0 and estimate.get("used_ratio") is not None:
-        used_ratio = float(estimate.get("used_ratio") or 0.0) * 100.0
-        projected_ratio = float(estimate.get("projected_ratio") or 0.0) * 100.0
-        remaining = int(estimate.get("remaining_tokens") or 0)
-        safe_print_text(
-            f"[{agent}] context_estimate: model={model_id} input≈{input_estimate} "
-            f"window={window} used≈{used_ratio:.1f}% remaining≈{remaining} "
-            f"max_output={int(max_output_tokens)} projected≈{projected_ratio:.1f}%"
-        )
-    else:
-        safe_print_text(
-            f"[{agent}] context_estimate: model={model_id} input≈{input_estimate} "
-            f"window=unknown max_output={int(max_output_tokens)}"
-        )
+    if _ctx_request_count % _CTX_PRINT_INTERVAL == 0:
+        input_estimate = int(estimate.get("input_estimate") or 0)
+        if isinstance(window, int) and window > 0 and estimate.get("projected_ratio") is not None:
+            projected_pct = float(estimate.get("projected_ratio") or 0.0) * 100.0
+            safe_print_text(_compact_ctx_line(agent, projected_pct, input_estimate, window))
     return estimate
 
 
@@ -302,26 +270,6 @@ def observe_context_actual(agent: str, model_id: str, payload_units: int, usage:
         usage=usage or {},
         context_window=window if isinstance(window, int) else None,
     )
-    input_tokens = record.get("input_tokens")
-    output_tokens = record.get("output_tokens")
-    output_text = str(output_tokens if output_tokens is not None else "unknown")
-    if input_tokens is None:
-        safe_print_text(
-            f"[{agent}] context_actual: model={model_id} input=unknown "
-            f"output={output_text} window={window if isinstance(window, int) and window > 0 else 'unknown'}"
-        )
-        return record
-    if isinstance(window, int) and window > 0:
-        used_ratio = float(input_tokens) * 100.0 / float(window)
-        safe_print_text(
-            f"[{agent}] context_actual: model={model_id} input={int(input_tokens)} "
-            f"output={output_text} window={window} used={used_ratio:.1f}%"
-        )
-    else:
-        safe_print_text(
-            f"[{agent}] context_actual: model={model_id} input={int(input_tokens)} "
-            f"output={output_text} window=unknown"
-        )
     return record
 
 
@@ -361,6 +309,35 @@ def safe_print_text(text: str):
         data = str(text).encode(encoding, errors="replace")
         sys.stdout.buffer.write(data + b"\n")
         sys.stdout.flush()
+
+
+def _stream_print(text: str):
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "utf-8"
+        data = str(text).encode(encoding, errors="replace")
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
+def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True):
+    if not print_stream:
+        return client.messages.create(
+            model=model, system=system, messages=messages,
+            tools=tools, max_tokens=max_tokens,
+        )
+    with client.messages.stream(
+        model=model, system=system, messages=messages,
+        tools=tools, max_tokens=max_tokens,
+    ) as stream:
+        for text in stream.text_stream:
+            _stream_print(text)
+    response = stream.get_final_message()
+    if response.stop_reason != "tool_use":
+        _stream_print("\n")
+    return response
 
 
 def log_event(event: str, component: str, data=None):
@@ -719,6 +696,8 @@ def build_agent_log_context(
     round_index: int = None,
     prompt_name: str = None,
     fixed_teammate: bool = None,
+    caller_name: str = None,
+    caller_is_fixed: bool = None,
 ) -> dict:
     payload = {
         "agent_name": str(agent_name),
@@ -736,6 +715,10 @@ def build_agent_log_context(
         payload["prompt_name"] = str(prompt_name)
     if fixed_teammate is not None:
         payload["fixed_teammate"] = bool(fixed_teammate)
+    if caller_name is not None:
+        payload["caller_name"] = str(caller_name)
+    if caller_is_fixed is not None:
+        payload["caller_is_fixed"] = bool(caller_is_fixed)
     return payload
 
 
@@ -896,14 +879,6 @@ def run_init_graph_schema(reset_project: bool = False) -> str:
         if reset_project:
             result["reset"] = store.reset_project(confirm_project_id=store.project_id)
         return result
-
-    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
-
-
-def run_import_graph_seed(reset_project: bool = False) -> str:
-    def work(store: NovelGraphStore):
-        store.init_schema()
-        return store.import_seed(CHAPTER_1_GRAPH_SEED, reset_project=reset_project)
 
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
@@ -1470,12 +1445,13 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                     )
                     break
 
-            resp = client.messages.create(
+            resp = stream_messages_create(
                 model=model_id,
                 system=system_prompt,
                 messages=sub_msgs,
                 tools=sub_tools,
                 max_tokens=request_max_tokens,
+                print_stream=True,
             )
             usage_snapshot = snapshot_usage(resp)
             observe_context_actual_fn(
@@ -1850,6 +1826,16 @@ class TaskManager:
         task["status"] = "in_progress"
         self._save(task)
         return f"Claimed task #{tid} for {owner}"
+
+    def reset_stale_tasks(self) -> list:
+        reset_ids = []
+        for path in sorted(TASKS_DIR.glob("task_*.json")):
+            task = json.loads(path.read_text(encoding="utf-8"))
+            if task.get("status") == "in_progress":
+                task["status"] = "pending"
+                self._save(task)
+                reset_ids.append(str(task["id"]))
+        return reset_ids
 
 
 # === SECTION: background (s08) ===
@@ -2495,9 +2481,9 @@ class TeammateManager:
                                 8000,
                                 scope=usage_scope,
                             )
-                            response = client.messages.create(
+                            response = stream_messages_create(
                                 model=model_id, system=sys_prompt, messages=messages,
-                                tools=tools, max_tokens=8000)
+                                tools=tools, max_tokens=8000, print_stream=True)
                             usage_snapshot = snapshot_usage(response)
                             observe_context_actual_fn(
                                 name,
@@ -3286,50 +3272,143 @@ def _current_log_path():
     return LOGGER.log_path if LOGGER is not None else None
 
 
+def _callable_or_default(candidate, default):
+    return candidate if callable(candidate) else default
+
+
+def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
+    text = str(turn_query or "").strip()
+    if text:
+        return text
+    for message in reversed(messages):
+        if str(message.get("role", "")) != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    return ""
+
+
+def _prepare_turn_memory_block(memory_runtime, turn_query_text: str) -> str:
+    if memory_runtime is None or not turn_query_text:
+        return ""
+    try:
+        memory_result = memory_runtime.prepare_turn(turn_query_text)
+    except Exception as exc:
+        memory_result = {"ok": False, "error": str(exc)}
+    if memory_result.get("ok"):
+        search_result = dict(memory_result.get("result") or {})
+        log_event(
+            "openviking_search",
+            "memory",
+            {
+                "session_id": getattr(memory_runtime, "session_id", ""),
+                "query": turn_query_text,
+                "memory_count": len(list(search_result.get("memories") or [])),
+            },
+        )
+        memory_block = str(memory_result.get("memory_block") or "")
+        injected_contexts = list(memory_result.get("used_contexts") or [])
+        if memory_block.strip():
+            log_event(
+                "openviking_memory_injected",
+                "memory",
+                {
+                    "session_id": getattr(memory_runtime, "session_id", ""),
+                    "count": len(injected_contexts),
+                    "contexts": injected_contexts,
+                    "chars": len(memory_block),
+                },
+            )
+        if injected_contexts and hasattr(memory_runtime, "record_used"):
+            try:
+                used_result = memory_runtime.record_used(injected_contexts)
+            except Exception as exc:
+                used_result = {"ok": False, "error": str(exc)}
+            if used_result.get("ok"):
+                log_event(
+                    "openviking_session_used",
+                    "memory",
+                    {
+                        "session_id": getattr(memory_runtime, "session_id", ""),
+                        "contexts": injected_contexts,
+                    },
+                )
+            elif used_result.get("error"):
+                log_event(
+                    "openviking_error",
+                    "memory",
+                    {
+                        "phase": "session_used",
+                        "session_id": getattr(memory_runtime, "session_id", ""),
+                        "contexts": injected_contexts,
+                        "error": used_result.get("error"),
+                    },
+                )
+        return memory_block
+    if memory_result.get("error"):
+        log_event(
+            "openviking_error",
+            "memory",
+            {
+                "phase": "search",
+                "session_id": getattr(memory_runtime, "session_id", ""),
+                "query": turn_query_text,
+                "error": memory_result.get("error"),
+            },
+        )
+    return ""
+
+
 # === SECTION: agent_loop ===
 def agent_loop(messages: list, turn_query: str = ""):
-    summarize_log_fn = globals().get("summarize_log_value")
-    if not callable(summarize_log_fn):
-        summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
-    tool_output_log_fields_fn = globals().get("tool_output_log_fields")
-    if not callable(tool_output_log_fields_fn):
-        tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
-    current_model_id_fn = globals().get("current_model_id")
-    if not callable(current_model_id_fn):
-        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-    begin_usage_scope_fn = globals().get("begin_usage_scope")
-    if not callable(begin_usage_scope_fn):
-        begin_usage_scope_fn = lambda _agent: None
-    end_usage_scope_fn = globals().get("end_usage_scope")
-    if not callable(end_usage_scope_fn):
-        end_usage_scope_fn = lambda _scope: None
-    observe_context_estimate_fn = globals().get("observe_context_estimate")
-    if not callable(observe_context_estimate_fn):
-        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-    observe_context_actual_fn = globals().get("observe_context_actual")
-    if not callable(observe_context_actual_fn):
-        observe_context_actual_fn = lambda *_args, **_kwargs: {}
-    emit_token_summary_fn = globals().get("emit_token_summary")
-    if not callable(emit_token_summary_fn):
-        emit_token_summary_fn = lambda *_args, **_kwargs: None
-    progress_emit_fn = globals().get("emit_progress")
-    if not callable(progress_emit_fn):
-        progress_emit_fn = lambda *_args, **_kwargs: False
-    plan_context_compaction_fn = globals().get("plan_context_compaction")
-    if not callable(plan_context_compaction_fn):
-        plan_context_compaction_fn = lambda **_kwargs: (
+    summarize_log_fn = _callable_or_default(
+        globals().get("summarize_log_value"),
+        lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]},
+    )
+    tool_output_log_fields_fn = _callable_or_default(
+        globals().get("tool_output_log_fields"),
+        lambda _tool_name, output, _status: {"output_mode": "full", "output": output},
+    )
+    current_model_id_fn = _callable_or_default(
+        globals().get("current_model_id"),
+        lambda: str(globals().get("MODEL", "")),
+    )
+    begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
+    end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
+    observe_context_estimate_fn = _callable_or_default(
+        globals().get("observe_context_estimate"),
+        lambda *_args, **_kwargs: {},
+    )
+    observe_context_actual_fn = _callable_or_default(
+        globals().get("observe_context_actual"),
+        lambda *_args, **_kwargs: {},
+    )
+    emit_token_summary_fn = _callable_or_default(
+        globals().get("emit_token_summary"),
+        lambda *_args, **_kwargs: None,
+    )
+    progress_emit_fn = _callable_or_default(
+        globals().get("emit_progress"),
+        lambda *_args, **_kwargs: False,
+    )
+    plan_context_compaction_fn = _callable_or_default(
+        globals().get("plan_context_compaction"),
+        lambda **_kwargs: (
             {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
             {},
-        )
+        ),
+    )
     rule_compact_messages_fn = globals().get("rule_compact_messages")
-    tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
-    if not callable(tool_progress_snapshot_fn):
-        tool_progress_snapshot_fn = lambda name, output, status: (
+    tool_progress_snapshot_fn = _callable_or_default(
+        globals().get("_tool_progress_snapshot"),
+        lambda name, output, status: (
             f"{name} 完成",
             str(output or "")[:120],
             str(status) != "ok",
             str(output or ""),
-        )
+        ),
+    )
 
     def decision_value(decision, key: str, default=None):
         if isinstance(decision, dict):
@@ -3359,81 +3438,8 @@ def agent_loop(messages: list, turn_query: str = ""):
     auto_tier3_disabled = False
     started_emitted = False
     memory_runtime = globals().get("MEMORY_RUNTIME")
-    memory_block = ""
-    turn_query_text = str(turn_query or "").strip()
-    if not turn_query_text:
-        for message in reversed(messages):
-            if str(message.get("role", "")) != "user":
-                continue
-            content = message.get("content")
-            if isinstance(content, str) and content.strip():
-                turn_query_text = content.strip()
-                break
-    if memory_runtime is not None and turn_query_text:
-        try:
-            memory_result = memory_runtime.prepare_turn(turn_query_text)
-        except Exception as exc:
-            memory_result = {"ok": False, "error": str(exc)}
-        if memory_result.get("ok"):
-            search_result = dict(memory_result.get("result") or {})
-            log_event(
-                "openviking_search",
-                "memory",
-                {
-                    "session_id": getattr(memory_runtime, "session_id", ""),
-                    "query": turn_query_text,
-                    "memory_count": len(list(search_result.get("memories") or [])),
-                },
-            )
-            memory_block = str(memory_result.get("memory_block") or "")
-            injected_contexts = list(memory_result.get("used_contexts") or [])
-            if memory_block.strip():
-                log_event(
-                    "openviking_memory_injected",
-                    "memory",
-                    {
-                        "session_id": getattr(memory_runtime, "session_id", ""),
-                        "count": len(injected_contexts),
-                        "contexts": injected_contexts,
-                        "chars": len(memory_block),
-                    },
-                )
-            if injected_contexts and hasattr(memory_runtime, "record_used"):
-                try:
-                    used_result = memory_runtime.record_used(injected_contexts)
-                except Exception as exc:
-                    used_result = {"ok": False, "error": str(exc)}
-                if used_result.get("ok"):
-                    log_event(
-                        "openviking_session_used",
-                        "memory",
-                        {
-                            "session_id": getattr(memory_runtime, "session_id", ""),
-                            "contexts": injected_contexts,
-                        },
-                    )
-                elif used_result.get("error"):
-                    log_event(
-                        "openviking_error",
-                        "memory",
-                        {
-                            "phase": "session_used",
-                            "session_id": getattr(memory_runtime, "session_id", ""),
-                            "contexts": injected_contexts,
-                            "error": used_result.get("error"),
-                        },
-                    )
-        elif memory_result.get("error"):
-            log_event(
-                "openviking_error",
-                "memory",
-                {
-                    "phase": "search",
-                    "session_id": getattr(memory_runtime, "session_id", ""),
-                    "query": turn_query_text,
-                    "error": memory_result.get("error"),
-                },
-            )
+    turn_query_text = _resolve_turn_query_text(messages, turn_query)
+    memory_block = _prepare_turn_memory_block(memory_runtime, turn_query_text)
     while True:
         if not started_emitted:
             progress_emit_fn(
@@ -3641,9 +3647,9 @@ def agent_loop(messages: list, turn_query: str = ""):
             8000,
             scope=usage_scope,
         )
-        response = client.messages.create(
+        response = stream_messages_create(
             model=model_id, system=system_prompt, messages=messages,
-            tools=lead_tool_schemas, max_tokens=8000,
+            tools=lead_tool_schemas, max_tokens=8000, print_stream=True,
         )
         usage_snapshot = snapshot_usage(response)
         observe_context_actual_fn(
@@ -3857,9 +3863,416 @@ def agent_loop(messages: list, turn_query: str = ""):
             return
 
 
+def _handle_repl_root_commands(cmd: str, query: str, history: list):
+    if cmd == "/":
+        output = render_repl_command_help()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/", "output": output})
+        return "continue"
+    if cmd.startswith("/model"):
+        ok, output = execute_model_command(MODEL_RUNTIME, cmd)
+        safe_print_text(output)
+        log_event(
+            "repl_command" if ok else "repl_command_error",
+            "repl",
+            {
+                "command": cmd,
+                "ok": ok,
+                "output": output,
+                "active_model": current_model_id(),
+            },
+        )
+        return "continue"
+    if cmd == "/compact":
+        if history:
+            print("[manual compact via /compact]")
+            try:
+                history[:] = auto_compact(history)
+            except Exception as exc:
+                safe_print_text(f"/compact failed: {exc}")
+        log_event("repl_command", "repl", {"command": "/compact", "history_len": len(history)})
+        return "continue"
+    return None
+
+
+def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list):
+    if cmd == "/novel status":
+        output = NOVEL_WORKSPACE.render_status()
+        safe_print_text(output)
+        log_event("repl_command", "novel_workspace", {"command": "/novel status", "output": output})
+        return "continue"
+    if cmd == "/novel list":
+        output = NOVEL_WORKSPACE.render_archive_list()
+        safe_print_text(output)
+        log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
+        return "continue"
+    if cmd.startswith("/novel new"):
+        parts = cmd.split(maxsplit=2)
+        name = parts[2] if len(parts) == 3 else ""
+        _request_openviking_commit("novel_new", allow_disabled=False)
+        try:
+            result = NOVEL_WORKSPACE.start_new_novel(
+                name=name,
+                current_session_id=_current_session_id(),
+                current_log_path=_current_log_path(),
+            )
+            active = result["active"]
+            safe_print_text(
+                f"New novel ready: {active['name']}\n"
+                f"graph_project_id={active['graph_project_id']}\n"
+                "Current workspace was archived and cleared. Restart the novel agent process to continue."
+            )
+            log_event(
+                "repl_command",
+                "novel_workspace",
+                {
+                    "command": "/novel new",
+                    "name": active.get("name"),
+                    "graph_project_id": active.get("graph_project_id"),
+                    "archive_id": (result.get("archived_current") or {}).get("archive_id"),
+                },
+            )
+            log_event("session_end", "repl", {"reason": "novel_new", "archive_id": (result.get("archived_current") or {}).get("archive_id")})
+            return "break"
+        except NovelWorkspaceError as exc:
+            safe_print_text(f"Novel workspace error: {exc}")
+            log_event("repl_command_error", "novel_workspace", {"command": "/novel new", "error": str(exc)})
+            return "continue"
+    if cmd.startswith("/novel restore"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            output = "Usage: /novel restore <archive-id>"
+            safe_print_text(output)
+            log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
+            return "continue"
+        _request_openviking_commit("novel_restore", allow_disabled=False)
+        try:
+            result = NOVEL_WORKSPACE.restore_archive(
+                parts[2],
+                current_session_id=_current_session_id(),
+                current_log_path=_current_log_path(),
+            )
+            active = result["active"]
+            safe_print_text(
+                f"Archive restored: {parts[2]}\n"
+                f"name={active['name']} graph_project_id={active['graph_project_id']}\n"
+                "Current workspace was archived before restore. Restart the novel agent process to continue."
+            )
+            log_event(
+                "repl_command",
+                "novel_workspace",
+                {
+                    "command": "/novel restore",
+                    "archive_id": parts[2],
+                    "name": active.get("name"),
+                    "graph_project_id": active.get("graph_project_id"),
+                    "pre_restore_archive_id": (result.get("pre_restore_archive") or {}).get("archive_id"),
+                },
+            )
+            log_event("session_end", "repl", {"reason": "novel_restore", "archive_id": parts[2]})
+            return "break"
+        except NovelWorkspaceError as exc:
+            safe_print_text(f"Novel workspace error: {exc}")
+            log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": str(exc)})
+            return "continue"
+    return None
+
+
+def _handle_repl_session_commands(cmd: str, _query: str, history: list):
+    if cmd == "/session current":
+        output = _render_session_current()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/session current", "output": output})
+        return "continue"
+    if cmd == "/session list":
+        output = _render_session_list()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/session list", "output": output})
+        return "continue"
+    if cmd.startswith("/session show"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            output = "Usage: /session show <session-id>"
+            safe_print_text(output)
+            log_event("repl_command_error", "repl", {"command": "/session show", "error": "invalid_usage"})
+            return "continue"
+        try:
+            output = render_session_view(WORKDIR, parts[2])
+            safe_print_text(output)
+            log_event(
+                "repl_command",
+                "repl",
+                {"command": "/session show", "session_id": parts[2], "output": output},
+            )
+        except Exception as exc:
+            safe_print_text(str(exc))
+            log_event(
+                "repl_command_error",
+                "repl",
+                {"command": "/session show", "session_id": parts[2], "error": str(exc)},
+            )
+        return "continue"
+    if cmd == "/session new":
+        _request_openviking_commit("session_new", allow_disabled=False)
+        log_event("session_end", "repl", {"reason": "session_new"})
+        history.clear()
+        _start_repl_session()
+        output = _render_session_current()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/session new", "output": output})
+        return "continue"
+    return None
+
+
+def _handle_repl_memory_commands(cmd: str, _query: str, _history: list):
+    if cmd == "/memory status":
+        output = _render_memory_status()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/memory status", "output": output})
+        return "continue"
+    if cmd == "/memory commit":
+        result = _request_openviking_commit("manual", allow_disabled=True)
+        if result.get("ok"):
+            output = json.dumps(result.get("result") or {}, ensure_ascii=False, indent=2)
+        else:
+            output = str(result.get("error") or result.get("skipped") or "memory commit skipped")
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/memory commit", "output": output})
+        return "continue"
+    if cmd == "/memory on":
+        if MEMORY_RUNTIME is not None:
+            MEMORY_RUNTIME.set_enabled(True)
+            if not MEMORY_RUNTIME.ready and LOGGER is not None:
+                retry = MEMORY_RUNTIME.start_session(LOGGER.session_id)
+                if retry.get("ok"):
+                    log_event(
+                        "openviking_session_ready",
+                        "memory",
+                        {
+                            "session_id": LOGGER.session_id,
+                            "path": getattr(MEMORY_RUNTIME, "path", ""),
+                        },
+                    )
+                elif retry.get("error"):
+                    _log_openviking_error(
+                        "session_ready",
+                        retry.get("error"),
+                        session_id=LOGGER.session_id,
+                        path=getattr(MEMORY_RUNTIME, "path", ""),
+                    )
+        output = _render_memory_status()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/memory on", "output": output})
+        return "continue"
+    if cmd == "/memory off":
+        if MEMORY_RUNTIME is not None:
+            MEMORY_RUNTIME.set_enabled(False)
+        output = _render_memory_status()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/memory off", "output": output})
+        return "continue"
+    return None
+
+
+def _handle_repl_questions_commands(cmd: str, _query: str, _history: list):
+    if cmd == "/questions":
+        output = _render_pending_questions()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/questions", "output": output})
+        return "continue"
+    if cmd.startswith("/answer"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            output = "Usage: /answer <question_id> <answer>"
+            safe_print_text(output)
+            log_event("repl_command_error", "repl", {"command": "/answer", "error": "invalid_usage"})
+            return "continue"
+        result = _submit_pending_answer(parts[2], question_id=parts[1], source="slash_answer")
+        output = _answer_result_text(result)
+        safe_print_text(output)
+        log_event(
+            "repl_command" if bool(result.get("ok")) else "repl_command_error",
+            "repl",
+            {"command": "/answer", "question_id": parts[1], "output": output},
+        )
+        return "continue"
+    return None
+
+
+def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
+    if cmd == "/mcp status":
+        output = MCP_RUNTIME.render_status()
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/mcp status", "output": output})
+        return "continue"
+    if cmd == "/tasks":
+        task_output = TASK_MGR.list_all()
+        print(task_output)
+        log_event("repl_command", "repl", {"command": "/tasks", "output": task_output})
+        return "continue"
+    if cmd == "/team":
+        team_output = TEAM.list_all()
+        print(team_output)
+        log_event("repl_command", "repl", {"command": "/team", "output": team_output})
+        return "continue"
+    if cmd == "/inbox":
+        inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2)
+        print(inbox_output)
+        log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
+        return "continue"
+    return None
+
+
+def _handle_repl_finalization_commands(cmd: str, _query: str, _history: list):
+    if cmd == "/chapter_status":
+        status_output = FINALIZATION.render_status()
+        safe_print_text(status_output)
+        log_event("repl_command", "chapter_finalization", {"command": "/chapter_status", "output": status_output})
+        return "continue"
+    if cmd.startswith("/chapter_done"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            print("Usage: /chapter_done CH-### chapters/chapter_N.md")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": "invalid_usage"})
+            return "continue"
+        try:
+            result = create_chapter_finalization_task(parts[1], parts[2])
+            task = result["task"]
+            safe_print_text(
+                f"Finalization task created: #{task['id']} @finalize_agent\n"
+                f"chapter={result['chapter_id']} path={result['chapter_path']}\n"
+                f"Wait for finalize_agent to write planning/finalizations/{result['chapter_id']}/finalization.json, "
+                f"review it, then run /finalize_apply {result['chapter_id']}."
+            )
+            log_event(
+                "repl_command",
+                "chapter_finalization",
+                {
+                    "command": "/chapter_done",
+                    "chapter_id": result.get("chapter_id"),
+                    "chapter_path": result.get("chapter_path"),
+                    "task_id": task.get("id"),
+                    "owner": task.get("owner"),
+                },
+            )
+        except ChapterFinalizationError as e:
+            safe_print_text(f"Finalization error: {e}")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
+        except Exception as e:
+            safe_print_text(f"Finalization error: {e}")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
+        return "continue"
+    if cmd.startswith("/finalize_apply"):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) != 2:
+            print("Usage: /finalize_apply CH-###")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_apply", "error": "invalid_usage"})
+            return "continue"
+        result = FINALIZATION.apply_chapter(
+            parts[1],
+            ledger_apply=lambda chapter_id, actions: apply_ledger_updates(LEDGER_ROOT, chapter_id, actions),
+            card_apply=lambda chapter_id, actions: apply_character_card_updates(WORKDIR, chapter_id, actions),
+            graph_apply=apply_graph_actions,
+        )
+        safe_print_text(summarize_finalization_result(result))
+        plan = result.get("plan", {})
+        log_event(
+            "repl_command",
+            "chapter_finalization",
+            {
+                "command": "/finalize_apply",
+                "chapter_id": plan.get("chapter_id", parts[1]),
+                "ok": result.get("ok"),
+                "status": plan.get("status"),
+                "ledger_status": plan.get("ledger_status"),
+                "card_status": plan.get("card_status"),
+                "graph_status": plan.get("graph_status"),
+                "warnings": plan.get("warnings", []),
+                "errors": result.get("errors") or plan.get("errors") or [],
+            },
+        )
+        return "continue"
+    if cmd.startswith("/finalize_retry_graph"):
+        parts = cmd.split(maxsplit=1)
+        if len(parts) != 2:
+            print("Usage: /finalize_retry_graph CH-###")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_retry_graph", "error": "invalid_usage"})
+            return "continue"
+        result = FINALIZATION.retry_graph(parts[1], graph_apply=apply_graph_actions)
+        safe_print_text(summarize_finalization_result(result))
+        plan = result.get("plan", {})
+        log_event(
+            "repl_command",
+            "chapter_finalization",
+            {
+                "command": "/finalize_retry_graph",
+                "chapter_id": plan.get("chapter_id", parts[1]),
+                "ok": result.get("ok"),
+                "status": plan.get("status"),
+                "ledger_status": plan.get("ledger_status"),
+                "card_status": plan.get("card_status"),
+                "graph_status": plan.get("graph_status"),
+                "warnings": plan.get("warnings", []),
+                "errors": result.get("errors") or plan.get("errors") or [],
+            },
+        )
+        return "continue"
+    if cmd.startswith("/finalize_skip"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            print("Usage: /finalize_skip CH-### <reason>")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": "invalid_usage"})
+            return "continue"
+        try:
+            plan = FINALIZATION.skip_chapter(parts[1], parts[2])
+            safe_print_text(f"{plan['chapter_id']} finalization skipped: {plan['skip_reason']}")
+            log_event(
+                "repl_command",
+                "chapter_finalization",
+                {
+                    "command": "/finalize_skip",
+                    "chapter_id": plan.get("chapter_id"),
+                    "status": plan.get("status"),
+                    "ledger_status": plan.get("ledger_status"),
+                    "card_status": plan.get("card_status"),
+                    "graph_status": plan.get("graph_status"),
+                    "skip_reason": plan.get("skip_reason"),
+                    "warnings": plan.get("warnings", []),
+                    "errors": plan.get("errors", []),
+                },
+            )
+        except ChapterFinalizationError as e:
+            safe_print_text(f"Finalization error: {e}")
+            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": str(e)})
+        return "continue"
+    return None
+
+
+def _dispatch_repl_command(query: str, history: list):
+    cmd = query.strip()
+    handlers = (
+        _handle_repl_root_commands,
+        _handle_repl_novel_workspace_commands,
+        _handle_repl_session_commands,
+        _handle_repl_memory_commands,
+        _handle_repl_questions_commands,
+        _handle_repl_runtime_commands,
+        _handle_repl_finalization_commands,
+    )
+    for handler in handlers:
+        action = handler(cmd, query, history)
+        if action:
+            return action
+    return None
+
+
 # === SECTION: repl ===
 if __name__ == "__main__":
     _start_repl_session()
+    stale_ids = TASK_MGR.reset_stale_tasks()
+    if stale_ids:
+        safe_print_text(f"[team] 已重置中断任务: {', '.join('#' + tid for tid in stale_ids)}")
+        log_event("stale_tasks_reset", "task", {"reset_ids": stale_ids})
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
@@ -3889,362 +4302,10 @@ if __name__ == "__main__":
                 safe_print_text(output)
                 log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
                 continue
-        if query.strip() == "/":
-            output = render_repl_command_help()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/", "output": output})
-            continue
-        if query.strip().startswith("/model"):
-            ok, output = execute_model_command(MODEL_RUNTIME, query.strip())
-            safe_print_text(output)
-            log_event(
-                "repl_command" if ok else "repl_command_error",
-                "repl",
-                {
-                    "command": query.strip(),
-                    "ok": ok,
-                    "output": output,
-                    "active_model": current_model_id(),
-                },
-            )
-            continue
-        if query.strip() == "/novel status":
-            output = NOVEL_WORKSPACE.render_status()
-            safe_print_text(output)
-            log_event("repl_command", "novel_workspace", {"command": "/novel status", "output": output})
-            continue
-        if query.strip() == "/novel list":
-            output = NOVEL_WORKSPACE.render_archive_list()
-            safe_print_text(output)
-            log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
-            continue
-        if query.strip().startswith("/novel new"):
-            parts = query.strip().split(maxsplit=2)
-            name = parts[2] if len(parts) == 3 else ""
-            _request_openviking_commit("novel_new", allow_disabled=False)
-            try:
-                result = NOVEL_WORKSPACE.start_new_novel(
-                    name=name,
-                    current_session_id=_current_session_id(),
-                    current_log_path=_current_log_path(),
-                )
-                active = result["active"]
-                safe_print_text(
-                    f"New novel ready: {active['name']}\n"
-                    f"graph_project_id={active['graph_project_id']}\n"
-                    "Current workspace was archived and cleared. Restart the novel agent process to continue."
-                )
-                log_event(
-                    "repl_command",
-                    "novel_workspace",
-                    {
-                        "command": "/novel new",
-                        "name": active.get("name"),
-                        "graph_project_id": active.get("graph_project_id"),
-                        "archive_id": (result.get("archived_current") or {}).get("archive_id"),
-                    },
-                )
-                log_event("session_end", "repl", {"reason": "novel_new", "archive_id": (result.get("archived_current") or {}).get("archive_id")})
-                break
-            except NovelWorkspaceError as exc:
-                safe_print_text(f"Novel workspace error: {exc}")
-                log_event("repl_command_error", "novel_workspace", {"command": "/novel new", "error": str(exc)})
-                continue
-        if query.strip().startswith("/novel restore"):
-            parts = query.strip().split(maxsplit=2)
-            if len(parts) != 3:
-                output = "Usage: /novel restore <archive-id>"
-                safe_print_text(output)
-                log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
-                continue
-            _request_openviking_commit("novel_restore", allow_disabled=False)
-            try:
-                result = NOVEL_WORKSPACE.restore_archive(
-                    parts[2],
-                    current_session_id=_current_session_id(),
-                    current_log_path=_current_log_path(),
-                )
-                active = result["active"]
-                safe_print_text(
-                    f"Archive restored: {parts[2]}\n"
-                    f"name={active['name']} graph_project_id={active['graph_project_id']}\n"
-                    "Current workspace was archived before restore. Restart the novel agent process to continue."
-                )
-                log_event(
-                    "repl_command",
-                    "novel_workspace",
-                    {
-                        "command": "/novel restore",
-                        "archive_id": parts[2],
-                        "name": active.get("name"),
-                        "graph_project_id": active.get("graph_project_id"),
-                        "pre_restore_archive_id": (result.get("pre_restore_archive") or {}).get("archive_id"),
-                    },
-                )
-                log_event("session_end", "repl", {"reason": "novel_restore", "archive_id": parts[2]})
-                break
-            except NovelWorkspaceError as exc:
-                safe_print_text(f"Novel workspace error: {exc}")
-                log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": str(exc)})
-                continue
-        if query.strip() == "/session current":
-            output = _render_session_current()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/session current", "output": output})
-            continue
-        if query.strip() == "/session list":
-            output = _render_session_list()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/session list", "output": output})
-            continue
-        if query.strip().startswith("/session show"):
-            parts = query.strip().split(maxsplit=2)
-            if len(parts) != 3:
-                output = "Usage: /session show <session-id>"
-                safe_print_text(output)
-                log_event("repl_command_error", "repl", {"command": "/session show", "error": "invalid_usage"})
-                continue
-            try:
-                output = render_session_view(WORKDIR, parts[2])
-                safe_print_text(output)
-                log_event(
-                    "repl_command",
-                    "repl",
-                    {"command": "/session show", "session_id": parts[2], "output": output},
-                )
-            except Exception as exc:
-                safe_print_text(str(exc))
-                log_event(
-                    "repl_command_error",
-                    "repl",
-                    {"command": "/session show", "session_id": parts[2], "error": str(exc)},
-                )
-            continue
-        if query.strip() == "/session new":
-            _request_openviking_commit("session_new", allow_disabled=False)
-            log_event("session_end", "repl", {"reason": "session_new"})
-            history = []
-            _start_repl_session()
-            output = _render_session_current()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/session new", "output": output})
-            continue
-        if query.strip() == "/mcp status":
-            output = MCP_RUNTIME.render_status()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/mcp status", "output": output})
-            continue
-        if query.strip() == "/memory status":
-            output = _render_memory_status()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/memory status", "output": output})
-            continue
-        if query.strip() == "/memory commit":
-            result = _request_openviking_commit("manual", allow_disabled=True)
-            if result.get("ok"):
-                output = json.dumps(result.get("result") or {}, ensure_ascii=False, indent=2)
-            else:
-                output = str(result.get("error") or result.get("skipped") or "memory commit skipped")
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/memory commit", "output": output})
-            continue
-        if query.strip() == "/memory on":
-            if MEMORY_RUNTIME is not None:
-                MEMORY_RUNTIME.set_enabled(True)
-                if not MEMORY_RUNTIME.ready and LOGGER is not None:
-                    retry = MEMORY_RUNTIME.start_session(LOGGER.session_id)
-                    if retry.get("ok"):
-                        log_event(
-                            "openviking_session_ready",
-                            "memory",
-                            {
-                                "session_id": LOGGER.session_id,
-                                "path": getattr(MEMORY_RUNTIME, "path", ""),
-                            },
-                        )
-                    elif retry.get("error"):
-                        _log_openviking_error(
-                            "session_ready",
-                            retry.get("error"),
-                            session_id=LOGGER.session_id,
-                            path=getattr(MEMORY_RUNTIME, "path", ""),
-                        )
-            output = _render_memory_status()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/memory on", "output": output})
-            continue
-        if query.strip() == "/memory off":
-            if MEMORY_RUNTIME is not None:
-                MEMORY_RUNTIME.set_enabled(False)
-            output = _render_memory_status()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/memory off", "output": output})
-            continue
-        if query.strip() == "/questions":
-            output = _render_pending_questions()
-            safe_print_text(output)
-            log_event("repl_command", "repl", {"command": "/questions", "output": output})
-            continue
-        if query.strip().startswith("/answer"):
-            parts = query.strip().split(maxsplit=2)
-            if len(parts) != 3:
-                output = "Usage: /answer <question_id> <answer>"
-                safe_print_text(output)
-                log_event("repl_command_error", "repl", {"command": "/answer", "error": "invalid_usage"})
-                continue
-            result = _submit_pending_answer(parts[2], question_id=parts[1], source="slash_answer")
-            output = _answer_result_text(result)
-            safe_print_text(output)
-            log_event(
-                "repl_command" if bool(result.get("ok")) else "repl_command_error",
-                "repl",
-                {"command": "/answer", "question_id": parts[1], "output": output},
-            )
-            continue
-        if query.strip() == "/compact":
-            if history:
-                print("[manual compact via /compact]")
-                try:
-                    history[:] = auto_compact(history)
-                except Exception as exc:
-                    safe_print_text(f"/compact failed: {exc}")
-            log_event("repl_command", "repl", {"command": "/compact", "history_len": len(history)})
-            continue
-        if query.strip() == "/tasks":
-            task_output = TASK_MGR.list_all()
-            print(task_output)
-            log_event("repl_command", "repl", {"command": "/tasks", "output": task_output})
-            continue
-        if query.strip() == "/team":
-            team_output = TEAM.list_all()
-            print(team_output)
-            log_event("repl_command", "repl", {"command": "/team", "output": team_output})
-            continue
-        if query.strip() == "/inbox":
-            inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2)
-            print(inbox_output)
-            log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
-            continue
-        if query.strip() == "/chapter_status":
-            status_output = FINALIZATION.render_status()
-            safe_print_text(status_output)
-            log_event("repl_command", "chapter_finalization", {"command": "/chapter_status", "output": status_output})
-            continue
-        if query.strip().startswith("/chapter_done"):
-            parts = query.strip().split(maxsplit=2)
-            if len(parts) != 3:
-                print("Usage: /chapter_done CH-### chapters/chapter_N.md")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": "invalid_usage"})
-                continue
-            try:
-                result = create_chapter_finalization_task(parts[1], parts[2])
-                task = result["task"]
-                safe_print_text(
-                    f"Finalization task created: #{task['id']} @finalize_agent\n"
-                    f"chapter={result['chapter_id']} path={result['chapter_path']}\n"
-                    f"Wait for finalize_agent to write planning/finalizations/{result['chapter_id']}/finalization.json, "
-                    f"review it, then run /finalize_apply {result['chapter_id']}."
-                )
-                log_event(
-                    "repl_command",
-                    "chapter_finalization",
-                    {
-                        "command": "/chapter_done",
-                        "chapter_id": result.get("chapter_id"),
-                        "chapter_path": result.get("chapter_path"),
-                        "task_id": task.get("id"),
-                        "owner": task.get("owner"),
-                    },
-                )
-            except ChapterFinalizationError as e:
-                safe_print_text(f"Finalization error: {e}")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
-            except Exception as e:
-                safe_print_text(f"Finalization error: {e}")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
-            continue
-        if query.strip().startswith("/finalize_apply"):
-            parts = query.strip().split(maxsplit=1)
-            if len(parts) != 2:
-                print("Usage: /finalize_apply CH-###")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_apply", "error": "invalid_usage"})
-                continue
-            result = FINALIZATION.apply_chapter(
-                parts[1],
-                ledger_apply=lambda chapter_id, actions: apply_ledger_updates(LEDGER_ROOT, chapter_id, actions),
-                card_apply=lambda chapter_id, actions: apply_character_card_updates(WORKDIR, chapter_id, actions),
-                graph_apply=apply_graph_actions,
-            )
-            safe_print_text(summarize_finalization_result(result))
-            plan = result.get("plan", {})
-            log_event(
-                "repl_command",
-                "chapter_finalization",
-                {
-                    "command": "/finalize_apply",
-                    "chapter_id": plan.get("chapter_id", parts[1]),
-                    "ok": result.get("ok"),
-                    "status": plan.get("status"),
-                    "ledger_status": plan.get("ledger_status"),
-                    "card_status": plan.get("card_status"),
-                    "graph_status": plan.get("graph_status"),
-                    "warnings": plan.get("warnings", []),
-                    "errors": result.get("errors") or plan.get("errors") or [],
-                },
-            )
-            continue
-        if query.strip().startswith("/finalize_retry_graph"):
-            parts = query.strip().split(maxsplit=1)
-            if len(parts) != 2:
-                print("Usage: /finalize_retry_graph CH-###")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_retry_graph", "error": "invalid_usage"})
-                continue
-            result = FINALIZATION.retry_graph(parts[1], graph_apply=apply_graph_actions)
-            safe_print_text(summarize_finalization_result(result))
-            plan = result.get("plan", {})
-            log_event(
-                "repl_command",
-                "chapter_finalization",
-                {
-                    "command": "/finalize_retry_graph",
-                    "chapter_id": plan.get("chapter_id", parts[1]),
-                    "ok": result.get("ok"),
-                    "status": plan.get("status"),
-                    "ledger_status": plan.get("ledger_status"),
-                    "card_status": plan.get("card_status"),
-                    "graph_status": plan.get("graph_status"),
-                    "warnings": plan.get("warnings", []),
-                    "errors": result.get("errors") or plan.get("errors") or [],
-                },
-            )
-            continue
-        if query.strip().startswith("/finalize_skip"):
-            parts = query.strip().split(maxsplit=2)
-            if len(parts) != 3:
-                print("Usage: /finalize_skip CH-### <reason>")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": "invalid_usage"})
-                continue
-            try:
-                plan = FINALIZATION.skip_chapter(parts[1], parts[2])
-                safe_print_text(f"{plan['chapter_id']} finalization skipped: {plan['skip_reason']}")
-                log_event(
-                    "repl_command",
-                    "chapter_finalization",
-                    {
-                        "command": "/finalize_skip",
-                        "chapter_id": plan.get("chapter_id"),
-                        "status": plan.get("status"),
-                        "ledger_status": plan.get("ledger_status"),
-                        "card_status": plan.get("card_status"),
-                        "graph_status": plan.get("graph_status"),
-                        "skip_reason": plan.get("skip_reason"),
-                        "warnings": plan.get("warnings", []),
-                        "errors": plan.get("errors", []),
-                    },
-                )
-            except ChapterFinalizationError as e:
-                safe_print_text(f"Finalization error: {e}")
-                log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": str(e)})
+        command_action = _dispatch_repl_command(query, history)
+        if command_action == "break":
+            break
+        if command_action == "continue":
             continue
         guard_message = FINALIZATION.guard_query(query)
         if guard_message:

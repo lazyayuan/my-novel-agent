@@ -208,11 +208,6 @@ class NovelGraphStore:
         )
         return {"ok": True, "project_id": self.project_id, "reset": "project_namespace"}
 
-    def import_seed(self, seed: Dict[str, Any], reset_project: bool = False) -> Dict[str, Any]:
-        if reset_project:
-            self.reset_project(confirm_project_id=self.project_id)
-        return self.update_graph(seed.get("actions", []))
-
     def get_graph_contract(self, detail: str = "summary") -> Dict[str, Any]:
         return build_graph_contract(self.project_id, detail=detail)
 

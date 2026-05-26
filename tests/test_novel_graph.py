@@ -1,7 +1,6 @@
 import os
 import unittest
 
-from graph_seed import CHAPTER_1_GRAPH_SEED
 from novel_graph import NODE_KINDS, NovelGraphStore
 
 LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
@@ -315,78 +314,6 @@ class NovelGraphTests(unittest.TestCase):
 
         write_calls = [cypher for cypher, _ in store.driver.calls if cypher != "SESSION"]
         self.assertEqual([], write_calls)
-
-    def test_seed_covers_core_layers_and_ledger_mapping(self):
-        actions = CHAPTER_1_GRAPH_SEED["actions"]
-        node_kinds = {action["node"]["kind"] for action in actions if action["op"] == "upsert_node"}
-        node_kinds.update("State" for action in actions if action["op"] == "replace_current_state")
-        node_kinds.update("Belief" for action in actions if action["op"] == "record_belief")
-        node_kinds.update("InfoGap" for action in actions if action["op"] == "record_info_gap")
-        node_kinds.update("LedgerRef" for action in actions if action["op"] == "link_ledger_ref")
-        rel_types = {action["type"] for action in actions if action["op"] == "upsert_relationship"}
-        rel_types.update(action["relationship"] for action in actions if action["op"] == "link_ledger_ref")
-
-        for expected in ("Novel", "Chapter", "Scene", "Timeline", "TimePoint", "Event", "Character", "Location", "Concept"):
-            self.assertIn(expected, node_kinds)
-        for expected in ("State", "Truth", "Belief", "Secret", "InfoGap", "LedgerRef"):
-            self.assertIn(expected, node_kinds)
-        for expected in ("HAS_TIMELINE", "HAS_TIMEPOINT", "HAS_SCENE", "HAS_EVENT", "AT_TIME", "INVOLVES", "CREATES_LEDGER"):
-            self.assertIn(expected, rel_types)
-        self.assertGreaterEqual(sum(1 for action in actions if action["op"] == "link_ledger_ref"), 9)
-
-    def test_seed_timepoints_use_absolute_story_dates(self):
-        actions = CHAPTER_1_GRAPH_SEED["actions"]
-        timepoints = [
-            action["node"]
-            for action in actions
-            if action["op"] == "upsert_node" and action["node"].get("kind") == "TimePoint"
-        ]
-
-        self.assertTrue(timepoints)
-        for point in timepoints:
-            self.assertEqual("TL-MAIN", point.get("timeline_id"))
-            self.assertRegex(point.get("calendar_date", ""), r"^\d{4}-\d{2}-\d{2}$")
-            self.assertIn(point.get("precision"), {"date", "day_part", "minute"})
-            self.assertIn("2003年", point.get("display", ""))
-
-    def test_import_seed_can_reset_and_apply_actions(self):
-        store = self.make_store()
-
-        result = store.import_seed(CHAPTER_1_GRAPH_SEED, reset_project=True)
-
-        self.assertTrue(result["ok"], result)
-        self.assertGreater(len(result["applied"]), 20)
-        cyphers = "\n".join(cypher for cypher, _ in store.driver.calls if cypher != "SESSION")
-        self.assertIn("DETACH DELETE", cyphers)
-        self.assertIn("MERGE (n:GraphNode:Character", cyphers)
-        self.assertIn("MERGE (n:GraphNode:Timeline", cyphers)
-        self.assertIn("MERGE (a)-[r:CREATES_LEDGER]->(b)", cyphers)
-
-@unittest.skipUnless(
-    _neo4j_live_ready(),
-    "Set RUN_LIVE_SMOKE=1 and Neo4j environment variables to run the remote smoke test.",
-)
-class Neo4jLiveSmokeTests(unittest.TestCase):
-    def test_remote_seed_read_cypher_smoke(self):
-        store = NovelGraphStore.from_env()
-        try:
-            store.init_schema()
-            seed_result = store.import_seed(CHAPTER_1_GRAPH_SEED, reset_project=True)
-            labels = store.read_cypher("CALL db.labels() YIELD label RETURN label", limit=25)
-            context = store.read_cypher(
-                "MATCH (n:GraphNode {project_id: $project_id}) "
-                "WHERE n.id IN ['char_lin_muchen', 'DES-001'] "
-                "RETURN n.id AS id, n.kind AS kind "
-                "LIMIT 10",
-            )
-        finally:
-            store.close()
-
-        self.assertTrue(seed_result["ok"], seed_result)
-        self.assertTrue(labels["metadata_query"])
-        returned_ids = {item["id"] for item in context["items"]}
-        self.assertIn("char_lin_muchen", returned_ids)
-        self.assertIn("DES-001", returned_ids)
 
 
 if __name__ == "__main__":
