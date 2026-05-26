@@ -1506,7 +1506,16 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                     status = "error"
                     tool_error_count += 1
                     tool_exc = exc
-                    output = f"Error: {exc}"
+                    _err_lines = [f"工具 {b.name} 调用失败: {type(exc).__name__}: {exc}"]
+                    _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
+                    _tool_def = next((t for t in TOOLS if t["name"] == b.name), None)
+                    if _tool_def:
+                        _props = _tool_def.get("input_schema", {}).get("properties", {})
+                        _req = _tool_def.get("input_schema", {}).get("required", [])
+                        _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
+                        _err_lines.append(f"必填参数: {_req}")
+                    _err_lines.append("请根据上述信息修正参数后重试。")
+                    output = "\n".join(_err_lines)
                 log_event(
                     "tool_end",
                     "subagent",
@@ -2561,7 +2570,16 @@ class TeammateManager:
                                     status = "error"
                                     tool_error_count += 1
                                     tool_exc = exc
-                                    output = f"Error: {exc}"
+                                    _err_lines = [f"工具 {block.name} 调用失败: {type(exc).__name__}: {exc}"]
+                                    _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
+                                    _tool_def = next((t for t in TOOLS if t["name"] == block.name), None)
+                                    if _tool_def:
+                                        _props = _tool_def.get("input_schema", {}).get("properties", {})
+                                        _req = _tool_def.get("input_schema", {}).get("required", [])
+                                        _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
+                                        _err_lines.append(f"必填参数: {_req}")
+                                    _err_lines.append("请根据上述信息修正参数后重试。")
+                                    output = "\n".join(_err_lines)
                             log_event(
                                 "tool_end",
                                 "team",
@@ -2890,7 +2908,7 @@ TOOL_HANDLERS = {
         kw.get("chapter_id"),
         kw.get("timeline_id", "TL-MAIN"),
     ),
-    "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
+    "TodoWrite":        lambda **kw: TODO.update(kw["todos"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore"), caller_name=kw.get("caller_name", "")),
     "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
         kw["question"],
@@ -2932,159 +2950,159 @@ TOOL_HANDLERS = {
 }
 
 TOOLS = [
-    {"name": "bash", "description": "Run a shell command.",
+    {"name": "bash", "description": "执行 shell 命令。",
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-    {"name": "read_file", "description": "Read file contents.",
+    {"name": "read_file", "description": "读取文件内容。",
      "input_schema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "Workspace-relative or absolute file path to read."},
-         "limit": {"type": "integer", "description": "Optional maximum number of characters to return. Omit to read full file.", "minimum": 1}
+         "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
+         "limit": {"type": "integer", "description": "可选最大返回字符数，省略则读取全文。", "minimum": 1}
      }, "required": ["path"]}},
-    {"name": "write_file", "description": "Write content to file.",
+    {"name": "write_file", "description": "写入文件内容（覆盖）。",
      "input_schema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "Workspace-relative or absolute file path to write."},
-         "content": {"type": "string", "description": "Full text content that replaces the file contents."}
+         "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
+         "content": {"type": "string", "description": "写入文件的完整文本内容。"}
      }, "required": ["path", "content"]}},
-    {"name": "edit_file", "description": "Replace exact text in file.",
+    {"name": "edit_file", "description": "精确替换文件中的文本片段。",
      "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
-    {"name": "get_ledger_brief", "description": "Get active and locked novel ledgers as a planning brief.",
+    {"name": "get_ledger_brief", "description": "获取当前活跃和锁定的小说账本摘要，用于规划参考。",
      "input_schema": {"type": "object", "properties": {
-         "current_chapter": {"type": "string", "description": "Current chapter ID in CH-### format, for example 'CH-002'."},
-         "ledger_types": {"type": "array", "description": "Optional ledger type filter. Omit to include all supported types.", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}},
-         "include_locked": {"type": "boolean", "description": "Whether to include locked ledgers together with active ledgers. Defaults to true.", "default": True},
-         "max_items_per_type": {"type": "integer", "description": "Maximum items to include per ledger type/state section. Defaults to 10.", "default": 10, "minimum": 1}
+         "current_chapter": {"type": "string", "description": "当前章节 ID，CH-### 格式，如 CH-002。"},
+         "ledger_types": {"type": "array", "description": "账本类型过滤，省略则返回所有类型。可选值: desire / cost / info_gap。", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}},
+         "include_locked": {"type": "boolean", "description": "是否同时返回锁定账本，默认 true。", "default": True},
+         "max_items_per_type": {"type": "integer", "description": "每个类型/状态分区最多返回的条目数，默认 10。", "default": 10, "minimum": 1}
      }, "required": ["current_chapter"]}},
-    {"name": "update_ledgers", "description": "Apply validated novel ledger updates after chapter work.",
-     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "get_outline_brief", "description": "Load outline context from canonical planning/outlines files (global, volume, current chapter, and bounded recent chapters).",
+    {"name": "update_ledgers", "description": "章节完成后批量更新小说账本。",
+     "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"}, "actions": {"type": "array", "description": "账本操作列表，每个元素含 action/ledger_id/chapter_id 等字段。", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
+    {"name": "get_outline_brief", "description": "加载大纲上下文：全局大纲、当前卷、当前章节及相邻章节。",
      "input_schema": {"type": "object", "properties": {
-         "current_chapter": {"type": "string", "description": "The target chapter ID in CH-### format, for example 'CH-001'."},
-         "current_volume": {"type": "string", "description": "Optional volume ID in VOL-### format, for example 'VOL-001'. Omit when volume context is unknown."},
-         "recent_chapter_count": {"type": "integer", "description": "How many prior chapter outlines to include in descending order from the current chapter. Defaults to 10 and must be >= 0.", "default": 10, "minimum": 0}
+         "current_chapter": {"type": "string", "description": "目标章节 ID，CH-### 格式，如 CH-001。"},
+         "current_volume": {"type": "string", "description": "可选卷 ID，VOL-### 格式，如 VOL-001。未知时省略。"},
+         "recent_chapter_count": {"type": "integer", "description": "包含当前章节之前多少个章节大纲，按倒序排列，默认 10，须 >= 0。", "default": 10, "minimum": 0}
      }, "required": ["current_chapter"]}},
-    {"name": "resolve_character_ids", "description": "Resolve exact character Chinese names or aliases to characters/base character IDs.",
-     "input_schema": {"type": "object", "properties": {"names": {"type": "array", "description": "Character display names or aliases to resolve.", "items": {"type": "string"}}}, "required": ["names"]}},
-    {"name": "get_character_cards", "description": "Read raw Markdown character cards from characters/base by character IDs.",
-     "input_schema": {"type": "object", "properties": {"character_ids": {"type": "array", "description": "Character IDs under characters/base, for example ['lin_muchen'].", "items": {"type": "string"}}}, "required": ["character_ids"]}},
-    {"name": "validate_character_card_updates", "description": "Validate reviewed character card actions without writing base card files.",
+    {"name": "resolve_character_ids", "description": "将角色中文名或别名解析为 characters/base 下的角色 ID。",
+     "input_schema": {"type": "object", "properties": {"names": {"type": "array", "description": "角色中文名或别名列表，如 [\"林沐辰\", \"老林\"]。", "items": {"type": "string"}}}, "required": ["names"]}},
+    {"name": "get_character_cards", "description": "按角色 ID 读取 characters/base 下的 Markdown 角色卡。",
+     "input_schema": {"type": "object", "properties": {"character_ids": {"type": "array", "description": "角色 ID 列表，如 [\"lin_muchen\"]。", "items": {"type": "string"}}}, "required": ["character_ids"]}},
+    {"name": "validate_character_card_updates", "description": "校验角色卡更新操作（不写文件）。",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "update_character_cards", "description": "Apply reviewed character card add/update actions to characters/base markdown cards.",
+    {"name": "update_character_cards", "description": "将审核通过的角色卡操作写入 base 卡。",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "init_graph_schema", "description": "Create Neo4j graph constraints and indexes; optionally reset only this project namespace.",
+    {"name": "init_graph_schema", "description": "创建 Neo4j 图谱约束和索引，可选仅重置当前项目命名空间。",
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
-    {"name": "update_graph", "description": "Apply controlled graph update actions. Supported ops: upsert_node, upsert_relationship, replace_current_state, record_belief, record_info_gap, link_ledger_ref.",
-     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object"}}}, "required": ["actions"]}},
-    {"name": "shift_story_date", "description": "Compute a story calendar date by shifting an ISO base date by a day offset.",
+    {"name": "update_graph", "description": "执行受控图谱更新。支持的操作: upsert_node / upsert_relationship / replace_current_state / record_belief / record_info_gap / link_ledger_ref。",
+     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，每个元素为一个操作对象，含 op 字段指定操作类型。", "items": {"type": "object"}}}, "required": ["actions"]}},
+    {"name": "shift_story_date", "description": "按天数偏移计算小说内日期。",
      "input_schema": {"type": "object", "properties": {
-         "base_date": {"type": "string", "description": "Base story date in YYYY-MM-DD format, for example 2003-04-01."},
-         "offset_days": {"type": "integer", "description": "Number of days to shift. Use negative values for earlier dates."},
-         "day_part": {"type": "string", "description": "Optional normalized day part to preserve in the result.", "enum": ["early_morning", "morning", "noon", "afternoon", "evening", "night", "late_night"]}
+         "base_date": {"type": "string", "description": "基准日期，YYYY-MM-DD 格式，如 2003-04-01。"},
+         "offset_days": {"type": "integer", "description": "偏移天数，负值表示更早的日期。"},
+         "day_part": {"type": "string", "description": "可选时段，保留在结果中。", "enum": ["early_morning", "morning", "noon", "afternoon", "evening", "night", "late_night"]}
      }, "required": ["base_date", "offset_days"]}},
-    {"name": "compare_story_time", "description": "Compare two structured story times and return ordering plus day difference.",
+    {"name": "compare_story_time", "description": "比较两个小说时间点，返回先后顺序和天数差。",
      "input_schema": {"type": "object", "properties": {
-         "a": {"description": "First story time, either an object with calendar_date/day_part/clock_time or a string like '2003-04-01 morning'."},
-         "b": {"description": "Second story time, either an object with calendar_date/day_part/clock_time or a string like '2003-04-05 evening'."}
+         "a": {"description": "小说时间点，可以是含 calendar_date/day_part/clock_time 的对象，或如 '2003-04-01 morning' 的字符串。"},
+         "b": {"description": "小说时间点，可以是含 calendar_date/day_part/clock_time 的对象，或如 '2003-04-05 evening' 的字符串。"}
      }, "required": ["a", "b"]}},
-    {"name": "calculate", "description": "Evaluate a safe arithmetic expression without executing code.",
+    {"name": "calculate", "description": "安全计算算术表达式，不执行代码。",
      "input_schema": {"type": "object", "properties": {
-         "expression": {"type": "string", "description": "Arithmetic expression using numbers and operators such as +, -, *, /, //, %, **, and parentheses."}
+         "expression": {"type": "string", "description": "算术表达式，支持 +, -, *, /, //, %, ** 和括号。"}
      }, "required": ["expression"]}},
-    {"name": "validate_timeline_order", "description": "Validate draft story timepoints for mainline ordering issues and soft warnings.",
+    {"name": "validate_timeline_order", "description": "校验草案时间点的主线顺序问题和软警告。",
      "input_schema": {"type": "object", "properties": {
-         "timepoints": {"type": "array", "description": "Optional draft TimePoint property objects to validate.", "items": {"type": "object"}},
-         "chapter_id": {"type": "string", "description": "Optional chapter ID filter in CH-### format."},
-         "timeline_id": {"type": "string", "description": "Timeline ID to validate. Defaults to TL-MAIN.", "default": "TL-MAIN"}
+         "timepoints": {"type": "array", "description": "待校验的 TimePoint 属性对象列表。", "items": {"type": "object"}},
+         "chapter_id": {"type": "string", "description": "可选章节 ID 过滤，CH-### 格式。"},
+         "timeline_id": {"type": "string", "description": "时间线 ID，默认 TL-MAIN。", "default": "TL-MAIN"}
      }}},
-    {"name": "TodoWrite", "description": "Update task tracking list.",
-     "input_schema": {"type": "object", "properties": {"items": {"type": "array", "description": "Ordered todo entries. Exactly one entry should be in_progress.", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "Human-readable todo content."}, "status": {"type": "string", "description": "Todo status.", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "Present-progressive verb phrase used when status is in_progress."}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
-    {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
-     "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}, "agent_type": {"type": "string", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
-    {"name": "ask_graph_explorer", "description": "Delegate uncertain graph-backed facts to a short-lived graph explorer profile with read-only graph tools.",
+    {"name": "TodoWrite", "description": "更新任务跟踪列表。传入 todo 条目列表，恰好一条状态为 in_progress。示例: {\"todos\": [{\"content\": \"写大纲\", \"status\": \"in_progress\", \"activeForm\": \"正在写大纲\"}]}",
+     "input_schema": {"type": "object", "properties": {"todos": {"type": "array", "description": "todo 条目列表，每个条目含 content、status、activeForm 三个字段。", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "任务描述。"}, "status": {"type": "string", "description": "状态：pending（未开始）、in_progress（进行中）、completed（已完成）。", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "status 为 in_progress 时的进行时动词短语，如「正在写大纲」。"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["todos"]}},
+    {"name": "task", "description": "派生子代理执行独立探索或任务。",
+     "input_schema": {"type": "object", "properties": {"prompt": {"type": "string", "description": "子代理任务描述。"}, "agent_type": {"type": "string", "description": "代理类型。", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
+    {"name": "ask_graph_explorer", "description": "将不确定的图谱事实委托给只读图谱探索子代理。",
      "input_schema": {"type": "object", "properties": {
-         "question": {"type": "string", "description": "Concrete graph question to investigate and answer."},
-         "current_chapter": {"type": "string", "description": "Optional chapter anchor in CH-### format."},
-         "scene_id": {"type": "string", "description": "Optional scene anchor ID within the chapter context."},
-         "character_ids": {"type": "array", "description": "Optional character IDs to focus the graph lookup.", "items": {"type": "string"}},
-         "ledger_ids": {"type": "array", "description": "Optional ledger IDs to prioritize, for example DES-001.", "items": {"type": "string"}},
-         "context": {"type": "string", "description": "Optional caller context or constraints for the explorer."},
-         "source_paths": {"type": "array", "description": "Optional workspace file paths related to this question.", "items": {"type": "string"}},
-         "max_rows": {"type": "integer", "description": "Row cap for graph query evidence. Runtime clamps to [1, 100]. Defaults to 25.", "default": 25, "minimum": 1, "maximum": 100}
+         "question": {"type": "string", "description": "要调查的具体图谱问题。"},
+         "current_chapter": {"type": "string", "description": "可选章节锚点，CH-### 格式。"},
+         "scene_id": {"type": "string", "description": "可选场景锚点 ID。"},
+         "character_ids": {"type": "array", "description": "聚焦图谱查询的角色 ID 列表。", "items": {"type": "string"}},
+         "ledger_ids": {"type": "array", "description": "优先查询的账本 ID 列表，如 [\"DES-001\"]。", "items": {"type": "string"}},
+         "context": {"type": "string", "description": "可选调用方上下文或约束。"},
+         "source_paths": {"type": "array", "description": "与问题相关的工作区文件路径列表。", "items": {"type": "string"}},
+         "max_rows": {"type": "integer", "description": "图谱查询结果行数上限，运行时限制在 [1, 100]，默认 25。", "default": 25, "minimum": 1, "maximum": 100}
      }, "required": ["question"]}},
-    {"name": "ask_user", "description": "Ask the user a clarifying question and wait for an explicit answer.",
+    {"name": "ask_user", "description": "向用户提出澄清问题并等待回答。",
      "input_schema": {"type": "object", "properties": {
-         "question": {"type": "string", "description": "Question that must be answered before continuing."},
-         "context": {"type": "string", "description": "Optional short context shown to the user to clarify why this question is needed."},
-         "options": {"type": "array", "description": "Optional candidate answers shown as plain text choices.", "items": {"type": "string"}}
+         "question": {"type": "string", "description": "必须在继续前回答的问题。"},
+         "context": {"type": "string", "description": "可选的简短上下文，说明为何需要此问题。"},
+         "options": {"type": "array", "description": "候选答案文本列表，作为选项展示给用户。", "items": {"type": "string"}}
      }, "required": ["question"]}},
-    {"name": "load_skill", "description": "Load specialized knowledge by name.",
-     "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Skill name from the available skills list in the current prompt context."}}, "required": ["name"]}},
-    {"name": "compress", "description": "Manually compress conversation context.",
+    {"name": "load_skill", "description": "按名称加载专项知识。",
+     "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "当前上下文中可用的技能名称。"}}, "required": ["name"]}},
+    {"name": "compress", "description": "手动压缩对话上下文。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "background_run", "description": "Run command in background thread.",
-     "input_schema": {"type": "object", "properties": {"command": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["command"]}},
-    {"name": "check_background", "description": "Check background task status.",
-     "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}}}},
-    {"name": "task_create", "description": "Create a persistent file task.",
+    {"name": "background_run", "description": "在后台线程中执行命令。",
+     "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
+    {"name": "check_background", "description": "查询后台任务状态。",
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
+    {"name": "task_create", "description": "创建持久文件任务。",
      "input_schema": {"type": "object", "properties": {
-         "subject": {"type": "string", "description": "Short task title."},
-         "description": {"type": "string", "description": "Optional implementation details or acceptance notes."},
-         "owner": {"type": "string", "description": "Optional owner teammate name, such as plan_agent/writer_agent/finalize_agent."}
+         "subject": {"type": "string", "description": "简短任务标题。"},
+         "description": {"type": "string", "description": "可选实现细节或验收说明。"},
+         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/finalize_agent。"}
      }, "required": ["subject"]}},
-    {"name": "task_get", "description": "Get task details by ID.",
-     "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "Task ID returned by task_create.", "minimum": 1}}, "required": ["task_id"]}},
-    {"name": "task_update", "description": "Update task status or dependencies.",
+    {"name": "task_get", "description": "按 ID 获取任务详情。",
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "task_create 返回的任务 ID。", "minimum": 1}}, "required": ["task_id"]}},
+    {"name": "task_update", "description": "更新任务状态或依赖。",
      "input_schema": {"type": "object", "properties": {
-         "task_id": {"type": "integer", "description": "Task ID to update.", "minimum": 1},
-         "status": {"type": "string", "description": "Optional task status transition.", "enum": ["pending", "in_progress", "completed", "deleted"]},
-         "add_blocked_by": {"type": "array", "description": "Optional task IDs to append into blockedBy.", "items": {"type": "integer"}},
-         "remove_blocked_by": {"type": "array", "description": "Optional task IDs to remove from blockedBy.", "items": {"type": "integer"}}
+         "task_id": {"type": "integer", "description": "要更新的任务 ID。", "minimum": 1},
+         "status": {"type": "string", "description": "可选状态转换。", "enum": ["pending", "in_progress", "completed", "deleted"]},
+         "add_blocked_by": {"type": "array", "description": "追加到 blockedBy 的任务 ID 列表。", "items": {"type": "integer"}},
+         "remove_blocked_by": {"type": "array", "description": "从 blockedBy 移除的任务 ID 列表。", "items": {"type": "integer"}}
      }, "required": ["task_id"]}},
-    {"name": "task_list", "description": "List all tasks.",
+    {"name": "task_list", "description": "列出所有任务。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "write_ledger_finalization_draft", "description": "Write the reviewed ledger action draft for one chapter without applying mutations.",
+    {"name": "write_ledger_finalization_draft", "description": "写入审核通过的账本操作终稿草案（不执行变更）。",
      "input_schema": {"type": "object", "properties": {
-         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
-         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
-         "actions": {"type": "array", "description": "Candidate update_ledgers actions for human review.", "items": {"type": "object"}},
-         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
-         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+         "chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"},
+         "chapter_path": {"type": "string", "description": "工作区相对章节文件路径，用于 hash 新鲜度检查。"},
+         "actions": {"type": "array", "description": "待审核的 update_ledgers 操作列表。", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "可选章节结果摘要。"},
+         "warnings": {"type": "array", "description": "审核备注或不确定项列表。", "items": {"type": "string"}}
      }, "required": ["chapter_id", "chapter_path", "actions"]}},
-    {"name": "write_character_card_finalization_draft", "description": "Write the reviewed character-card action draft for one chapter without applying mutations.",
+    {"name": "write_character_card_finalization_draft", "description": "写入审核通过的角色卡操作终稿草案（不执行变更）。",
      "input_schema": {"type": "object", "properties": {
-         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
-         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
-         "actions": {"type": "array", "description": "Candidate update_character_cards actions for human review.", "items": {"type": "object"}},
-         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
-         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+         "chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"},
+         "chapter_path": {"type": "string", "description": "工作区相对章节文件路径，用于 hash 新鲜度检查。"},
+         "actions": {"type": "array", "description": "待审核的 update_character_cards 操作列表。", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "可选章节结果摘要。"},
+         "warnings": {"type": "array", "description": "审核备注或不确定项列表。", "items": {"type": "string"}}
      }, "required": ["chapter_id", "chapter_path", "actions"]}},
-    {"name": "write_graph_finalization_draft", "description": "Write the reviewed graph action draft for one chapter without applying mutations.",
+    {"name": "write_graph_finalization_draft", "description": "写入审核通过的图谱操作终稿草案（不执行变更）。",
      "input_schema": {"type": "object", "properties": {
-         "chapter_id": {"type": "string", "description": "Chapter ID in CH-### format."},
-         "chapter_path": {"type": "string", "description": "Workspace-relative chapter file path used for hash freshness checks."},
-         "actions": {"type": "array", "description": "Candidate update_graph actions for human review.", "items": {"type": "object"}},
-         "summary": {"type": "string", "description": "Optional chapter outcome summary to store in finalization metadata."},
-         "warnings": {"type": "array", "description": "Optional review notes or uncertainties.", "items": {"type": "string"}}
+         "chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"},
+         "chapter_path": {"type": "string", "description": "工作区相对章节文件路径，用于 hash 新鲜度检查。"},
+         "actions": {"type": "array", "description": "待审核的 update_graph 操作列表。", "items": {"type": "object"}},
+         "summary": {"type": "string", "description": "可选章节结果摘要。"},
+         "warnings": {"type": "array", "description": "审核备注或不确定项列表。", "items": {"type": "string"}}
      }, "required": ["chapter_id", "chapter_path", "actions"]}},
-    {"name": "spawn_teammate", "description": "Spawn a persistent autonomous teammate.",
-     "input_schema": {"type": "object", "properties": {"name": {"type": "string"}, "role": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["name", "role", "prompt"]}},
-    {"name": "list_teammates", "description": "List all teammates.",
+    {"name": "spawn_teammate", "description": "创建持久自主队友。",
+     "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "队友名称。"}, "role": {"type": "string", "description": "队友角色。"}, "prompt": {"type": "string", "description": "初始指令。"}}, "required": ["name", "role", "prompt"]}},
+    {"name": "list_teammates", "description": "列出所有队友。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "send_message", "description": "Send a message to a teammate.",
+    {"name": "send_message", "description": "向队友发送消息。",
      "input_schema": {"type": "object", "properties": {
-         "to": {"type": "string", "description": "Recipient teammate name."},
-         "content": {"type": "string", "description": "Message body to send."},
-         "msg_type": {"type": "string", "description": "Message type. Defaults to 'message'.", "enum": list(VALID_MSG_TYPES), "default": "message"}
+         "to": {"type": "string", "description": "接收方队友名称。"},
+         "content": {"type": "string", "description": "消息正文。"},
+         "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"}
      }, "required": ["to", "content"]}},
-    {"name": "read_inbox", "description": "Read and drain the lead's inbox.",
+    {"name": "read_inbox", "description": "读取并清空 lead 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "broadcast", "description": "Send message to all teammates.",
-     "input_schema": {"type": "object", "properties": {"content": {"type": "string"}}, "required": ["content"]}},
-    {"name": "shutdown_request", "description": "Request a teammate to shut down.",
-     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string"}}, "required": ["teammate"]}},
-    {"name": "plan_approval", "description": "Approve or reject a teammate's plan.",
-     "input_schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "approve": {"type": "boolean"}, "feedback": {"type": "string"}}, "required": ["request_id", "approve"]}},
-    {"name": "idle", "description": "Enter idle state.",
+    {"name": "broadcast", "description": "向所有队友广播消息。",
+     "input_schema": {"type": "object", "properties": {"content": {"type": "string", "description": "广播内容。"}}, "required": ["content"]}},
+    {"name": "shutdown_request", "description": "请求队友关闭。",
+     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
+    {"name": "plan_approval", "description": "审批计划请求。",
+     "input_schema": {"type": "object", "properties": {"request_id": {"type": "string", "description": "计划请求 ID。"}, "approve": {"type": "boolean", "description": "是否批准。"}, "feedback": {"type": "string", "description": "可选反馈意见。"}}, "required": ["request_id", "approve"]}},
+    {"name": "idle", "description": "进入空闲状态。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "claim_task", "description": "Claim a task from the board.",
+    {"name": "claim_task", "description": "认领任务。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
 
