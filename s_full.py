@@ -179,6 +179,27 @@ def context_window_for_model(model_id: str):
     return cfg.get("context_window")
 
 
+_DEFAULT_MAX_OUTPUT_TOKENS = 16000
+
+
+def max_output_tokens_for_model(model_id: str) -> int:
+    runtime = globals().get("MODEL_RUNTIME")
+    if runtime is not None and hasattr(runtime, "model_config"):
+        try:
+            cfg = runtime.model_config(str(model_id))
+            if isinstance(cfg, dict):
+                val = cfg.get("max_output_tokens")
+                if isinstance(val, int) and val > 0:
+                    return val
+        except Exception:
+            pass
+    cfg = current_model_config()
+    val = cfg.get("max_output_tokens")
+    if isinstance(val, int) and val > 0:
+        return val
+    return _DEFAULT_MAX_OUTPUT_TOKENS
+
+
 def subagent_token_budget_for_profile(agent_role: str):
     runtime = globals().get("MODEL_RUNTIME")
     if runtime is not None and hasattr(runtime, "subagent_token_budget"):
@@ -1336,7 +1357,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
         budget_limit = None
     budget_used = 0
     budget_block_message = ""
-    default_max_tokens = 8000
+    default_max_tokens = max_output_tokens_for_model(current_model_id_fn())
     usage_scope = begin_usage_scope_fn(agent_name)
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
     base_log_ctx = build_agent_log_context(
@@ -1784,7 +1805,7 @@ class TaskManager:
         return json.loads(p.read_text(encoding="utf-8"))
 
     def _save(self, task: dict):
-        (TASKS_DIR / f"task_{task['id']}.json").write_text(json.dumps(task, indent=2), encoding="utf-8")
+        (TASKS_DIR / f"task_{task['id']}.json").write_text(json.dumps(task, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def load_task(self, tid: int) -> dict:
         return self._load(tid)
@@ -2399,17 +2420,18 @@ class TeammateManager:
                                 "等待模型返回工具动作",
                             )
                             model_id = current_model_id_fn()
+                            _mot = max_output_tokens_for_model(model_id)
                             request_payload = {
                                 "system": sys_prompt,
                                 "messages": messages,
                                 "tools": tools,
-                                "max_tokens": 8000,
+                                "max_tokens": _mot,
                             }
                             if fixed_teammate:
                                 compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
                                     model_id=model_id,
                                     payload=request_payload,
-                                    max_output_tokens=8000,
+                                    max_output_tokens=_mot,
                                     scope=usage_scope,
                                 )
                                 requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
@@ -2452,12 +2474,12 @@ class TeammateManager:
                                                 "system": sys_prompt,
                                                 "messages": messages,
                                                 "tools": tools,
-                                                "max_tokens": 8000,
+                                                "max_tokens": _mot,
                                             }
                                             _, after_compaction_estimate = plan_context_compaction_fn(
                                                 model_id=model_id,
                                                 payload=request_payload,
-                                                max_output_tokens=8000,
+                                                max_output_tokens=_mot,
                                                 scope=usage_scope,
                                             )
                                             log_event(
@@ -2512,12 +2534,12 @@ class TeammateManager:
                                                 "system": sys_prompt,
                                                 "messages": messages,
                                                 "tools": tools,
-                                                "max_tokens": 8000,
+                                                "max_tokens": _mot,
                                             }
                                             _, after_compaction_estimate = plan_context_compaction_fn(
                                                 model_id=model_id,
                                                 payload=request_payload,
-                                                max_output_tokens=8000,
+                                                max_output_tokens=_mot,
                                                 scope=usage_scope,
                                             )
                                             graph_hits = int(stats.get("graph_evidence_preserved") or 0)
@@ -3608,16 +3630,17 @@ def agent_loop(messages: list, turn_query: str = ""):
             },
         )
         model_id = current_model_id_fn()
+        _mot = max_output_tokens_for_model(model_id)
         request_payload = {
             "system": system_prompt,
             "messages": messages,
             "tools": lead_tool_schemas,
-            "max_tokens": 8000,
+            "max_tokens": _mot,
         }
         compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
             model_id=model_id,
             payload=request_payload,
-            max_output_tokens=8000,
+            max_output_tokens=_mot,
             scope=usage_scope,
         )
         requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
@@ -3659,12 +3682,12 @@ def agent_loop(messages: list, turn_query: str = ""):
                         "system": system_prompt,
                         "messages": messages,
                         "tools": lead_tool_schemas,
-                        "max_tokens": 8000,
+                        "max_tokens": _mot,
                     }
                     _, after_compaction_estimate = plan_context_compaction_fn(
                         model_id=model_id,
                         payload=request_payload,
-                        max_output_tokens=8000,
+                        max_output_tokens=_mot,
                         scope=usage_scope,
                     )
                     log_event(
@@ -3717,12 +3740,12 @@ def agent_loop(messages: list, turn_query: str = ""):
                         "system": system_prompt,
                         "messages": messages,
                         "tools": lead_tool_schemas,
-                        "max_tokens": 8000,
+                        "max_tokens": _mot,
                     }
                     _, after_compaction_estimate = plan_context_compaction_fn(
                         model_id=model_id,
                         payload=request_payload,
-                        max_output_tokens=8000,
+                        max_output_tokens=_mot,
                         scope=usage_scope,
                     )
                     graph_hits = int(stats.get("graph_evidence_preserved") or 0)
