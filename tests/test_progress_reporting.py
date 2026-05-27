@@ -146,5 +146,44 @@ class ProgressReporterTests(unittest.TestCase):
         self.assertEqual("[writer_agent] 调用 write_chapter ...", lines[1])
 
 
+class RenderTodoProgressTests(unittest.TestCase):
+    """Test _render_todo_progress function loaded from s_full.py."""
+
+    @staticmethod
+    def _load():
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+        module = ast.parse(source, filename="s_full.py")
+        for node in module.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_render_todo_progress":
+                fragment = ast.Module(body=[node], type_ignores=[])
+                code = compile(fragment, filename="s_full.py", mode="exec")
+                namespace = {}
+                exec(code, namespace)
+                return namespace["_render_todo_progress"]
+        raise RuntimeError("_render_todo_progress not found")
+
+    def test_empty_output_returns_placeholder(self):
+        fn = self._load()
+        self.assertEqual(fn(""), "（空列表）")
+        self.assertEqual(fn(None), "（空列表）")
+
+    def test_returns_full_list_with_indentation(self):
+        fn = self._load()
+        output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
+        result = fn(output)
+        self.assertIn("  [x] 任务一", result)
+        self.assertIn("  [>] 任务二", result)
+        self.assertIn("  [ ] 任务三", result)
+
+    def test_each_line_indented(self):
+        fn = self._load()
+        output = "[x] A\n[ ] B"
+        result = fn(output)
+        for line in result.splitlines():
+            if line.strip():
+                self.assertTrue(line.startswith("  "))
+
+
 if __name__ == "__main__":
     unittest.main()

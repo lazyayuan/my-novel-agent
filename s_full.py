@@ -442,12 +442,9 @@ class ProgressReporter:
 
 def _render_todo_progress(output: str) -> str:
     lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
-    done = sum(1 for line in lines if line.startswith("[x]"))
-    in_progress = sum(1 for line in lines if line.startswith("[>]"))
-    pending = sum(1 for line in lines if line.startswith("[ ]"))
     if not lines:
-        return "已更新 0 项"
-    return f"已更新 {len(lines)} 项（完成 {done} / 进行中 {in_progress} / 待办 {pending}）"
+        return "（空列表）"
+    return "\n" + "\n".join(f"  {line}" for line in lines)
 
 
 def _tool_progress_snapshot(tool_name: str, output, status: str) -> tuple:
