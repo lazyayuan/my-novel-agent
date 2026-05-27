@@ -3598,12 +3598,6 @@ def agent_loop(messages: list, turn_query: str = ""):
         )
         if memory_block:
             system_prompt = system_prompt + "\n\n" + memory_block
-        progress_emit_fn(
-            "lead",
-            "等待模型",
-            "上下文已准备完成",
-            "等待模型返回下一步动作",
-        )
         lead_tool_schemas = lead_tools()
         log_event(
             "model_request",
@@ -3788,12 +3782,6 @@ def agent_loop(messages: list, turn_query: str = ""):
         )
         messages.append({"role": "assistant", "content": response.content})
         if response.stop_reason != "tool_use":
-            progress_emit_fn(
-                "lead",
-                "完成响应",
-                "模型已返回非工具输出",
-                "结束当前轮次并返回结果",
-            )
             log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
             close_usage_scope()
             return
@@ -3804,6 +3792,9 @@ def agent_loop(messages: list, turn_query: str = ""):
         tool_error_limit_exceeded = False
         for block in response.content:
             if block.type == "tool_use":
+                progress_reporter = globals().get("PROGRESS")
+                if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
+                    progress_reporter.emit_tool_start("lead", block.name)
                 tool_started_at = time.time()
                 tool_input = dict(block.input or {})
                 log_event("tool_start", "tool", {"tool_name": block.name, "tool_input": tool_input})
