@@ -2401,12 +2401,6 @@ class TeammateManager:
                                     "tool_count": len(tools),
                                 },
                             )
-                            progress_emit_fn(
-                                name,
-                                "等待模型",
-                                "上下文已准备完成",
-                                "等待模型返回工具动作",
-                            )
                             model_id = current_model_id_fn()
                             _mot = max_output_tokens_for_model(model_id)
                             request_payload = {
@@ -2606,12 +2600,6 @@ class TeammateManager:
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         if response.stop_reason != "tool_use":
-                            progress_emit_fn(
-                                name,
-                                "完成响应",
-                                "模型已返回非工具输出",
-                                "进入空闲等待下一条任务",
-                            )
                             break
                         results = []
                         idle_requested = False
@@ -2619,6 +2607,9 @@ class TeammateManager:
                         for block in response.content:
                             if block.type != "tool_use":
                                 continue
+                            progress_reporter = globals().get("PROGRESS")
+                            if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
+                                progress_reporter.emit_tool_start(name, block.name)
                             tool_started_at = time.time()
                             tool_input = dict(block.input or {})
                             tool_log_ctx = {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input}
