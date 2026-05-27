@@ -8,6 +8,7 @@ try:
     from prompt_toolkit.completion import Completion
     from prompt_toolkit.formatted_text import ANSI
     from prompt_toolkit.key_binding import KeyBindings
+    from prompt_toolkit.patch_stdout import patch_stdout
     from prompt_toolkit.shortcuts import CompleteStyle
 except ImportError:
     PromptSession = None
@@ -15,6 +16,7 @@ except ImportError:
     Completion = None
     ANSI = None
     KeyBindings = None
+    patch_stdout = None
     CompleteStyle = None
 
 

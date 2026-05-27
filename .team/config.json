@@ -4,12 +4,12 @@
     {
       "name": "plan_agent",
       "role": "planner",
-      "status": "idle"
+      "status": "shutdown"
     },
     {
       "name": "writer_agent",
       "role": "writer",
-      "status": "idle"
+      "status": "working"
     },
     {
       "name": "finalize_agent",

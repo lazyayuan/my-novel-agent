@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Harness: all mechanisms combined -- the complete cockpit for the model.
 
+import contextlib
 import json
 import hashlib
 import os
@@ -48,6 +49,7 @@ from prompt_runtime import PromptRuntime
 from repl_commands import render_repl_command_help
 from repl_input import create_repl_prompt
 from repl_input import read_repl_input
+from repl_input import patch_stdout
 from novel_workspace import apply_active_novel_graph_project
 from novel_workspace import NovelWorkspaceError
 from novel_workspace import NovelWorkspaceManager
@@ -1909,6 +1911,16 @@ class MessageBus:
         path.write_text("", encoding='utf-8')
         return msgs
 
+    def peek_inbox(self, name: str) -> list:
+        """Non-destructive read: returns messages without clearing the file."""
+        path = INBOX_DIR / f"{name}.jsonl"
+        if not path.exists():
+            return []
+        text = path.read_text(encoding='utf-8').strip()
+        if not text:
+            return []
+        return [json.loads(l) for l in text.splitlines() if l]
+
     def broadcast(self, sender: str, content: str, names: list) -> str:
         count = 0
         for n in names:
@@ -1916,6 +1928,49 @@ class MessageBus:
                 self.send(sender, n, content, "broadcast")
                 count += 1
         return f"Broadcast to {count} teammates"
+
+
+class LeadInboxPoller:
+    """Background thread that notifies when lead inbox has pending messages."""
+
+    def __init__(self, bus, print_fn):
+        self._bus = bus
+        self._print_fn = print_fn
+        self._active = threading.Event()
+        self._running = False
+        self._thread = None
+
+    def start(self):
+        self._running = True
+        self._active.set()
+        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._running = False
+        self._active.set()
+
+    def pause(self):
+        self._active.clear()
+
+    def resume(self):
+        self._active.set()
+
+    def _poll_loop(self):
+        while self._running:
+            time.sleep(POLL_INTERVAL)
+            if not self._active.is_set():
+                continue
+            try:
+                msgs = self._bus.peek_inbox("lead")
+                if msgs:
+                    types = {m.get("type", "message") for m in msgs}
+                    self._print_fn(
+                        f"[lead-inbox] 收到 {len(msgs)} 条新消息 "
+                        f"({', '.join(types)})，将在下一轮处理"
+                    )
+            except Exception:
+                pass
 
 
 # === SECTION: shutdown + plan tracking (s10) ===
@@ -4317,6 +4372,11 @@ def _dispatch_repl_command(query: str, history: list):
     return None
 
 
+@contextlib.contextmanager
+def _dummy_context():
+    yield
+
+
 # === SECTION: repl ===
 if __name__ == "__main__":
     _start_repl_session()
@@ -4329,57 +4389,72 @@ if __name__ == "__main__":
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
     history = []
     repl_prompt = create_repl_prompt()
-    while True:
-        try:
-            query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m")
-        except (EOFError, KeyboardInterrupt):
-            _request_openviking_commit("session_end", allow_disabled=False)
-            log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
-            break
-        log_event("user_input", "repl", {"query": query})
-        if query.strip().lower() in ("q", "exit", ""):
-            _request_openviking_commit("session_end", allow_disabled=False)
-            log_event("session_end", "repl", {"reason": "user_exit"})
-            break
-        if not query.strip().startswith("/"):
-            direct_answer = _submit_pending_answer(query, source="direct_input")
-            if bool(direct_answer.get("ok")):
-                output = _answer_result_text(direct_answer)
-                safe_print_text(output)
-                log_event("repl_command", "repl", {"command": "<direct_answer>", "output": output})
-                continue
-            if str(direct_answer.get("error", "")) != "no_pending_questions":
-                output = _answer_result_text(direct_answer)
-                safe_print_text(output)
-                log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
-                continue
-        command_action = _dispatch_repl_command(query, history)
-        if command_action == "break":
-            break
-        if command_action == "continue":
-            continue
-        guard_message = FINALIZATION.guard_query(query)
-        if guard_message:
-            safe_print_text(guard_message)
-            log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "blocked", "message": guard_message})
-            continue
-        log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "allowed"})
-        graph_pending_notice = FINALIZATION.graph_pending_notice(query)
-        if graph_pending_notice:
-            safe_print_text(graph_pending_notice)
-            log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
-        _sync_openviking_message("user", query)
-        history.append({"role": "user", "content": query})
-        log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
-        agent_loop(history, turn_query=query)
-        response_content = history[-1]["content"]
-        assistant_text = flatten_text_content(response_content).strip()
-        if assistant_text:
-            _sync_openviking_message("assistant", assistant_text)
-        if isinstance(response_content, list):
-            for block in response_content:
-                if hasattr(block, "text"):
-                    safe_print_text(block.text)
-        log_event("response_rendered", "repl", {"history_len": len(history)})
-        print()
+    lead_poller = None
+    if repl_prompt is not None and patch_stdout is not None:
+        lead_poller = LeadInboxPoller(BUS, print)
+        lead_poller.start()
+    try:
+        with patch_stdout() if patch_stdout is not None else _dummy_context():
+            while True:
+                try:
+                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m")
+                except (EOFError, KeyboardInterrupt):
+                    _request_openviking_commit("session_end", allow_disabled=False)
+                    log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
+                    break
+                log_event("user_input", "repl", {"query": query})
+                if query.strip().lower() in ("q", "exit", ""):
+                    _request_openviking_commit("session_end", allow_disabled=False)
+                    log_event("session_end", "repl", {"reason": "user_exit"})
+                    break
+                if not query.strip().startswith("/"):
+                    direct_answer = _submit_pending_answer(query, source="direct_input")
+                    if bool(direct_answer.get("ok")):
+                        output = _answer_result_text(direct_answer)
+                        safe_print_text(output)
+                        log_event("repl_command", "repl", {"command": "<direct_answer>", "output": output})
+                        continue
+                    if str(direct_answer.get("error", "")) != "no_pending_questions":
+                        output = _answer_result_text(direct_answer)
+                        safe_print_text(output)
+                        log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
+                        continue
+                command_action = _dispatch_repl_command(query, history)
+                if command_action == "break":
+                    break
+                if command_action == "continue":
+                    continue
+                guard_message = FINALIZATION.guard_query(query)
+                if guard_message:
+                    safe_print_text(guard_message)
+                    log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "blocked", "message": guard_message})
+                    continue
+                log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "allowed"})
+                graph_pending_notice = FINALIZATION.graph_pending_notice(query)
+                if graph_pending_notice:
+                    safe_print_text(graph_pending_notice)
+                    log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
+                _sync_openviking_message("user", query)
+                history.append({"role": "user", "content": query})
+                log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
+                if lead_poller:
+                    lead_poller.pause()
+                try:
+                    agent_loop(history, turn_query=query)
+                finally:
+                    if lead_poller:
+                        lead_poller.resume()
+                response_content = history[-1]["content"]
+                assistant_text = flatten_text_content(response_content).strip()
+                if assistant_text:
+                    _sync_openviking_message("assistant", assistant_text)
+                if isinstance(response_content, list):
+                    for block in response_content:
+                        if hasattr(block, "text"):
+                            safe_print_text(block.text)
+                log_event("response_rendered", "repl", {"history_len": len(history)})
+                print()
+    finally:
+        if lead_poller:
+            lead_poller.stop()
 
