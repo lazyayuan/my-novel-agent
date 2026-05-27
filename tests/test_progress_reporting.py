@@ -185,5 +185,54 @@ class RenderTodoProgressTests(unittest.TestCase):
                 self.assertTrue(line.startswith("  "))
 
 
+class ToolProgressSnapshotTests(unittest.TestCase):
+    """Test _tool_progress_snapshot function loaded from s_full.py."""
+
+    @staticmethod
+    def _load():
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+        module = ast.parse(source, filename="s_full.py")
+        funcs = []
+        for node in module.body:
+            if isinstance(node, ast.FunctionDef) and node.name in {"_render_todo_progress", "_tool_progress_snapshot"}:
+                funcs.append(node)
+        fragment = ast.Module(body=funcs, type_ignores=[])
+        code = compile(fragment, filename="s_full.py", mode="exec")
+        namespace = {}
+        exec(code, namespace)
+        return namespace["_tool_progress_snapshot"]
+
+    def test_todo_write_returns_full_list_as_next_step(self):
+        fn = self._load()
+        output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
+        summary, next_step, is_error, detail = fn("TodoWrite", output, "ok")
+        self.assertEqual(summary, "TodoWrite 已完成")
+        self.assertFalse(is_error)
+        self.assertIn("[x] 任务一", next_step)
+        self.assertIn("[>] 任务二", next_step)
+        self.assertIn("[ ] 任务三", next_step)
+
+    def test_error_status_returns_error_tuple(self):
+        fn = self._load()
+        summary, next_step, is_error, detail = fn("update_ledgers", "Error: timeout", "error")
+        self.assertIn("执行失败", summary)
+        self.assertTrue(is_error)
+        self.assertIn("timeout", detail)
+
+    def test_blocked_status_returns_blocked_tuple(self):
+        fn = self._load()
+        summary, next_step, is_error, detail = fn("bash", "Blocked by hook", "blocked")
+        self.assertIn("已阻止", summary)
+        self.assertTrue(is_error)
+
+    def test_normal_success_with_output(self):
+        fn = self._load()
+        summary, next_step, is_error, detail = fn("read_file", "file content here", "ok")
+        self.assertIn("已完成", summary)
+        self.assertFalse(is_error)
+        self.assertIn("file content here", next_step)
+
+
 if __name__ == "__main__":
     unittest.main()
