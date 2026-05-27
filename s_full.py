@@ -405,17 +405,16 @@ class ProgressReporter:
     def __init__(
         self,
         *,
-        min_interval_sec: int = 20,
+        min_interval_sec: int = 0,
         max_chars: int = 120,
         now_fn=None,
         emit_fn=None,
     ):
-        self.min_interval_sec = max(0, int(min_interval_sec))
         self.max_chars = max(32, int(max_chars))
-        self._now_fn = now_fn or time.time
         self._emit_fn = emit_fn or safe_print_text
-        self.last_emit_ts = 0.0
-        self.last_message_hash = None
+
+    def emit_tool_start(self, agent: str, tool_name: str) -> None:
+        self._emit_fn(f"[{agent}] 调用 {tool_name} ...")
 
     def emit(
         self,
@@ -437,14 +436,7 @@ class ProgressReporter:
         line = f"[{agent}] {phase}: {payload['summary']} -> {payload['next_step']}"
         if is_error and error_text:
             line = line + "\n" + str(error_text)
-        msg_hash = hashlib.sha256(line.encode("utf-8")).hexdigest()
-        now = float(self._now_fn())
-        if not force and self.last_message_hash == msg_hash:
-            if now - self.last_emit_ts < self.min_interval_sec:
-                return False
         self._emit_fn(line)
-        self.last_emit_ts = now
-        self.last_message_hash = msg_hash
         return True
 
 
@@ -518,7 +510,6 @@ def emit_progress(
         phase=phase,
         summary=summary,
         next_step=next_step,
-        force=force,
         is_error=is_error,
         error_text=error_text,
     )

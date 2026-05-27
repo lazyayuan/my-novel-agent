@@ -26,14 +26,13 @@ def _load_progress_symbols():
 
 
 class ProgressReporterTests(unittest.TestCase):
-    def test_throttle_skips_duplicate_message_within_interval(self):
+    def test_emit_always_prints_no_throttle(self):
         ProgressReporter, _ = _load_progress_symbols()
-        now = {"value": 100.0}
         lines = []
         reporter = ProgressReporter(
             min_interval_sec=20,
             max_chars=120,
-            now_fn=lambda: now["value"],
+            now_fn=lambda: 100.0,
             emit_fn=lines.append,
         )
 
@@ -41,8 +40,8 @@ class ProgressReporterTests(unittest.TestCase):
         second = reporter.emit("lead", "执行中", "读取 s_full.py", "下一步分析输出")
 
         self.assertTrue(first)
-        self.assertFalse(second)
-        self.assertEqual(1, len(lines))
+        self.assertTrue(second)
+        self.assertEqual(2, len(lines))
 
     def test_changed_message_can_emit_before_interval(self):
         ProgressReporter, _ = _load_progress_symbols()
@@ -113,6 +112,38 @@ class ProgressReporterTests(unittest.TestCase):
 
         self.assertIn("[REDACTED]", payload["summary"])
         self.assertIn("[REDACTED]", payload["next_step"])
+
+    def test_emit_tool_start_prints_tool_name(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        lines = []
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lines.append,
+        )
+
+        reporter.emit_tool_start("plan_agent", "TodoWrite")
+
+        self.assertEqual(1, len(lines))
+        self.assertEqual("[plan_agent] 调用 TodoWrite ...", lines[0])
+
+    def test_emit_tool_start_different_agents(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        lines = []
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lines.append,
+        )
+
+        reporter.emit_tool_start("lead", "update_ledgers")
+        reporter.emit_tool_start("writer_agent", "write_chapter")
+
+        self.assertEqual(2, len(lines))
+        self.assertEqual("[lead] 调用 update_ledgers ...", lines[0])
+        self.assertEqual("[writer_agent] 调用 write_chapter ...", lines[1])
 
 
 if __name__ == "__main__":
