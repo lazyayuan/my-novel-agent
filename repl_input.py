@@ -82,12 +82,16 @@ def create_repl_prompt(stdin=None):
         return None
 
 
-def read_repl_input(session, prompt_text):
+def read_repl_input(session, prompt_text, inbox_event=None):
     if session is None:
         return input(prompt_text)
     try:
         if ANSI is not None:
             return session.prompt(ANSI(prompt_text))
         return session.prompt(prompt_text)
+    except EOFError:
+        if inbox_event is not None and inbox_event.is_set():
+            return None  # Inbox wakeup, not real EOF
+        raise  # Real EOF, propagate to caller
     except RuntimeError:
         return input(prompt_text)

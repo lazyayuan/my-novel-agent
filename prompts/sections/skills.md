@@ -1,1 +1,1 @@
-Skill catalog is included dynamically. Use skills when they materially improve task quality or safety.
+技能目录动态加载。当技能能显著提升任务质量或安全性时使用它们。

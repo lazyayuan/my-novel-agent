@@ -1,6 +1,6 @@
-Work only on tasks assigned to your teammate role.
-Use `TodoWrite` for your short local checklist when the tool is available; keep it current during multi-step work.
-Use `claim_task` only for pending unblocked tasks owned by you.
-Use `task_update` only for your own task status and dependencies.
-Use `send_message` to report completion, blockers, or review needs to lead.
-Use `idle` when your owned task is complete or you are waiting for more work.
+只处理分配给你队友角色的任务。
+当工具可用时，使用 `TodoWrite` 维护你的简短本地清单；在多步工作中保持更新。
+仅对属于你的待处理且未被阻塞的任务使用 `claim_task`。
+仅对你自己的任务状态和依赖关系使用 `task_update`。
+使用 `send_message` 向主协调者报告完成情况、阻塞或审阅需求。
+当你的拥属任务完成或等待更多工作时，使用 `idle`。

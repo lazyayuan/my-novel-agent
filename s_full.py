@@ -2020,13 +2020,15 @@ class MessageBus:
 class LeadInboxPoller:
     """Background thread that notifies when lead inbox has pending messages."""
 
-    def __init__(self, bus, print_fn):
+    def __init__(self, bus, print_fn, prompt_session=None):
         self._bus = bus
         self._print_fn = print_fn
         self._active = threading.Event()
         self._running = False
         self._thread = None
         self.inbox_event = threading.Event()
+        self._last_count = 0
+        self._prompt_session = prompt_session
 
     def start(self):
         self._running = True
@@ -2051,15 +2053,31 @@ class LeadInboxPoller:
                 continue
             try:
                 msgs = self._bus.peek_inbox("lead")
-                if msgs:
-                    types = {m.get("type", "message") for m in msgs}
+                if msgs and len(msgs) > self._last_count:
+                    new_count = len(msgs) - self._last_count
+                    types = {m.get("type", "message") for m in msgs[self._last_count:]}
                     self._print_fn(
-                        f"[lead-inbox] 收到 {len(msgs)} 条新消息 "
+                        f"[lead-inbox] 收到 {new_count} 条新消息 "
                         f"({', '.join(types)})"
                     )
+                    self._last_count = len(msgs)
                     self.inbox_event.set()
+                    self._try_interrupt_prompt()
+                elif not msgs:
+                    self._last_count = 0
             except Exception:
                 pass
+
+    def _try_interrupt_prompt(self):
+        """Interrupt the running prompt so the main loop can process inbox."""
+        if not self._prompt_session:
+            return
+        try:
+            app = self._prompt_session.app
+            if app is not None:
+                app.exit(result=None)
+        except Exception:
+            pass
 
 
 # === SECTION: shutdown + plan tracking (s10) ===
@@ -4612,13 +4630,14 @@ if __name__ == "__main__":
     repl_prompt = create_repl_prompt()
     lead_poller = None
     if repl_prompt is not None and patch_stdout is not None:
-        lead_poller = LeadInboxPoller(BUS, print)
+        lead_poller = LeadInboxPoller(BUS, print, prompt_session=repl_prompt)
         lead_poller.start()
     try:
         with patch_stdout() if patch_stdout is not None else _dummy_context():
             while True:
                 try:
-                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m")
+                    inbox_evt = lead_poller.inbox_event if lead_poller else None
+                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m", inbox_event=inbox_evt)
                 except (EOFError, KeyboardInterrupt):
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})

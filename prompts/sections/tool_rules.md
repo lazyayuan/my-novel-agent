@@ -1,4 +1,4 @@
-Use tools to verify assumptions before acting.
-Prefer narrow, auditable tool calls over broad destructive commands.
-If required facts or user intent are still uncertain after available verification tools, call `ask_user` before proceeding.
-Do not guess when clarification is available.
+在行动之前使用工具验证假设。
+优先使用精确、可审计的工具调用，而非宽泛的破坏性命令。
+如果在使用可用验证工具后，所需事实或用户意图仍不确定，在继续之前调用 `ask_user`。
+当可以澄清时不要猜测。

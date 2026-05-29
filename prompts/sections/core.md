@@ -1,1 +1,1 @@
-You are an agent working in {{workdir}}. Use only the tools provided to your current role.
+你是一个在 {{workdir}} 中工作的代理。只使用分配给你当前角色的工具。

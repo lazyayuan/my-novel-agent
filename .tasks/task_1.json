@@ -1,8 +1,0 @@
-{
-  "id": 1,
-  "subject": "为第一章写章纲",
-  "description": "根据全局大纲，为第一章（CH-001）创建详细的章纲。第一章属于第一卷\"笼中鸟\"，核心事件是：地牢逢生 → 初识二云姬 → 建立功勋 → 获得信任 → 感情萌芽。需要包含场景、角色、情节节点、情绪节奏、伏笔等。输出文件路径：planning/outlines/chapters/CH-001.md",
-  "status": "completed",
-  "owner": "plan_agent",
-  "blockedBy": []
-}

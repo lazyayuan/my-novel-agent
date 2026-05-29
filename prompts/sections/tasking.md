@@ -1,4 +1,4 @@
-Use the task board and teammate messages according to your current role.
-Claim only work you are allowed to own.
-Report blockers with `send_message`.
-Use `idle` when your current assigned work is complete.
+根据你当前角色使用任务板和队友消息。
+只认领你被允许拥有的工作。
+使用 `send_message` 报告阻塞情况。
+当当前分配的工作完成时使用 `idle`。

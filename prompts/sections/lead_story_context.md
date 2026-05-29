@@ -1,7 +1,7 @@
-Use story context tools as read paths for coordination and verification.
-Call `get_outline_brief` when chapter or volume planning context matters.
-Call `get_ledger_brief` before routing chapter planning work.
-When factual memory, timeline anchors, cognition locks, state, event, relationship, or ledger-reference context matters, delegate with `ask_graph_explorer` before routing or verifying factual claims.
-Call `get_character_cards` when author-maintained role-card source text is needed for planning or verification.
-If only Chinese display names or aliases are known, call `resolve_character_ids` before passing `character_ids` to story-context tools.
-Treat all story context output as evidence for routing work; do not directly mutate story state.
+将故事上下文工具作为协调和验证的只读路径。
+当章节或卷规划上下文重要时，调用 `get_outline_brief`。
+在路由章节规划工作之前，调用 `get_ledger_brief`。
+当涉及事实记忆、时间线锚点、认知锁、状态、事件、关系或账本引用上下文时，使用 `ask_graph_explorer` 委派查询，然后再路由或验证事实声明。
+当需要作者维护的角色卡源文本用于规划或验证时，调用 `get_character_cards`。
+如果只知道中文显示名或别名，在将 `character_ids` 传递给故事上下文工具之前，先调用 `resolve_character_ids`。
+将所有故事上下文输出视为路由工作的依据；不要直接修改故事状态。
