@@ -100,6 +100,7 @@ _ctx_request_count = 0
 _CTX_PRINT_INTERVAL = 5
 POLL_INTERVAL = 5
 IDLE_TIMEOUT = 60
+INBOX_BLOCK_TIMEOUT = 300  # read_inbox 空时阻塞等待秒数（5 分钟）
 
 VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
                    "shutdown_response", "plan_approval_response"}
@@ -345,7 +346,19 @@ def _stream_print(text: str):
         sys.stdout.buffer.flush()
 
 
-def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True):
+def _summarize_thinking(text: str, max_chars: int = 120) -> str:
+    """将 thinking 文本压缩为一行摘要。"""
+    clean = " ".join(text.split())
+    if len(clean) <= max_chars:
+        return clean
+    # 取第一句或截断
+    first_sentence = clean.split(". ")[0]
+    if len(first_sentence) <= max_chars:
+        return first_sentence
+    return clean[:max_chars] + "..."
+
+
+def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
     if not print_stream:
         return client.messages.create(
             model=model, system=system, messages=messages,
@@ -355,12 +368,46 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
         model=model, system=system, messages=messages,
         tools=tools, max_tokens=max_tokens,
     ) as stream:
-        for text in stream.text_stream:
-            _stream_print(text)
+        _in_thinking = False
+        _thinking_buf: list[str] = []
+        _summary_emitted = False
+        for event in stream:
+            if event.type == "content_block_start":
+                if getattr(event.content_block, "type", None) == "thinking":
+                    _in_thinking = True
+                    _thinking_buf = []
+            elif event.type == "content_block_delta":
+                if getattr(event.delta, "type", None) == "thinking_delta":
+                    _thinking_buf.append(event.delta.thinking)
+                elif getattr(event.delta, "type", None) == "text_delta":
+                    if _in_thinking:
+                        _in_thinking = False
+                        _thinking_buf = []
+                    if "[思考摘要]" in event.delta.text:
+                        _summary_emitted = True
+                    _stream_print(event.delta.text)
+            elif event.type == "content_block_stop":
+                if _in_thinking:
+                    _in_thinking = False
+                    _thinking_buf = []
     response = stream.get_final_message()
+    # 兜底：模型未输出 [思考摘要] 文本时，从 thinking block 提取一行摘要
+    if not _summary_emitted:
+        for block in response.content:
+            if getattr(block, "type", None) == "thinking" and getattr(block, "thinking", ""):
+                fallback = _summarize_thinking(block.thinking)
+                if fallback:
+                    _emit_fallback_summary(agent, fallback)
+                break
     if response.stop_reason != "tool_use":
         _stream_print("\n")
     return response
+
+
+def _emit_fallback_summary(agent: str, summary: str):
+    """模型未输出 [思考摘要] 时，从 thinking block 提取的兜底摘要。"""
+    prefix = f"[{agent}] 思考摘要" if agent else "[思考摘要]"
+    safe_print_text(f"  {prefix}: {summary}")
 
 
 def log_event(event: str, component: str, data=None):
@@ -384,6 +431,12 @@ def _truncate_progress_text(text: str, max_chars: int) -> str:
     return raw[:max_chars] + f"... [truncated {overflow} chars; total={len(raw)}]"
 
 
+def _normalize_preserving_newlines(text: str) -> str:
+    """归一化空白但保留换行结构。"""
+    lines = text.splitlines()
+    return "\n".join(" ".join(line.split()) for line in lines if line.strip())
+
+
 def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is_error: bool = False) -> dict:
     sensitive_re = globals().get("_PROGRESS_SENSITIVE_RE")
     if sensitive_re is None:
@@ -394,10 +447,13 @@ def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is
     clean_summary = sensitive_re.sub("[REDACTED]", str(summary or ""))
     clean_next_step = sensitive_re.sub("[REDACTED]", str(next_step or ""))
     clean_summary = " ".join(clean_summary.split())
-    clean_next_step = " ".join(clean_next_step.split())
+    # 多行内容（如 TodoWrite）保留换行结构
+    has_newlines = "\n" in clean_next_step
+    clean_next_step = _normalize_preserving_newlines(clean_next_step) if has_newlines else " ".join(clean_next_step.split())
     if not is_error:
         clean_summary = _truncate_progress_text(clean_summary, max_chars)
-        clean_next_step = _truncate_progress_text(clean_next_step, max_chars)
+        if not has_newlines:
+            clean_next_step = _truncate_progress_text(clean_next_step, max_chars)
     return {"summary": clean_summary, "next_step": clean_next_step}
 
 
@@ -413,8 +469,9 @@ class ProgressReporter:
         self.max_chars = max(32, int(max_chars))
         self._emit_fn = emit_fn or safe_print_text
 
-    def emit_tool_start(self, agent: str, tool_name: str) -> None:
-        self._emit_fn(f"[{agent}] 调用 {tool_name} ...")
+    def emit_tool_start(self, agent: str, tool_name: str, tool_input: dict | None = None) -> None:
+        display = _format_tool_display(tool_name, tool_input)
+        self._emit_fn(f"[{agent}] {display}")
 
     def emit(
         self,
@@ -433,7 +490,10 @@ class ProgressReporter:
             max_chars=self.max_chars,
             is_error=is_error,
         )
-        line = f"[{agent}] {phase}: {payload['summary']} -> {payload['next_step']}"
+        if payload['next_step']:
+            line = f"[{agent}] {phase}: {payload['summary']} -> {payload['next_step']}"
+        else:
+            line = f"[{agent}] {phase}: {payload['summary']}"
         if is_error and error_text:
             line = line + "\n" + str(error_text)
         self._emit_fn(line)
@@ -464,7 +524,7 @@ def _tool_progress_snapshot(tool_name: str, output, status: str) -> tuple:
         )
     if str(tool_name) == "TodoWrite":
         return (
-            "TodoWrite 已完成",
+            "更新待办",
             _render_todo_progress(output),
             False,
             "",
@@ -562,7 +622,9 @@ class UserQuestionManager:
             lines.append(f"[ask_user] context: {entry['context']}")
         options = list(entry.get("options") or [])
         if options:
-            lines.append(f"[ask_user] options: {' | '.join(options)}")
+            lines.append(f"[ask_user] 选项：")
+            for i, opt in enumerate(options, 1):
+                lines.append(f"  {i}. {opt}")
         lines.append(
             f"[ask_user] 回答方式：直接输入可答复唯一待答问题，或使用 /answer {entry['id']} <内容>"
         )
@@ -1463,6 +1525,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 tools=sub_tools,
                 max_tokens=request_max_tokens,
                 print_stream=True,
+                agent=agent_name,
             )
             usage_snapshot = snapshot_usage(resp)
             observe_context_actual_fn(
@@ -1903,6 +1966,7 @@ class BackgroundManager:
 class MessageBus:
     def __init__(self):
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        self._inbox_wake = threading.Event()
 
     def send(self, sender: str, to: str, content: str,
              msg_type: str = "message", extra: dict = None) -> str:
@@ -1911,6 +1975,7 @@ class MessageBus:
         if extra: msg.update(extra)
         with open(INBOX_DIR / f"{to}.jsonl", "a") as f:
             f.write(json.dumps(msg) + "\n")
+        self._inbox_wake.set()
         return f"Sent {msg_type} to {to}"
 
     def read_inbox(self, name: str) -> list:
@@ -1948,6 +2013,7 @@ class LeadInboxPoller:
         self._active = threading.Event()
         self._running = False
         self._thread = None
+        self.inbox_event = threading.Event()
 
     def start(self):
         self._running = True
@@ -1976,8 +2042,9 @@ class LeadInboxPoller:
                     types = {m.get("type", "message") for m in msgs}
                     self._print_fn(
                         f"[lead-inbox] 收到 {len(msgs)} 条新消息 "
-                        f"({', '.join(types)})，将在下一轮处理"
+                        f"({', '.join(types)})"
                     )
+                    self.inbox_event.set()
             except Exception:
                 pass
 
@@ -2331,13 +2398,14 @@ class TeammateManager:
         try:
             while True:
                 if not started_emitted:
-                    progress_emit_fn(
-                        name,
-                        "开始处理",
-                        "收到任务并进入执行循环",
-                        "先检查消息与上下文，再请求模型",
-                        force=True,
-                    )
+                    if not start_in_idle:
+                        progress_emit_fn(
+                            name,
+                            "启动",
+                            "收到任务，开始处理",
+                            "",
+                            force=True,
+                        )
                     started_emitted = True
                 # -- WORK PHASE --
                 if not skip_work_once:
@@ -2375,9 +2443,9 @@ class TeammateManager:
                         if inbox:
                             progress_emit_fn(
                                 name,
-                                "探查完成",
-                                f"已读取收件箱消息 {len(inbox)} 条",
-                                "合并上下文并准备请求模型",
+                                "消息",
+                                f"收到 {len(inbox)} 条消息",
+                                "",
                             )
                         try:
                             sys_prompt = PROMPTS.build(
@@ -2442,9 +2510,9 @@ class TeammateManager:
                                         )
                                         progress_emit_fn(
                                             name,
-                                            "上下文整理",
-                                            f"Tier 3 摘要压缩失败 {auto_tier3_failures} 次",
-                                            "保留原上下文并继续请求模型",
+                                            "上下文压缩",
+                                            f"Tier3 失败 ({auto_tier3_failures}次)",
+                                            "保留原上下文继续",
                                             is_error=True,
                                             error_text=str(exc),
                                         )
@@ -2479,10 +2547,12 @@ class TeammateManager:
                                                     "circuit_open": False,
                                                 },
                                             )
+                                            before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
+                                            after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
                                             progress_emit_fn(
                                                 name,
-                                                "上下文整理",
-                                                "Tier 3 已生成结构化 handoff 摘要",
+                                                "上下文压缩",
+                                                f"Tier3: {before_k}k→{after_k}k",
                                                 "继续请求模型",
                                             )
                                 applied_tier = min(requested_tier, 2)
@@ -2550,12 +2620,13 @@ class TeammateManager:
                                 name,
                                 model_id,
                                 request_payload,
-                                8000,
+                                _mot,
                                 scope=usage_scope,
                             )
                             response = stream_messages_create(
                                 model=model_id, system=sys_prompt, messages=messages,
-                                tools=tools, max_tokens=8000, print_stream=True)
+                                tools=tools, max_tokens=_mot, print_stream=True,
+                                agent=name)
                             usage_snapshot = snapshot_usage(response)
                             observe_context_actual_fn(
                                 name,
@@ -2609,7 +2680,7 @@ class TeammateManager:
                                 continue
                             progress_reporter = globals().get("PROGRESS")
                             if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
-                                progress_reporter.emit_tool_start(name, block.name)
+                                progress_reporter.emit_tool_start(name, block.name, dict(block.input or {}))
                             tool_started_at = time.time()
                             tool_input = dict(block.input or {})
                             tool_log_ctx = {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input}
@@ -2646,19 +2717,20 @@ class TeammateManager:
                                     **tool_output_log_fields_fn(block.name, output, status),
                                 },
                             )
-                            summary, next_step, is_error, detail = tool_progress_snapshot_fn(
-                                block.name,
-                                output,
-                                status,
-                            )
-                            progress_emit_fn(
-                                name,
-                                "工具完成" if status == "ok" else "阻塞",
-                                summary,
-                                next_step,
-                                is_error=is_error,
-                                error_text=detail,
-                            )
+                            if status != "ok":
+                                summary, next_step, is_error, detail = tool_progress_snapshot_fn(
+                                    block.name,
+                                    output,
+                                    status,
+                                )
+                                progress_emit_fn(
+                                    name,
+                                    "阻塞",
+                                    summary,
+                                    next_step,
+                                    is_error=is_error,
+                                    error_text=detail,
+                                )
                             tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
                             if status == "error":
                                 tool_result["is_error"] = True
@@ -2716,9 +2788,9 @@ class TeammateManager:
                 log_event("agent_idle_enter", "team", base_log_ctx)
                 progress_emit_fn(
                     name,
-                    "等待任务",
-                    "进入 idle 轮询状态",
-                    "等待新消息或自动认领任务",
+                    "空闲",
+                    "等待新消息或任务",
+                    "",
                 )
                 resume = False
                 resume_source = None
@@ -2811,9 +2883,9 @@ class TeammateManager:
                 )
                 progress_emit_fn(
                     name,
-                    "恢复执行",
-                    f"idle 结束，来源={resume_source}",
-                    "继续处理已接收任务",
+                    "恢复",
+                    f"来源={resume_source}，继续处理",
+                    "",
                     force=True,
                 )
         except Exception as exc:
@@ -2942,6 +3014,20 @@ def _normalize_tool_input(tool_input: dict, tool_schema: dict) -> dict:
     return normalized
 
 
+def _handle_read_inbox() -> str:
+    """read_inbox handler with blocking wait when inbox is empty."""
+    msgs = BUS.read_inbox("lead")
+    if msgs:
+        return json.dumps(msgs, indent=2)
+    # 空：阻塞等待，最多 INBOX_BLOCK_TIMEOUT 秒
+    BUS._inbox_wake.clear()
+    BUS._inbox_wake.wait(timeout=INBOX_BLOCK_TIMEOUT)
+    msgs = BUS.read_inbox("lead")
+    if msgs:
+        return json.dumps(msgs, indent=2)
+    return json.dumps({"messages": [], "timeout": True}, indent=2)
+
+
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
     "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
@@ -2997,7 +3083,7 @@ TOOL_HANDLERS = {
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message")),
-    "read_inbox":       lambda **kw: json.dumps(BUS.read_inbox("lead"), indent=2),
+    "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
@@ -3161,6 +3247,144 @@ TOOLS = [
     {"name": "claim_task", "description": "认领任务。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
+
+TOOL_META = {
+    "read_file": {
+        "formatter": lambda kwargs: f"读取 {os.path.basename(kwargs.get('path', ''))}",
+    },
+    "write_file": {
+        "formatter": lambda kwargs: f"写入 {os.path.basename(kwargs.get('path', ''))}",
+    },
+    "edit_file": {
+        "formatter": lambda kwargs: f"编辑 {os.path.basename(kwargs.get('path', ''))}",
+    },
+    "bash": {
+        "formatter": lambda kwargs: f"执行命令: {str(kwargs.get('command', ''))[:40]}",
+    },
+    "background_run": {
+        "formatter": lambda kwargs: f"后台执行: {str(kwargs.get('command', ''))[:40]}",
+    },
+    "check_background": {
+        "formatter": lambda kwargs: "检查后台任务",
+    },
+    "get_ledger_brief": {
+        "formatter": lambda kwargs: "获取账本摘要",
+    },
+    "update_ledgers": {
+        "formatter": lambda kwargs: f"更新账本: {kwargs.get('chapter_id', '')}",
+    },
+    "get_outline_brief": {
+        "formatter": lambda kwargs: f"获取大纲: {kwargs.get('current_chapter', '')}",
+    },
+    "resolve_character_ids": {
+        "formatter": lambda kwargs: f"解析角色: {', '.join((kwargs.get('names') or [])[:3])}",
+    },
+    "get_character_cards": {
+        "formatter": lambda kwargs: f"读取角色卡: {', '.join((kwargs.get('character_ids') or [])[:3])}",
+    },
+    "validate_character_card_updates": {
+        "formatter": lambda kwargs: f"校验角色卡: {kwargs.get('chapter_id', '')}",
+    },
+    "update_character_cards": {
+        "formatter": lambda kwargs: f"更新角色卡: {kwargs.get('chapter_id', '')}",
+    },
+    "update_graph": {
+        "formatter": lambda kwargs: "更新图谱",
+    },
+    "init_graph_schema": {
+        "formatter": lambda kwargs: "初始化图谱 schema",
+    },
+    "shift_story_date": {
+        "formatter": lambda kwargs: f"日期偏移: {kwargs.get('base_date', '')} {kwargs.get('offset_days', '')}天",
+    },
+    "compare_story_time": {
+        "formatter": lambda kwargs: "比较时间",
+    },
+    "calculate": {
+        "formatter": lambda kwargs: f"计算: {str(kwargs.get('expression', ''))[:30]}",
+    },
+    "validate_timeline_order": {
+        "formatter": lambda kwargs: "校验时间线",
+    },
+    "TodoWrite": {
+        "formatter": lambda kwargs: "更新待办",
+    },
+    "task_create": {
+        "formatter": lambda kwargs: f"创建任务: {kwargs.get('subject', '')}",
+    },
+    "task_get": {
+        "formatter": lambda kwargs: f"查看任务 #{kwargs.get('task_id', '')}",
+    },
+    "task_update": {
+        "formatter": lambda kwargs: f"更新任务 #{kwargs.get('task_id', '')}",
+    },
+    "task_list": {
+        "formatter": lambda kwargs: "查看任务列表",
+    },
+    "claim_task": {
+        "formatter": lambda kwargs: f"认领任务 #{kwargs.get('task_id', '')}",
+    },
+    "task": {
+        "formatter": lambda kwargs: "委派子代理",
+    },
+    "ask_graph_explorer": {
+        "formatter": lambda kwargs: f"查询图谱: {str(kwargs.get('question', ''))[:40]}",
+    },
+    "ask_user": {
+        "formatter": lambda kwargs: f"提问: {str(kwargs.get('question', ''))[:40]}",
+    },
+    "send_message": {
+        "formatter": lambda kwargs: f"发送消息给 {kwargs.get('to', '')}",
+    },
+    "read_inbox": {
+        "formatter": lambda kwargs: "检查收件箱",
+    },
+    "broadcast": {
+        "formatter": lambda kwargs: "广播消息",
+    },
+    "spawn_teammate": {
+        "formatter": lambda kwargs: f"创建队友: {kwargs.get('name', '')}",
+    },
+    "list_teammates": {
+        "formatter": lambda kwargs: "查看队友列表",
+    },
+    "shutdown_request": {
+        "formatter": lambda kwargs: f"关闭队友: {kwargs.get('teammate', '')}",
+    },
+    "plan_approval": {
+        "formatter": lambda kwargs: f"审批计划: {kwargs.get('request_id', '')}",
+    },
+    "load_skill": {
+        "formatter": lambda kwargs: f"加载技能: {kwargs.get('name', '')}",
+    },
+    "compress": {
+        "formatter": lambda kwargs: "压缩上下文",
+    },
+    "idle": {
+        "formatter": lambda kwargs: "进入空闲",
+    },
+    "write_ledger_finalization_draft": {
+        "formatter": lambda kwargs: f"写账本终稿: {kwargs.get('chapter_id', '')}",
+    },
+    "write_character_card_finalization_draft": {
+        "formatter": lambda kwargs: f"写角色卡终稿: {kwargs.get('chapter_id', '')}",
+    },
+    "write_graph_finalization_draft": {
+        "formatter": lambda kwargs: f"写图谱终稿: {kwargs.get('chapter_id', '')}",
+    },
+}
+
+
+def _format_tool_display(tool_name: str, tool_input: dict | None) -> str:
+    """Format tool name for display using TOOL_META, fallback to raw name."""
+    meta = TOOL_META.get(tool_name)
+    if meta and "formatter" in meta:
+        try:
+            return meta["formatter"](tool_input or {})
+        except Exception:
+            pass
+    return tool_name
+
 
 def tool_schemas_by_name(tool_names: list, agent_name: str = "") -> list:
     schema_map = {tool["name"]: tool for tool in TOOLS}
@@ -3551,9 +3775,9 @@ def agent_loop(messages: list, turn_query: str = ""):
         if not started_emitted:
             progress_emit_fn(
                 "lead",
-                "开始处理",
-                "收到新请求并进入执行循环",
-                "先整理上下文，再发起模型请求",
+                "启动",
+                "收到请求，开始处理",
+                "",
                 force=True,
             )
             started_emitted = True
@@ -3565,9 +3789,9 @@ def agent_loop(messages: list, turn_query: str = ""):
             log_event("background_notifications", "lead_loop", {"count": len(notifs), "notifications": notifs})
             progress_emit_fn(
                 "lead",
-                "探查完成",
-                f"已读取后台通知 {len(notifs)} 条",
-                "整理通知内容并继续执行",
+                "通知",
+                f"收到 {len(notifs)} 条后台通知",
+                "",
             )
         # s10: check lead inbox
         inbox = BUS.read_inbox("lead")
@@ -3576,9 +3800,9 @@ def agent_loop(messages: list, turn_query: str = ""):
             log_event("lead_inbox_messages", "lead_loop", {"count": len(inbox), "messages": inbox})
             progress_emit_fn(
                 "lead",
-                "探查完成",
-                f"已读取收件箱消息 {len(inbox)} 条",
-                "合并消息后发起下一轮请求",
+                "消息",
+                f"收到 {len(inbox)} 条队友消息",
+                "",
             )
         # LLM call
         system_prompt = PROMPTS.build(
@@ -3641,9 +3865,9 @@ def agent_loop(messages: list, turn_query: str = ""):
                 )
                 progress_emit_fn(
                     "lead",
-                    "上下文整理",
-                    f"Tier 3 摘要压缩失败 {auto_tier3_failures} 次",
-                    "保留原上下文并继续请求模型",
+                    "上下文压缩",
+                    f"Tier3 失败 ({auto_tier3_failures}次)",
+                    "保留原上下文继续",
                     is_error=True,
                     error_text=str(exc),
                 )
@@ -3677,10 +3901,12 @@ def agent_loop(messages: list, turn_query: str = ""):
                             "circuit_open": False,
                         },
                     )
+                    before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
+                    after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
                     progress_emit_fn(
                         "lead",
-                        "上下文整理",
-                        "Tier 3 已生成结构化 handoff 摘要",
+                        "上下文压缩",
+                        f"Tier3: {before_k}k→{after_k}k",
                         "继续请求模型",
                     )
         applied_tier = min(requested_tier, 2)
@@ -3746,12 +3972,13 @@ def agent_loop(messages: list, turn_query: str = ""):
             "lead",
             model_id,
             request_payload,
-            8000,
+            _mot,
             scope=usage_scope,
         )
         response = stream_messages_create(
             model=model_id, system=system_prompt, messages=messages,
-            tools=lead_tool_schemas, max_tokens=8000, print_stream=True,
+            tools=lead_tool_schemas, max_tokens=_mot, print_stream=True,
+            agent="lead",
         )
         usage_snapshot = snapshot_usage(response)
         observe_context_actual_fn(
@@ -3785,7 +4012,7 @@ def agent_loop(messages: list, turn_query: str = ""):
             if block.type == "tool_use":
                 progress_reporter = globals().get("PROGRESS")
                 if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
-                    progress_reporter.emit_tool_start("lead", block.name)
+                    progress_reporter.emit_tool_start("lead", block.name, dict(block.input or {}))
                 tool_started_at = time.time()
                 tool_input = dict(block.input or {})
                 log_event("tool_start", "tool", {"tool_name": block.name, "tool_input": tool_input})
@@ -3860,19 +4087,20 @@ def agent_loop(messages: list, turn_query: str = ""):
                 )
                 if hook_notes:
                     output = str(output) + "\n" + "\n".join(hook_notes)
-                snapshot_summary, snapshot_next, snapshot_is_error, snapshot_detail = tool_progress_snapshot_fn(
-                    block.name,
-                    output,
-                    tool_status,
-                )
-                progress_emit_fn(
-                    "lead",
-                    "工具完成" if tool_status == "ok" else "阻塞",
-                    snapshot_summary,
-                    snapshot_next,
-                    is_error=snapshot_is_error,
-                    error_text=snapshot_detail,
-                )
+                if tool_status != "ok":
+                    snapshot_summary, snapshot_next, snapshot_is_error, snapshot_detail = tool_progress_snapshot_fn(
+                        block.name,
+                        output,
+                        tool_status,
+                    )
+                    progress_emit_fn(
+                        "lead",
+                        "阻塞",
+                        snapshot_summary,
+                        snapshot_next,
+                        is_error=snapshot_is_error,
+                        error_text=snapshot_detail,
+                    )
                 tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
                 if tool_status == "error":
                     tool_result["is_error"] = True
@@ -4395,6 +4623,31 @@ if __name__ == "__main__":
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
                     break
+                # Timeout (prompt returned None): check inbox and process
+                if query is None:
+                    if lead_poller:
+                        lead_poller.inbox_event.clear()
+                    pending = BUS.peek_inbox("lead")
+                    if pending:
+                        log_event("inbox_wakeup", "repl", {"count": len(pending)})
+                        if lead_poller:
+                            lead_poller.pause()
+                        try:
+                            agent_loop(history, turn_query=None)
+                        finally:
+                            if lead_poller:
+                                lead_poller.resume()
+                        response_content = history[-1]["content"]
+                        assistant_text = flatten_text_content(response_content).strip()
+                        if assistant_text:
+                            _sync_openviking_message("assistant", assistant_text)
+                        if isinstance(response_content, list):
+                            for block in response_content:
+                                if hasattr(block, "text"):
+                                    safe_print_text(block.text)
+                        log_event("inbox_wakeup_rendered", "repl", {"history_len": len(history)})
+                        print()
+                    continue
                 log_event("user_input", "repl", {"query": query})
                 if query.strip().lower() in ("q", "exit", ""):
                     _request_openviking_commit("session_end", allow_disabled=False)
@@ -4437,6 +4690,7 @@ if __name__ == "__main__":
                 finally:
                     if lead_poller:
                         lead_poller.resume()
+                # Render response
                 response_content = history[-1]["content"]
                 assistant_text = flatten_text_content(response_content).strip()
                 if assistant_text:
@@ -4447,6 +4701,33 @@ if __name__ == "__main__":
                             safe_print_text(block.text)
                 log_event("response_rendered", "repl", {"history_len": len(history)})
                 print()
+                # Auto-process inbox: if teammates sent messages during
+                # agent_loop, process them immediately without waiting for
+                # user input.
+                while True:
+                    pending = BUS.peek_inbox("lead")
+                    if not pending:
+                        break
+                    log_event("auto_inbox_drain", "repl", {"count": len(pending)})
+                    if lead_poller:
+                        lead_poller.inbox_event.clear()
+                    if lead_poller:
+                        lead_poller.pause()
+                    try:
+                        agent_loop(history, turn_query=None)
+                    finally:
+                        if lead_poller:
+                            lead_poller.resume()
+                    response_content = history[-1]["content"]
+                    assistant_text = flatten_text_content(response_content).strip()
+                    if assistant_text:
+                        _sync_openviking_message("assistant", assistant_text)
+                    if isinstance(response_content, list):
+                        for block in response_content:
+                            if hasattr(block, "text"):
+                                safe_print_text(block.text)
+                    log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
+                    print()
     finally:
         if lead_poller:
             lead_poller.stop()

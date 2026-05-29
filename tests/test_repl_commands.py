@@ -19,11 +19,11 @@ class ReplCommandHelpTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        help_branch = 'if query.strip() == "/":'
+        help_branch = 'if cmd == "/":'
         self.assertIn(help_branch, source)
         self.assertIn("render_repl_command_help()", source)
 
-        self.assertLess(source.index(help_branch), source.index('if query.strip().startswith("/model"):'))
+        self.assertLess(source.index(help_branch), source.index('if cmd.startswith("/model")'))
 
 
 if __name__ == "__main__":

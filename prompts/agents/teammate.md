@@ -6,6 +6,7 @@ sections:
   - subagent_delegation
   - tasking
   - tool_rules
+  - thinking_summary
 dynamic:
   - tools
   - runtime_context

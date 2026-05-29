@@ -150,6 +150,56 @@ class ModelRuntimeTests(unittest.TestCase):
                 with self.assertRaises(ModelConfigError):
                     ModelRuntime(self.root, env_model_id="fallback-model")
 
+    def test_max_output_tokens_defaults_when_omitted(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [{"id": "model-a", "context_window": 200000}],
+            }
+        )
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+        self.assertEqual(16000, runtime.active_model_config()["max_output_tokens"])
+
+    def test_max_output_tokens_from_config(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000, "max_output_tokens": 32000},
+                ],
+            }
+        )
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+        self.assertEqual(32000, runtime.active_model_config()["max_output_tokens"])
+
+    def test_max_output_tokens_per_model(self):
+        self._write_models(
+            {
+                "default_model": "model-a",
+                "models": [
+                    {"id": "model-a", "context_window": 200000, "max_output_tokens": 32000},
+                    {"id": "model-b", "context_window": 100000, "max_output_tokens": 8192},
+                ],
+            }
+        )
+        runtime = ModelRuntime(self.root, env_model_id="fallback-model")
+        self.assertEqual(32000, runtime.model_config("model-a")["max_output_tokens"])
+        self.assertEqual(8192, runtime.model_config("model-b")["max_output_tokens"])
+
+    def test_rejects_invalid_max_output_tokens(self):
+        for bad_value in [0, -1, "big", 3.14]:
+            with self.subTest(bad_value=bad_value):
+                self._write_models(
+                    {
+                        "default_model": "model-a",
+                        "models": [
+                            {"id": "model-a", "context_window": 200000, "max_output_tokens": bad_value},
+                        ],
+                    }
+                )
+                with self.assertRaises(ModelConfigError):
+                    ModelRuntime(self.root, env_model_id="fallback-model")
+
 
 if __name__ == "__main__":
     unittest.main()

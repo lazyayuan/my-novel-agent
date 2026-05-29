@@ -7,6 +7,7 @@ sections:
   - novel_ledgers
   - owned_tasking
   - tool_rules
+  - thinking_summary
   - update_ledgers
   - update_graph
   - update_characters

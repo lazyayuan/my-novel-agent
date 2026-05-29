@@ -16,11 +16,15 @@ class ModelConfigError(RuntimeError):
     """Raised when runtime model configuration is invalid."""
 
 
+DEFAULT_MAX_OUTPUT_TOKENS = 16000
+
+
 @dataclass(frozen=True)
 class ModelEntry:
     id: str
     context_window: Optional[int]
     label: str = ""
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
 
 
 class ModelRuntime:
@@ -86,6 +90,7 @@ class ModelRuntime:
             "id": entry.id,
             "label": entry.label,
             "context_window": entry.context_window,
+            "max_output_tokens": entry.max_output_tokens,
         }
 
     def available_models(self) -> list[dict]:
@@ -176,7 +181,21 @@ class ModelRuntime:
                     f"config/models.json: models[{index}].context_window must be a positive integer"
                 )
             label = str(item.get("label", "") or "")
-            models[model_id] = ModelEntry(id=model_id, context_window=context_window, label=label)
+            raw_mot = item.get("max_output_tokens")
+            if raw_mot is None:
+                max_output_tokens = DEFAULT_MAX_OUTPUT_TOKENS
+            elif isinstance(raw_mot, int) and raw_mot > 0:
+                max_output_tokens = raw_mot
+            else:
+                raise ModelConfigError(
+                    f"config/models.json: models[{index}].max_output_tokens must be a positive integer"
+                )
+            models[model_id] = ModelEntry(
+                id=model_id,
+                context_window=context_window,
+                label=label,
+                max_output_tokens=max_output_tokens,
+            )
             ordered_ids.append(model_id)
 
         default_model = str(data.get("default_model", "")).strip()

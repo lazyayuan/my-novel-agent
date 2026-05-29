@@ -4,6 +4,7 @@ sections:
   - core
   - read_file_sources
   - tool_rules
+  - thinking_summary
 dynamic:
   - tools
   - runtime_context

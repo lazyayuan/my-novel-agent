@@ -10,7 +10,7 @@ def _load_progress_symbols():
     module = ast.parse(source, filename="s_full.py")
     wanted = []
     for node in module.body:
-        if isinstance(node, ast.FunctionDef) and node.name in {"_truncate_progress_text", "to_public_progress"}:
+        if isinstance(node, ast.FunctionDef) and node.name in {"_truncate_progress_text", "to_public_progress", "_format_tool_display"}:
             wanted.append(node)
         if isinstance(node, ast.ClassDef) and node.name == "ProgressReporter":
             wanted.append(node)
@@ -20,6 +20,8 @@ def _load_progress_symbols():
         "time": __import__("time"),
         "hashlib": __import__("hashlib"),
         "re": __import__("re"),
+        "os": __import__("os"),
+        "TOOL_META": {},
     }
     exec(code, namespace)
     return namespace["ProgressReporter"], namespace["to_public_progress"]
@@ -126,7 +128,7 @@ class ProgressReporterTests(unittest.TestCase):
         reporter.emit_tool_start("plan_agent", "TodoWrite")
 
         self.assertEqual(1, len(lines))
-        self.assertEqual("[plan_agent] 调用 TodoWrite ...", lines[0])
+        self.assertEqual("[plan_agent] TodoWrite", lines[0])
 
     def test_emit_tool_start_different_agents(self):
         ProgressReporter, _ = _load_progress_symbols()
@@ -142,8 +144,8 @@ class ProgressReporterTests(unittest.TestCase):
         reporter.emit_tool_start("writer_agent", "write_chapter")
 
         self.assertEqual(2, len(lines))
-        self.assertEqual("[lead] 调用 update_ledgers ...", lines[0])
-        self.assertEqual("[writer_agent] 调用 write_chapter ...", lines[1])
+        self.assertEqual("[lead] update_ledgers", lines[0])
+        self.assertEqual("[writer_agent] write_chapter", lines[1])
 
 
 class RenderTodoProgressTests(unittest.TestCase):
@@ -184,6 +186,15 @@ class RenderTodoProgressTests(unittest.TestCase):
             if line.strip():
                 self.assertTrue(line.startswith("  "))
 
+    def test_returns_compact_summary(self):
+        fn = self._load()
+        output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
+        result = fn(output)
+        # Full list format: shows all items indented
+        self.assertIn("[x] 任务一", result)
+        self.assertIn("[>] 任务二", result)
+        self.assertIn("[ ] 任务三", result)
+
 
 class ToolProgressSnapshotTests(unittest.TestCase):
     """Test _tool_progress_snapshot function loaded from s_full.py."""
@@ -207,7 +218,7 @@ class ToolProgressSnapshotTests(unittest.TestCase):
         fn = self._load()
         output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
         summary, next_step, is_error, detail = fn("TodoWrite", output, "ok")
-        self.assertEqual(summary, "TodoWrite 已完成")
+        self.assertEqual(summary, "更新待办")
         self.assertFalse(is_error)
         self.assertIn("[x] 任务一", next_step)
         self.assertIn("[>] 任务二", next_step)
