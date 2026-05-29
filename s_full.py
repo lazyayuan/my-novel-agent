@@ -501,10 +501,24 @@ class ProgressReporter:
 
 
 def _render_todo_progress(output: str) -> str:
+    """将 TodoWrite 的 render() 输出格式化为带状态标记的结构化展示。"""
     lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
     if not lines:
         return "（空列表）"
-    return "\n" + "\n".join(f"  {line}" for line in lines)
+    formatted = []
+    for line in lines:
+        # 匹配 render() 产出的 [x] / [>] / [ ] 行
+        if line.startswith("[>]"):
+            formatted.append(f"  >> {line[4:]}")   # 进行中
+        elif line.startswith("[x]"):
+            formatted.append(f"  OK {line[4:]}")   # 已完成
+        elif line.startswith("[ ]"):
+            formatted.append(f"  -- {line[4:]}")   # 待办
+        elif line.startswith("(") and "completed" in line:
+            formatted.append(f"  {line}")           # 统计行
+        else:
+            formatted.append(f"  {line}")
+    return "\n" + "\n".join(formatted)
 
 
 def _tool_progress_snapshot(tool_name: str, output, status: str) -> tuple:
@@ -909,13 +923,12 @@ def run_update_ledgers(chapter_id: str, actions: list) -> str:
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def run_get_outline_brief(current_chapter: str, current_volume: str = None,
-                          recent_chapter_count: int = 10) -> str:
+def run_get_outline_brief(recent_chapter_count: int = 10,
+                          recent_volume_count: int = 5) -> str:
     return build_outline_brief(
         WORKDIR,
-        current_chapter=current_chapter,
-        current_volume=current_volume,
         recent_chapter_count=recent_chapter_count,
+        recent_volume_count=recent_volume_count,
     )
 
 
@@ -1026,32 +1039,19 @@ def run_ask_user(
 
 def run_ask_graph_explorer(
     question: str,
-    current_chapter: str = None,
-    scene_id: str = None,
+    context: str,
     character_ids: list = None,
     ledger_ids: list = None,
-    context: str = None,
-    source_paths: list = None,
-    max_rows: int = 25,
     caller_name: str = "",
 ) -> str:
     config = GraphConfig.from_env()
-    try:
-        row_cap = int(max_rows)
-    except (TypeError, ValueError):
-        row_cap = 25
-    row_cap = min(max(row_cap, 1), 100)
     packet = {
         "question": str(question or "").strip(),
         "anchors": {
-            "current_chapter": current_chapter,
-            "scene_id": scene_id,
             "character_ids": list(character_ids or []),
             "ledger_ids": list(ledger_ids or []),
         },
         "caller_context": str(context or "").strip(),
-        "source_paths": list(source_paths or []),
-        "max_rows": row_cap,
         "graph_contract_summary": build_graph_contract(config.project_id, detail="summary"),
     }
     prompt = (
@@ -1274,6 +1274,18 @@ def _subagent_tool_schema(name: str) -> dict:
                 "required": ["question"],
             },
         }
+    if name == "get_outline_brief":
+        return {
+            "name": "get_outline_brief",
+            "description": "Load outline context: global outline, recent volume outlines, and recent chapter outlines.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "recent_chapter_count": {"type": "integer", "description": "Number of recent chapter outlines to load (descending by ID), default 10.", "default": 10, "minimum": 0},
+                    "recent_volume_count": {"type": "integer", "description": "Number of recent volume outlines to load (descending by ID), default 5.", "default": 5, "minimum": 0},
+                },
+            },
+        }
     raise ValueError(f"Unknown subagent tool schema: {name}")
 
 
@@ -1293,7 +1305,7 @@ def _subagent_profile(agent_type: str) -> dict:
         "graph_explorer": {
             "prompt_name": "graph_explorer",
             "agent_role": "graph_explorer",
-            "tool_names": ["graph_read_cypher", "ask_user"],
+            "tool_names": ["graph_read_cypher", "get_outline_brief", "ask_user"],
         },
     }
     return profiles.get(requested, profiles["Explore"])
@@ -1395,6 +1407,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_text"], kw["new_text"]),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
+        "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
         "ask_user": lambda **kw: run_ask_user(
             kw["question"],
             kw.get("context"),
@@ -2260,14 +2273,10 @@ class TeammateManager:
             )
         if tool_name == "ask_graph_explorer":
             return run_ask_graph_explorer(
-                tool_input["question"],
-                tool_input.get("current_chapter"),
-                tool_input.get("scene_id"),
-                tool_input.get("character_ids"),
-                tool_input.get("ledger_ids"),
-                tool_input.get("context"),
-                tool_input.get("source_paths"),
-                tool_input.get("max_rows", 25),
+                question=tool_input["question"],
+                context=tool_input["context"],
+                character_ids=tool_input.get("character_ids"),
+                ledger_ids=tool_input.get("ledger_ids"),
                 caller_name=name,
             )
         if tool_name == "ask_user":
@@ -3035,7 +3044,7 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
-    "get_outline_brief": lambda **kw: run_get_outline_brief(kw["current_chapter"], kw.get("current_volume"), kw.get("recent_chapter_count", 10)),
+    "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
     "resolve_character_ids": lambda **kw: run_resolve_character_ids(kw["names"]),
     "get_character_cards": lambda **kw: run_get_character_cards(kw["character_ids"]),
     "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
@@ -3053,15 +3062,11 @@ TOOL_HANDLERS = {
     "TodoWrite":        lambda **kw: TODO.update(kw["todos"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore"), caller_name=kw.get("caller_name", "")),
     "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
-        kw["question"],
-        kw.get("current_chapter"),
-        kw.get("scene_id"),
-        kw.get("character_ids"),
-        kw.get("ledger_ids"),
-        kw.get("context"),
-        kw.get("source_paths"),
-        kw.get("max_rows", 25),
-        kw.get("caller_name", ""),
+        question=kw["question"],
+        context=kw["context"],
+        character_ids=kw.get("character_ids"),
+        ledger_ids=kw.get("ledger_ids"),
+        caller_name=kw.get("caller_name", ""),
     ),
     "ask_user": lambda **kw: run_ask_user(
         kw["question"],
@@ -3115,12 +3120,11 @@ TOOLS = [
      }, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "章节完成后批量更新小说账本。",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"}, "actions": {"type": "array", "description": "账本操作列表，每个元素含 action/ledger_id/chapter_id 等字段。", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "get_outline_brief", "description": "加载大纲上下文：全局大纲、当前卷、当前章节及相邻章节。",
+    {"name": "get_outline_brief", "description": "加载大纲上下文：全局大纲、最近卷纲和最近章纲。",
      "input_schema": {"type": "object", "properties": {
-         "current_chapter": {"type": "string", "description": "目标章节 ID，CH-### 格式，如 CH-001。"},
-         "current_volume": {"type": "string", "description": "可选卷 ID，VOL-### 格式，如 VOL-001。未知时省略。"},
-         "recent_chapter_count": {"type": "integer", "description": "包含当前章节之前多少个章节大纲，按倒序排列，默认 10，须 >= 0。", "default": 10, "minimum": 0}
-     }, "required": ["current_chapter"]}},
+         "recent_chapter_count": {"type": "integer", "description": "加载最近多少个章纲，按 ID 倒序排列，默认 10，须 >= 0。", "default": 10, "minimum": 0},
+         "recent_volume_count": {"type": "integer", "description": "加载最近多少个卷纲，按 ID 倒序排列，默认 5，须 >= 0。", "default": 5, "minimum": 0}
+     }}},
     {"name": "resolve_character_ids", "description": "将角色中文名或别名解析为 characters/base 下的角色 ID。",
      "input_schema": {"type": "object", "properties": {"names": {"type": "array", "description": "角色中文名或别名列表，如 [\"林沐辰\", \"老林\"]。", "items": {"type": "string"}}}, "required": ["names"]}},
     {"name": "get_character_cards", "description": "按角色 ID 读取 characters/base 下的 Markdown 角色卡。",
@@ -3161,14 +3165,10 @@ TOOLS = [
     {"name": "ask_graph_explorer", "description": "将不确定的图谱事实委托给只读图谱探索子代理。",
      "input_schema": {"type": "object", "properties": {
          "question": {"type": "string", "description": "要调查的具体图谱问题。"},
-         "current_chapter": {"type": "string", "description": "可选章节锚点，CH-### 格式。"},
-         "scene_id": {"type": "string", "description": "可选场景锚点 ID。"},
+         "context": {"type": "string", "description": "调用方上下文或约束，说明为何需要此查询。"},
          "character_ids": {"type": "array", "description": "聚焦图谱查询的角色 ID 列表。", "items": {"type": "string"}},
          "ledger_ids": {"type": "array", "description": "优先查询的账本 ID 列表，如 [\"DES-001\"]。", "items": {"type": "string"}},
-         "context": {"type": "string", "description": "可选调用方上下文或约束。"},
-         "source_paths": {"type": "array", "description": "与问题相关的工作区文件路径列表。", "items": {"type": "string"}},
-         "max_rows": {"type": "integer", "description": "图谱查询结果行数上限，运行时限制在 [1, 100]，默认 25。", "default": 25, "minimum": 1, "maximum": 100}
-     }, "required": ["question"]}},
+     }, "required": ["question", "context"]}},
     {"name": "ask_user", "description": "向用户提出澄清问题并等待回答。",
      "input_schema": {"type": "object", "properties": {
          "question": {"type": "string", "description": "必须在继续前回答的问题。"},
@@ -3274,7 +3274,7 @@ TOOL_META = {
         "formatter": lambda kwargs: f"更新账本: {kwargs.get('chapter_id', '')}",
     },
     "get_outline_brief": {
-        "formatter": lambda kwargs: f"获取大纲: {kwargs.get('current_chapter', '')}",
+        "formatter": lambda kwargs: "获取大纲摘要",
     },
     "resolve_character_ids": {
         "formatter": lambda kwargs: f"解析角色: {', '.join((kwargs.get('names') or [])[:3])}",

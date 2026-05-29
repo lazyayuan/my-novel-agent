@@ -1,0 +1,8 @@
+{
+  "id": 2,
+  "subject": "[live-smoke] finalize draft for chapter_2",
+  "description": "请完成该章节的终稿审阅草案：\n- chapter_id 必须使用 chapter_2\n- chapter_path 必须使用 chapters/chapter_2.md\n- 先读取章节并调用 ask_graph_explorer 校对图谱事实\n- 依次调用 write_ledger_finalization_draft、write_character_card_finalization_draft、write_graph_finalization_draft\n- 完成后通知 lead，并把任务更新为 completed",
+  "status": "completed",
+  "owner": "finalize_agent",
+  "blockedBy": []
+}

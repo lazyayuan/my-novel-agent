@@ -17,48 +17,60 @@ class NovelOutlinesTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def test_loads_canonical_global_volume_chapter_files(self):
+    def test_loads_global_recent_volumes_and_chapters(self):
         self.write("planning/outlines/global.md", "# Global")
         self.write("planning/outlines/volumes/VOL-001.md", "# Volume 1")
-        self.write("planning/outlines/chapters/CH-003.md", "# Chapter 3")
+        self.write("planning/outlines/volumes/VOL-002.md", "# Volume 2")
+        self.write("planning/outlines/chapters/CH-001.md", "# Chapter 1")
         self.write("planning/outlines/chapters/CH-002.md", "# Chapter 2")
+        self.write("planning/outlines/chapters/CH-003.md", "# Chapter 3")
 
-        brief = get_outline_brief(self.root, "CH-003", current_volume="VOL-001", recent_chapter_count=3)
+        brief = get_outline_brief(self.root, recent_chapter_count=2, recent_volume_count=1)
 
-        self.assertIn("# Outline Brief: CH-003", brief)
+        self.assertIn("# Outline Brief", brief)
         self.assertIn("# Global", brief)
-        self.assertIn("# Volume 1", brief)
-        self.assertIn("Source: canonical", brief)
+        self.assertIn("# Volume 2", brief)
+        self.assertNotIn("# Volume 1", brief)
         self.assertIn("# Chapter 3", brief)
-        self.assertIn("### CH-002 (canonical)", brief)
+        self.assertIn("# Chapter 2", brief)
+        self.assertNotIn("# Chapter 1", brief)
 
     def test_does_not_use_legacy_chapter_fallback_when_canonical_missing(self):
         self.write("planning/outlines/global.md", "# Global")
         self.write("planning/chapter_2_plan.md", "# Legacy Chapter 2")
 
-        brief = get_outline_brief(self.root, "CH-002", current_volume="VOL-001")
+        brief = get_outline_brief(self.root, recent_chapter_count=5)
 
-        self.assertIn("- Missing: planning/outlines/chapters/CH-002.md", brief)
         self.assertNotIn("# Legacy Chapter 2", brief)
-        self.assertNotIn("legacy fallback", brief)
 
     def test_recent_chapter_context_is_bounded(self):
         self.write("planning/outlines/global.md", "# Global")
         for number in range(1, 14):
             self.write(f"planning/outlines/chapters/CH-{number:03d}.md", f"# Chapter {number}")
 
-        brief = get_outline_brief(self.root, "CH-013", recent_chapter_count=3)
+        brief = get_outline_brief(self.root, recent_chapter_count=3)
 
-        self.assertIn("### CH-012 (canonical)", brief)
-        self.assertIn("### CH-011 (canonical)", brief)
-        self.assertIn("### CH-010 (canonical)", brief)
-        self.assertNotIn("### CH-009 (canonical)", brief)
+        self.assertIn("### CH-013", brief)
+        self.assertIn("### CH-012", brief)
+        self.assertIn("### CH-011", brief)
+        self.assertNotIn("### CH-010", brief)
 
-    def test_rejects_invalid_ids(self):
+    def test_recent_volume_context_is_bounded(self):
+        self.write("planning/outlines/global.md", "# Global")
+        for number in range(1, 6):
+            self.write(f"planning/outlines/volumes/VOL-{number:03d}.md", f"# Volume {number}")
+
+        brief = get_outline_brief(self.root, recent_volume_count=2)
+
+        self.assertIn("### VOL-005", brief)
+        self.assertIn("### VOL-004", brief)
+        self.assertNotIn("### VOL-003", brief)
+
+    def test_rejects_negative_counts(self):
         with self.assertRaises(ValueError):
-            get_outline_brief(self.root, "CH-2")
+            get_outline_brief(self.root, recent_chapter_count=-1)
         with self.assertRaises(ValueError):
-            get_outline_brief(self.root, "CH-002", current_volume="VOL-1")
+            get_outline_brief(self.root, recent_volume_count=-1)
 
     def test_rejects_workspace_path_escape(self):
         with self.assertRaises(ValueError):

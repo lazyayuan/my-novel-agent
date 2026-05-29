@@ -77,7 +77,7 @@ class ContextCompactionTests(unittest.TestCase):
 
         messages = [
             {"role": "user", "content": "准备故事状态"},
-            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_outline_brief", {"current_chapter": "CH-002", "current_volume": "VOL-001", "recent_chapter_count": 10})]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_outline_brief", {"recent_chapter_count": 10, "recent_volume_count": 5})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "outline data"}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-2", "get_ledger_brief", {"current_chapter": "CH-002", "include_locked": True, "max_items_per_type": 10})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "ledger data"}]},
@@ -94,7 +94,7 @@ class ContextCompactionTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            "[outline_brief compacted: current_chapter=CH-002, current_volume=VOL-001, recent_chapter_count=10; rerun get_outline_brief if needed]",
+            "[outline_brief compacted: recent_chapter_count=10, recent_volume_count=5; rerun get_outline_brief if needed]",
             result.messages[2]["content"][0]["content"],
         )
         self.assertEqual(

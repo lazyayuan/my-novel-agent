@@ -155,9 +155,8 @@ class LeadToolWiringTests(unittest.TestCase):
         outline_block = source.split('{"name": "get_outline_brief"', 1)[1].split(
             '{"name": "resolve_character_ids"', 1
         )[0]
-        self.assertIn('"current_chapter": {"type": "string", "description":', outline_block)
-        self.assertIn('"current_volume": {"type": "string", "description":', outline_block)
         self.assertIn('"recent_chapter_count": {"type": "integer", "description":', outline_block)
+        self.assertIn('"recent_volume_count": {"type": "integer", "description":', outline_block)
         self.assertIn('"default": 10', outline_block)
         self.assertIn('"minimum": 0', outline_block)
 
@@ -188,13 +187,9 @@ class LeadToolWiringTests(unittest.TestCase):
             "get_character_cards": ["character_ids"],
             "ask_graph_explorer": [
                 "question",
-                "current_chapter",
-                "scene_id",
+                "context",
                 "character_ids",
                 "ledger_ids",
-                "context",
-                "source_paths",
-                "max_rows",
             ],
             "ask_user": ["question", "context", "options"],
             "task_create": ["subject", "description", "owner"],
@@ -260,9 +255,8 @@ class AskGraphExplorerLiveSmokeTests(unittest.TestCase):
             question=(
                 "林暮晨和苏晚晴是什么关系？苏晚晴现在在做什么工作."
             ),
-            current_chapter="CH-001",
-            ledger_ids=["DES-001"], 
-            max_rows=30,
+            context="smoke test for graph explorer roundtrip",
+            ledger_ids=["DES-001"],
         )
 
         self.assertIsInstance(answer, str)

@@ -63,74 +63,59 @@ def _read_text(path: Path) -> Optional[str]:
     return path.read_text(encoding="utf-8").strip()
 
 
-def _load_chapter_outline(workdir: Path, chapter_id: str) -> Tuple[Optional[str], str]:
-    paths = resolve_outline_paths(workdir, chapter_id)
-    canonical = _read_text(paths["chapter"])
-    if canonical:
-        return canonical, "canonical"
-    return None, "missing"
-
-
-def _load_recent_chapters(workdir: Path, current_chapter: str, max_recent: int) -> List[Dict[str, str]]:
-    current_number = parse_chapter_id(current_chapter)
-    recent: List[Dict[str, str]] = []
-    for number in range(current_number - 1, 0, -1):
-        if len(recent) >= max_recent:
-            break
-        chapter_id = f"CH-{number:03d}"
-        text, source = _load_chapter_outline(workdir, chapter_id)
-        if not text:
+def _scan_outlines(directory: Path, id_re: "re.Pattern[str]", count: int) -> List[Dict[str, str]]:
+    """扫描目录下的大纲文件，按 ID 倒序返回最近 count 个。"""
+    if count <= 0 or not directory.is_dir():
+        return []
+    entries: List[Tuple[int, str, str]] = []
+    for p in directory.glob("*.md"):
+        m = id_re.match(p.stem)
+        if not m:
             continue
-        recent.append({"chapter_id": chapter_id, "source": source, "text": text})
-    return recent
+        text = p.read_text(encoding="utf-8").strip()
+        if text:
+            entries.append((int(m.group(1)), p.stem, text))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    return [{"id": item[1], "text": item[2]} for item in entries[:count]]
 
 
 def get_outline_brief(
     workdir: Path,
-    current_chapter: str,
-    current_volume: Optional[str] = None,
     recent_chapter_count: int = 10,
+    recent_volume_count: int = 5,
 ) -> str:
     if int(recent_chapter_count) < 0:
         raise ValueError("recent_chapter_count must be >= 0")
-    chapter_number = parse_chapter_id(current_chapter)
-    chapter_id = f"CH-{chapter_number:03d}"
-    volume_id = None
-    if current_volume:
-        volume_id = f"VOL-{parse_volume_id(current_volume):03d}"
+    if int(recent_volume_count) < 0:
+        raise ValueError("recent_volume_count must be >= 0")
 
-    paths = resolve_outline_paths(workdir, chapter_id, volume_id)
-    lines = [f"# Outline Brief: {chapter_id}", ""]
+    outlines_root = Path(workdir) / "planning" / "outlines"
+    lines = ["# Outline Brief", ""]
 
-    global_text = _read_text(paths["global"])
+    global_text = _read_text(outlines_root / "global.md")
     lines.append("## Global Outline")
     lines.append(global_text if global_text else "- Missing: planning/outlines/global.md")
     lines.append("")
 
-    lines.append(f"## Current Volume Outline ({volume_id or 'N/A'})")
-    if volume_id:
-        volume_text = _read_text(paths["volume"])
-        lines.append(volume_text if volume_text else f"- Missing: planning/outlines/volumes/{volume_id}.md")
+    recent_volumes = _scan_outlines(outlines_root / "volumes", VOLUME_ID_RE, int(recent_volume_count))
+    lines.append(f"## Recent Volume Outlines (max {int(recent_volume_count)})")
+    if recent_volumes:
+        for vol in recent_volumes:
+            lines.append(f"### {vol['id']}")
+            lines.append(vol["text"])
+            lines.append("")
     else:
-        lines.append("- Current volume id not provided.")
+        lines.append("- No volume outlines found.")
     lines.append("")
 
-    lines.append(f"## Current Chapter Outline ({chapter_id})")
-    chapter_text, chapter_source = _load_chapter_outline(workdir, chapter_id)
-    if chapter_text:
-        lines.append(f"Source: {chapter_source}")
-        lines.append("")
-        lines.append(chapter_text)
-    else:
-        lines.append(f"- Missing: planning/outlines/chapters/{chapter_id}.md")
-    lines.append("")
-
+    recent_chapters = _scan_outlines(outlines_root / "chapters", CHAPTER_ID_RE, int(recent_chapter_count))
     lines.append(f"## Recent Chapter Outlines (max {int(recent_chapter_count)})")
-    for item in _load_recent_chapters(workdir, chapter_id, int(recent_chapter_count)):
-        lines.append(f"### {item['chapter_id']} ({item['source']})")
-        lines.append(item["text"])
-        lines.append("")
-    if lines[-1] == f"## Recent Chapter Outlines (max {int(recent_chapter_count)})":
-        lines.append("- No prior chapter outlines found.")
+    if recent_chapters:
+        for ch in recent_chapters:
+            lines.append(f"### {ch['id']}")
+            lines.append(ch["text"])
+            lines.append("")
+    else:
+        lines.append("- No chapter outlines found.")
 
     return "\n".join(lines).strip()

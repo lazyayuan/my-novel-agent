@@ -353,12 +353,11 @@ def _read_file_placeholder(tool_input: dict, content: str) -> str:
 
 def _story_source_placeholder(tool_name: str, tool_input: dict) -> str:
     if tool_name == "get_outline_brief":
-        chapter = str(tool_input.get("current_chapter") or "?")
-        volume = str(tool_input.get("current_volume") or "none")
-        recent = int(tool_input.get("recent_chapter_count") or 10)
+        recent_ch = int(tool_input.get("recent_chapter_count") or 10)
+        recent_vol = int(tool_input.get("recent_volume_count") or 5)
         return (
             "[outline_brief compacted: "
-            f"current_chapter={chapter}, current_volume={volume}, recent_chapter_count={recent}; "
+            f"recent_chapter_count={recent_ch}, recent_volume_count={recent_vol}; "
             "rerun get_outline_brief if needed]"
         )
     if tool_name == "get_ledger_brief":
