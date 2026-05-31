@@ -29,7 +29,7 @@ _FIXED_TEAMMATE_POLICY = {
             "task_update",
             "idle",
         ],
-        "write_roots": ["planning/outlines/chapters", "planning/outlines/volumes"],
+        "write_roots": ["."],
     },
     "writer_agent": {
         "role": "writer",

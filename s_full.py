@@ -100,7 +100,7 @@ _ctx_request_count = 0
 _CTX_PRINT_INTERVAL = 5
 POLL_INTERVAL = 5
 IDLE_TIMEOUT = 60
-INBOX_BLOCK_TIMEOUT = 300  # read_inbox 空时阻塞等待秒数（5 分钟）
+
 
 VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
                    "shutdown_response", "plan_approval_response"}
@@ -346,18 +346,6 @@ def _stream_print(text: str):
         sys.stdout.buffer.flush()
 
 
-def _summarize_thinking(text: str, max_chars: int = 120) -> str:
-    """将 thinking 文本压缩为一行摘要。"""
-    clean = " ".join(text.split())
-    if len(clean) <= max_chars:
-        return clean
-    # 取第一句或截断
-    first_sentence = clean.split(". ")[0]
-    if len(first_sentence) <= max_chars:
-        return first_sentence
-    return clean[:max_chars] + "..."
-
-
 def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
     if not print_stream:
         return client.messages.create(
@@ -369,45 +357,40 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
         tools=tools, max_tokens=max_tokens,
     ) as stream:
         _in_thinking = False
-        _thinking_buf: list[str] = []
         _summary_emitted = False
+        _thinking_header_printed = False
         for event in stream:
             if event.type == "content_block_start":
                 if getattr(event.content_block, "type", None) == "thinking":
                     _in_thinking = True
-                    _thinking_buf = []
+                    _thinking_header_printed = False
             elif event.type == "content_block_delta":
                 if getattr(event.delta, "type", None) == "thinking_delta":
-                    _thinking_buf.append(event.delta.thinking)
+                    # 实时流式输出 thinking 内容
+                    if not _thinking_header_printed:
+                        prefix = f"  [{agent}] " if agent else "  "
+                        _stream_print(f"{prefix}💭 ")
+                        _thinking_header_printed = True
+                    _stream_print(event.delta.thinking)
                 elif getattr(event.delta, "type", None) == "text_delta":
                     if _in_thinking:
                         _in_thinking = False
-                        _thinking_buf = []
+                        if _thinking_header_printed:
+                            _stream_print("\n")
+                            _thinking_header_printed = False
                     if "[思考摘要]" in event.delta.text:
                         _summary_emitted = True
                     _stream_print(event.delta.text)
             elif event.type == "content_block_stop":
                 if _in_thinking:
                     _in_thinking = False
-                    _thinking_buf = []
+                    if _thinking_header_printed:
+                        _stream_print("\n")
+                        _thinking_header_printed = False
     response = stream.get_final_message()
-    # 兜底：模型未输出 [思考摘要] 文本时，从 thinking block 提取一行摘要
-    if not _summary_emitted:
-        for block in response.content:
-            if getattr(block, "type", None) == "thinking" and getattr(block, "thinking", ""):
-                fallback = _summarize_thinking(block.thinking)
-                if fallback:
-                    _emit_fallback_summary(agent, fallback)
-                break
     if response.stop_reason != "tool_use":
         _stream_print("\n")
     return response
-
-
-def _emit_fallback_summary(agent: str, summary: str):
-    """模型未输出 [思考摘要] 时，从 thinking block 提取的兜底摘要。"""
-    prefix = f"[{agent}] 思考摘要" if agent else "[思考摘要]"
-    safe_print_text(f"  {prefix}: {summary}")
 
 
 def log_event(event: str, component: str, data=None):
@@ -457,6 +440,14 @@ def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is
     return {"summary": clean_summary, "next_step": clean_next_step}
 
 
+_PROGRESS_TRUE_VALUES = {"1", "true", "on", "yes"}
+_PROGRESS_KNOWN_AGENTS = {"plan_agent", "writer_agent", "finalize_agent", "graph_explorer"}
+
+
+def _env_key_for_agent(agent: str) -> str:
+    return f"NOVEL_AGENT_PROGRESS_{agent.upper().replace('-', '_')}"
+
+
 class ProgressReporter:
     def __init__(
         self,
@@ -468,8 +459,18 @@ class ProgressReporter:
     ):
         self.max_chars = max(32, int(max_chars))
         self._emit_fn = emit_fn or safe_print_text
+        self._enabled_agents: set[str] = {"lead"}
+        for agent_name in _PROGRESS_KNOWN_AGENTS:
+            val = os.environ.get(_env_key_for_agent(agent_name), "")
+            if val.strip().lower() in _PROGRESS_TRUE_VALUES:
+                self._enabled_agents.add(agent_name)
+
+    def is_agent_enabled(self, agent: str) -> bool:
+        return agent in self._enabled_agents
 
     def emit_tool_start(self, agent: str, tool_name: str, tool_input: dict | None = None) -> None:
+        if agent not in self._enabled_agents:
+            return
         display = _format_tool_display(tool_name, tool_input)
         self._emit_fn(f"[{agent}] {display}")
 
@@ -484,6 +485,8 @@ class ProgressReporter:
         is_error: bool = False,
         error_text: str = "",
     ) -> bool:
+        if agent not in self._enabled_agents:
+            return False
         payload = to_public_progress(
             summary,
             next_step,
@@ -543,6 +546,54 @@ def _tool_progress_snapshot(tool_name: str, output, status: str) -> tuple:
             False,
             "",
         )
+    if str(tool_name) == "task_list":
+        text = str(output or "").strip()
+        if not text or text == "No tasks.":
+            return ("任务列表", "暂无任务", False, "")
+        lines = text.splitlines()
+        summary = f"共 {len(lines)} 项任务"
+        formatted = []
+        for line in lines:
+            line = line.strip()
+            if line.startswith("[x]"):
+                formatted.append(f"  OK {line[4:]}")
+            elif line.startswith("[>]"):
+                formatted.append(f"  >> {line[4:]}")
+            elif line.startswith("[ ]"):
+                formatted.append(f"  -- {line[4:]}")
+            else:
+                formatted.append(f"  {line}")
+        detail = "\n" + "\n".join(formatted)
+        return (summary, detail, False, "")
+    if str(tool_name) == "list_teammates":
+        text = str(output or "").strip()
+        if not text or text == "No teammates.":
+            return ("队友列表", "暂无队友", False, "")
+        lines = text.splitlines()
+        formatted = []
+        for line in lines:
+            line = line.strip()
+            if line.lower().startswith("team:"):
+                formatted.append(f"  {line}")
+            elif ":" in line:
+                name_part, rest = line.split(":", 1)
+                formatted.append(f"  - {name_part.strip()}: {rest.strip()}")
+            else:
+                formatted.append(f"  {line}")
+        detail = "\n" + "\n".join(formatted)
+        return ("队友列表", detail, False, "")
+    if str(tool_name) == "read_inbox":
+        text = str(output or "").strip()
+        if '"messages": []' in text:
+            return ("检查收件箱", "收件箱为空", False, "")
+        try:
+            data = json.loads(text)
+            if isinstance(data, list):
+                count = len(data)
+                return ("检查收件箱", f"收到 {count} 条消息", False, "")
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return ("检查收件箱", text.splitlines()[0] if text else "完成", False, "")
     text = str(output or "").strip()
     if not text:
         return (
@@ -3042,17 +3093,11 @@ def _normalize_tool_input(tool_input: dict, tool_schema: dict) -> dict:
 
 
 def _handle_read_inbox() -> str:
-    """read_inbox handler with blocking wait when inbox is empty."""
+    """read_inbox handler: return messages immediately, no blocking."""
     msgs = BUS.read_inbox("lead")
     if msgs:
         return json.dumps(msgs, indent=2)
-    # 空：阻塞等待，最多 INBOX_BLOCK_TIMEOUT 秒
-    BUS._inbox_wake.clear()
-    BUS._inbox_wake.wait(timeout=INBOX_BLOCK_TIMEOUT)
-    msgs = BUS.read_inbox("lead")
-    if msgs:
-        return json.dumps(msgs, indent=2)
-    return json.dumps({"messages": [], "timeout": True}, indent=2)
+    return json.dumps({"messages": []}, indent=2)
 
 
 TOOL_HANDLERS = {
@@ -4660,10 +4705,6 @@ if __name__ == "__main__":
                         assistant_text = flatten_text_content(response_content).strip()
                         if assistant_text:
                             _sync_openviking_message("assistant", assistant_text)
-                        if isinstance(response_content, list):
-                            for block in response_content:
-                                if hasattr(block, "text"):
-                                    safe_print_text(block.text)
                         log_event("inbox_wakeup_rendered", "repl", {"history_len": len(history)})
                         print()
                     continue
@@ -4714,10 +4755,6 @@ if __name__ == "__main__":
                 assistant_text = flatten_text_content(response_content).strip()
                 if assistant_text:
                     _sync_openviking_message("assistant", assistant_text)
-                if isinstance(response_content, list):
-                    for block in response_content:
-                        if hasattr(block, "text"):
-                            safe_print_text(block.text)
                 log_event("response_rendered", "repl", {"history_len": len(history)})
                 print()
                 # Auto-process inbox: if teammates sent messages during
@@ -4741,10 +4778,6 @@ if __name__ == "__main__":
                     assistant_text = flatten_text_content(response_content).strip()
                     if assistant_text:
                         _sync_openviking_message("assistant", assistant_text)
-                    if isinstance(response_content, list):
-                        for block in response_content:
-                            if hasattr(block, "text"):
-                                safe_print_text(block.text)
                     log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
                     print()
     finally:

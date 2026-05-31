@@ -8,7 +8,6 @@ sections:
   - subagent_delegation
   - owned_tasking
   - tool_rules
-  - thinking_summary
   - novel
 dynamic:
   - tools

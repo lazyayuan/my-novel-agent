@@ -342,9 +342,15 @@ Return JSON only.
         ):
             with self.subTest(prompt_name=prompt_name):
                 prompt = runtime.build(prompt_name, agent_name=prompt_name)
-                self.assertIn("Allowed file sources:", prompt)
+                self.assertTrue(
+                    "Allowed file sources:" in prompt or "允许的文件来源：" in prompt,
+                    f"{prompt_name}: missing file sources header",
+                )
                 self.assertIn("planning/outlines/global.md", prompt)
-                self.assertIn("Examples:", prompt)
+                self.assertTrue(
+                    "Examples:" in prompt or "示例：" in prompt,
+                    f"{prompt_name}: missing examples header",
+                )
 
     def test_repository_update_sections_define_finalization_extraction_guidance(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -431,7 +437,7 @@ Return JSON only.
             skills_provider=lambda: [],
         )
 
-        section_marker = "`task` is the model-visible delegation tool"
+        section_marker = "`task` 是模型可见的委派工具"
         plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
         writer_prompt = runtime.build("writer_agent", agent_name="writer_agent", agent_role="writer")
         finalize_prompt = runtime.build("finalize_agent", agent_name="finalize_agent", agent_role="finalizer")

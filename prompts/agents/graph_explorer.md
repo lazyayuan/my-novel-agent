@@ -2,7 +2,6 @@
 name: graph_explorer
 sections:
   - tool_rules
-  - thinking_summary
 dynamic:
   - tools
   - runtime_context

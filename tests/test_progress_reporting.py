@@ -10,8 +10,16 @@ def _load_progress_symbols():
     module = ast.parse(source, filename="s_full.py")
     wanted = []
     for node in module.body:
-        if isinstance(node, ast.FunctionDef) and node.name in {"_truncate_progress_text", "to_public_progress", "_format_tool_display"}:
+        if isinstance(node, ast.FunctionDef) and node.name in {
+            "_truncate_progress_text", "to_public_progress", "_format_tool_display",
+            "_env_key_for_agent",
+        }:
             wanted.append(node)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {"_PROGRESS_TRUE_VALUES", "_PROGRESS_KNOWN_AGENTS"}:
+                    wanted.append(node)
+                    break
         if isinstance(node, ast.ClassDef) and node.name == "ProgressReporter":
             wanted.append(node)
     fragment = ast.Module(body=wanted, type_ignores=[])
@@ -90,7 +98,7 @@ class ProgressReporterTests(unittest.TestCase):
         error_text = "Error: " + ("boom-" * 20)
 
         reporter.emit(
-            "writer_agent",
+            "lead",
             "阻塞",
             "工具执行失败",
             "检查错误",
@@ -125,10 +133,10 @@ class ProgressReporterTests(unittest.TestCase):
             emit_fn=lines.append,
         )
 
-        reporter.emit_tool_start("plan_agent", "TodoWrite")
+        reporter.emit_tool_start("lead", "TodoWrite")
 
         self.assertEqual(1, len(lines))
-        self.assertEqual("[plan_agent] TodoWrite", lines[0])
+        self.assertEqual("[lead] TodoWrite", lines[0])
 
     def test_emit_tool_start_different_agents(self):
         ProgressReporter, _ = _load_progress_symbols()
@@ -141,11 +149,136 @@ class ProgressReporterTests(unittest.TestCase):
         )
 
         reporter.emit_tool_start("lead", "update_ledgers")
-        reporter.emit_tool_start("writer_agent", "write_chapter")
+        reporter.emit_tool_start("plan_agent", "write_chapter")
 
-        self.assertEqual(2, len(lines))
+        # plan_agent 默认静音，只有 lead 输出
+        self.assertEqual(1, len(lines))
         self.assertEqual("[lead] update_ledgers", lines[0])
-        self.assertEqual("[writer_agent] write_chapter", lines[1])
+
+    def test_lead_always_emits_regardless_of_env(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        lines = []
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lines.append,
+        )
+
+        result = reporter.emit("lead", "执行中", "测试", "继续")
+        self.assertTrue(result)
+        self.assertEqual(1, len(lines))
+
+    def test_non_lead_silent_by_default(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        lines = []
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lines.append,
+        )
+
+        result = reporter.emit("plan_agent", "执行中", "测试", "继续")
+        self.assertFalse(result)
+        self.assertEqual(0, len(lines))
+
+    def test_non_lead_enabled_via_env(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        import os as _os
+        key = "NOVEL_AGENT_PROGRESS_PLAN_AGENT"
+        old = _os.environ.get(key)
+        try:
+            _os.environ[key] = "1"
+            lines = []
+            reporter = ProgressReporter(
+                min_interval_sec=0,
+                max_chars=120,
+                now_fn=lambda: 1.0,
+                emit_fn=lines.append,
+            )
+            result = reporter.emit("plan_agent", "执行中", "测试", "继续")
+            self.assertTrue(result)
+            self.assertEqual(1, len(lines))
+            self.assertIn("[plan_agent]", lines[0])
+        finally:
+            if old is None:
+                _os.environ.pop(key, None)
+            else:
+                _os.environ[key] = old
+
+    def test_non_lead_disabled_via_env_zero(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        import os as _os
+        key = "NOVEL_AGENT_PROGRESS_WRITER_AGENT"
+        old = _os.environ.get(key)
+        try:
+            _os.environ[key] = "0"
+            lines = []
+            reporter = ProgressReporter(
+                min_interval_sec=0,
+                max_chars=120,
+                now_fn=lambda: 1.0,
+                emit_fn=lines.append,
+            )
+            result = reporter.emit("writer_agent", "执行中", "测试", "继续")
+            self.assertFalse(result)
+            self.assertEqual(0, len(lines))
+        finally:
+            if old is None:
+                _os.environ.pop(key, None)
+            else:
+                _os.environ[key] = old
+
+    def test_emit_tool_start_silent_for_non_lead_by_default(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        lines = []
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lines.append,
+        )
+
+        reporter.emit_tool_start("finalize_agent", "write_ledger_finalization_draft")
+
+        self.assertEqual(0, len(lines))
+
+    def test_emit_tool_start_enabled_for_non_lead_via_env(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        import os as _os
+        key = "NOVEL_AGENT_PROGRESS_FINALIZE_AGENT"
+        old = _os.environ.get(key)
+        try:
+            _os.environ[key] = "true"
+            lines = []
+            reporter = ProgressReporter(
+                min_interval_sec=0,
+                max_chars=120,
+                now_fn=lambda: 1.0,
+                emit_fn=lines.append,
+            )
+            reporter.emit_tool_start("finalize_agent", "TodoWrite")
+            self.assertEqual(1, len(lines))
+            self.assertIn("[finalize_agent]", lines[0])
+        finally:
+            if old is None:
+                _os.environ.pop(key, None)
+            else:
+                _os.environ[key] = old
+
+    def test_is_agent_enabled(self):
+        ProgressReporter, _ = _load_progress_symbols()
+        reporter = ProgressReporter(
+            min_interval_sec=0,
+            max_chars=120,
+            now_fn=lambda: 1.0,
+            emit_fn=lambda _: None,
+        )
+
+        self.assertTrue(reporter.is_agent_enabled("lead"))
+        self.assertFalse(reporter.is_agent_enabled("plan_agent"))
+        self.assertFalse(reporter.is_agent_enabled("unknown_agent"))
 
 
 class RenderTodoProgressTests(unittest.TestCase):
@@ -174,9 +307,9 @@ class RenderTodoProgressTests(unittest.TestCase):
         fn = self._load()
         output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
         result = fn(output)
-        self.assertIn("  [x] 任务一", result)
-        self.assertIn("  [>] 任务二", result)
-        self.assertIn("  [ ] 任务三", result)
+        self.assertIn("  OK 任务一", result)
+        self.assertIn("  >> 任务二", result)
+        self.assertIn("  -- 任务三", result)
 
     def test_each_line_indented(self):
         fn = self._load()
@@ -190,10 +323,10 @@ class RenderTodoProgressTests(unittest.TestCase):
         fn = self._load()
         output = "[x] 任务一\n[>] 任务二\n[ ] 任务三"
         result = fn(output)
-        # Full list format: shows all items indented
-        self.assertIn("[x] 任务一", result)
-        self.assertIn("[>] 任务二", result)
-        self.assertIn("[ ] 任务三", result)
+        # Full list format: shows all items indented with status markers
+        self.assertIn("OK 任务一", result)
+        self.assertIn(">> 任务二", result)
+        self.assertIn("-- 任务三", result)
 
 
 class ToolProgressSnapshotTests(unittest.TestCase):
@@ -220,9 +353,9 @@ class ToolProgressSnapshotTests(unittest.TestCase):
         summary, next_step, is_error, detail = fn("TodoWrite", output, "ok")
         self.assertEqual(summary, "更新待办")
         self.assertFalse(is_error)
-        self.assertIn("[x] 任务一", next_step)
-        self.assertIn("[>] 任务二", next_step)
-        self.assertIn("[ ] 任务三", next_step)
+        self.assertIn("OK 任务一", next_step)
+        self.assertIn(">> 任务二", next_step)
+        self.assertIn("-- 任务三", next_step)
 
     def test_error_status_returns_error_tuple(self):
         fn = self._load()

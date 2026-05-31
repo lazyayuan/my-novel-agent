@@ -10,7 +10,7 @@ from typing import Pattern
 
 
 RULES_REL_PATH = Path("prompts") / "sections" / "read_file_sources.md"
-_RULE_LINE_RE = re.compile(r"^\s*-\s+`([^`]+)`\s*:", re.MULTILINE)
+_RULE_LINE_RE = re.compile(r"^\s*-\s+`([^`]+)`\s*[：:]", re.MULTILINE)
 _PLACEHOLDER_RE = re.compile(r"<([A-Za-z0-9_-]+)>")
 
 _PLACEHOLDER_PATTERNS = {

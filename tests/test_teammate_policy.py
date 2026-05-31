@@ -139,7 +139,8 @@ class TeammatePolicyTests(unittest.TestCase):
             writer_bad = (root / "planning" / "outlines" / "chapters" / "CH-002.md")
 
             self.assertTrue(can_write_path("plan_agent", plan_ok, root))
-            self.assertFalse(can_write_path("plan_agent", plan_bad, root))
+            # plan_agent write_roots=["."], can write anywhere in workspace
+            self.assertTrue(can_write_path("plan_agent", plan_bad, root))
             self.assertTrue(can_write_path("writer_agent", writer_ok, root))
             self.assertFalse(can_write_path("writer_agent", writer_bad, root))
             self.assertFalse(can_write_path("finalize_agent", writer_ok, root))

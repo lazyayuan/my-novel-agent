@@ -7,23 +7,23 @@ from file_source_rules import load_file_source_rules
 from file_source_rules import validate_file_source_path
 
 
-CANONICAL_RULES_TEXT = """Allowed file sources:
-- `planning/outlines/global.md`: global story outline.
-- `planning/outlines/volumes/<VOL-ID>.md`: volume outline, with IDs like `VOL-001`.
-- `planning/outlines/chapters/<CH-ID>.md`: canonical chapter outline, with IDs like `CH-002`.
-- `characters/base/<character_id>.md`: author-maintained base character cards.
-- `ledgers/desire/<state>/<DES-ID>.md`: desire ledger entries.
-- `ledgers/cost/<state>/<COST-ID>.md`: cost ledger entries.
-- `ledgers/info_gap/<state>/<INFO-ID>.md`: information-gap ledger entries.
-- `chapters/<chapter_file>.md`: chapter draft or final text.
-- `planning/finalizations/<CH-ID>/finalization.json`: reviewed chapter finalization metadata.
-- `planning/finalizations/<CH-ID>/ledger_actions.json`: reviewed ledger finalization draft.
-- `planning/finalizations/<CH-ID>/card_actions.json`: reviewed character-card finalization draft.
-- `planning/finalizations/<CH-ID>/graph_actions.json`: reviewed graph finalization draft.
+CANONICAL_RULES_TEXT = """允许的文件来源：
+- `planning/outlines/global.md`：全局故事大纲。
+- `planning/outlines/volumes/<VOL-ID>.md`：卷大纲，ID 格式如 `VOL-001`。
+- `planning/outlines/chapters/<CH-ID>.md`：规范章节大纲，ID 格式如 `CH-002`。
+- `characters/base/<character_id>.md`：作者维护的基础角色卡。
+- `ledgers/desire/<state>/<DES-ID>.md`：欲望账本条目。
+- `ledgers/cost/<state>/<COST-ID>.md`：代价账本条目。
+- `ledgers/info_gap/<state>/<INFO-ID>.md`：信息缺口账本条目。
+- `chapters/<chapter_file>.md`：章节草稿或终稿文本。
+- `planning/finalizations/<CH-ID>/finalization.json`：经审阅的章节终稿元数据。
+- `planning/finalizations/<CH-ID>/ledger_actions.json`：经审阅的账本终稿草案。
+- `planning/finalizations/<CH-ID>/card_actions.json`：经审阅的角色卡终稿草案。
+- `planning/finalizations/<CH-ID>/graph_actions.json`：经审阅的图谱终稿草案。
 
-Examples:
-- Read the global outline with `read_file` path `planning/outlines/global.md`.
-- Write a chapter draft with `write_file` path `chapters/chapter_2.md`.
+示例：
+- 使用 `read_file` 路径 `planning/outlines/global.md` 读取全局大纲。
+- 使用 `write_file` 路径 `chapters/chapter_2.md` 写入章节草稿。
 """
 
 
@@ -139,7 +139,7 @@ Examples:
         rules = load_file_source_rules(repo_root)
 
         self.assertNotIn("Read boundaries:", text)
-        self.assertIn("Examples:", text)
+        self.assertTrue("Examples:" in text or "示例：" in text)
         self.assertIn("read_file", text)
         self.assertIn("write_file", text)
         self.assertEqual(
