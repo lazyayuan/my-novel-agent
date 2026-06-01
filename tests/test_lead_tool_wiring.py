@@ -192,7 +192,7 @@ class LeadToolWiringTests(unittest.TestCase):
                 "ledger_ids",
             ],
             "ask_user": ["question", "context", "options"],
-            "task_create": ["subject", "description", "owner"],
+            "task_create": ["subject", "context", "owner"],
             "task_get": ["task_id"],
             "task_update": ["task_id", "status", "add_blocked_by", "remove_blocked_by"],
             "send_message": ["to", "content", "msg_type"],
@@ -294,7 +294,7 @@ class PlanAgentLiveSmokeTests(unittest.TestCase):
             task = json.loads(
                 s_full.TASK_MGR.create(
                     subject=f"[live-smoke] plan outline for {chapter_id}",
-                    description=(
+                    context=(
                         "写第二章的章纲"
                     ),
                     owner="plan_agent",
@@ -406,7 +406,7 @@ class WriterAgentLiveSmokeTests(unittest.TestCase):
             task = json.loads(
                 s_full.TASK_MGR.create(
                     subject=f"[live-smoke] write draft for {chapter_id}",
-                    description=(
+                    context=(
                         "根据第二章章纲写第二章的内容"
                     ),
                     owner="writer_agent",
@@ -567,7 +567,7 @@ class FinalizeAgentLiveSmokeTests(unittest.TestCase):
             task = json.loads(
                 s_full.TASK_MGR.create(
                     subject=f"[live-smoke] finalize draft for {chapter_id}",
-                    description=(
+                    context=(
                         "请完成该章节的终稿审阅草案：\n"
                         f"- chapter_id 必须使用 {chapter_id}\n"
                         f"- chapter_path 必须使用 {chapter_rel_path}\n"

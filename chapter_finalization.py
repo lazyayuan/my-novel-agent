@@ -85,7 +85,7 @@ def build_finalization_task_request(chapter_id: str, chapter_path: str) -> Dict[
     )
     return {
         "subject": f"Prepare finalization draft for {normalized_chapter_id}",
-        "description": description,
+        "context": description,
         "owner": "finalize_agent",
     }
 

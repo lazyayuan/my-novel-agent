@@ -221,10 +221,19 @@ class RuntimeLogger:
         except Exception as exc:  # pragma: no cover - defensive path
             self._warn_once(f"Runtime logging write failed: {exc}")
 
+    # 这些 key 包含 "token" 但只是整数计数，不是敏感信息
+    _TOKEN_COUNT_WHITELIST = {
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    }
+
     def sanitize(self, value: Any, key_hint: str = "") -> Any:
         hint = str(key_hint).lower()
         if hint and any(item in hint for item in _SENSITIVE_HINTS):
-            return "[REDACTED]"
+            if hint not in self._TOKEN_COUNT_WHITELIST:
+                return "[REDACTED]"
 
         if value is None or isinstance(value, (bool, int, float)):
             return value

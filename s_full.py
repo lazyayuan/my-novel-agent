@@ -346,6 +346,28 @@ def _stream_print(text: str):
         sys.stdout.buffer.flush()
 
 
+_STREAM_FALSE_VALUES = {"0", "false", "off", "no"}
+
+
+def _strip_env_quotes(val: str) -> str:
+    """去掉环境变量值两端的单引号或双引号。"""
+    v = val.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        return v[1:-1].strip()
+    return v
+
+
+def _resolve_stream_enabled(agent: str) -> bool:
+    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认开启。"""
+    per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
+    if per_agent:
+        return per_agent not in _STREAM_FALSE_VALUES
+    global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
+    if global_val:
+        return global_val not in _STREAM_FALSE_VALUES
+    return True
+
+
 def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
     if not print_stream:
         return client.messages.create(
@@ -472,6 +494,7 @@ class ProgressReporter:
         if agent not in self._enabled_agents:
             return
         display = _format_tool_display(tool_name, tool_input)
+        sys.stdout.write("\n")
         self._emit_fn(f"[{agent}] {display}")
 
     def emit(
@@ -713,7 +736,9 @@ class UserQuestionManager:
         if context_text:
             prompt_lines.append(f"context: {context_text}")
         if option_list:
-            prompt_lines.append(f"options: {' | '.join(option_list)}")
+            prompt_lines.append("选项：")
+            for i, opt in enumerate(options, 1):
+                prompt_lines.append(f"  {i}. {opt}")
         prompt_lines.append("answer> ")
         answer = str(input_fn("\n".join(prompt_lines)))
         return {
@@ -945,15 +970,25 @@ def run_write(path: str, content: str) -> str:
     except Exception as e:
         return f"Error: {e}"
 
-def run_edit(path: str, old_text: str, new_text: str) -> str:
+def run_edit(path: str, old_string: str, new_string: str,
+             replace_all: bool = False) -> str:
     try:
         validated = validate_file_source_path(WORKDIR, "edit_file", path)
         fp = validated.path
+        if not fp.exists():
+            return f"Error: File not found: {path}"
         c = fp.read_text(encoding="utf-8")
-        if old_text not in c:
-            return f"Error: Text not found in {path}"
-        fp.write_text(c.replace(old_text, new_text, 1), encoding="utf-8")
-        return f"Edited {path}"
+        count = c.count(old_string)
+        if count == 0:
+            return f"Error: old_string not found in {path}"
+        if not replace_all and count > 1:
+            return (f"Error: old_string found {count} times in {path}. "
+                    "It must be unique. Use replace_all=true to replace all, "
+                    "or provide a longer/more unique old_string.")
+        new_content = c.replace(old_string, new_string, -1 if replace_all else 1)
+        fp.write_text(new_content, encoding="utf-8")
+        n = count if replace_all else 1
+        return f"Edited {path} ({n} replacement{'s' if n > 1 else ''})"
     except Exception as e:
         return f"Error: {e}"
 
@@ -1127,7 +1162,7 @@ def create_chapter_finalization_task(chapter_id: str, chapter_path: str) -> dict
     task = json.loads(
         TASK_MGR.create(
             task_request["subject"],
-            task_request["description"],
+            task_request["context"],
             task_request["owner"],
         )
     )
@@ -1286,15 +1321,16 @@ def _subagent_tool_schema(name: str) -> dict:
     if name == "edit_file":
         return {
             "name": "edit_file",
-            "description": "Edit file.",
+            "description": "精确替换文件中的文本片段。old_string 必须唯一，除非 replace_all=true。",
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "old_text": {"type": "string"},
-                    "new_text": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "replace_all": {"type": "boolean", "default": False},
                 },
-                "required": ["path", "old_text", "new_text"],
+                "required": ["path", "old_string", "new_string"],
             },
         }
     if name == "graph_read_cypher":
@@ -1445,18 +1481,19 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 return str(write_gate(caller, path, content))
         return run_write(path, content)
 
-    def _delegated_edit(path: str, old_text: str, new_text: str) -> str:
+    def _delegated_edit(path: str, old_string: str, new_string: str,
+                        replace_all: bool = False) -> str:
         if caller_is_fixed:
             edit_gate = getattr(globals().get("TEAM"), "_edit_file_for_member", None)
             if callable(edit_gate):
-                return str(edit_gate(caller, path, old_text, new_text))
-        return run_edit(path, old_text, new_text)
+                return str(edit_gate(caller, path, old_string, new_string, replace_all))
+        return run_edit(path, old_string, new_string, replace_all)
 
     sub_handlers = {
         "bash": lambda **kw: run_bash(kw["command"]),
         "read_file": lambda **kw: run_read(kw["path"], kw.get("limit")),
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
-        "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_text"], kw["new_text"]),
+        "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
         "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
         "ask_user": lambda **kw: run_ask_user(
@@ -1588,7 +1625,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 messages=sub_msgs,
                 tools=sub_tools,
                 max_tokens=request_max_tokens,
-                print_stream=True,
+                print_stream=_resolve_stream_enabled(agent_name),
                 agent=agent_name,
             )
             usage_snapshot = snapshot_usage(resp)
@@ -1925,9 +1962,11 @@ class TaskManager:
     def load_task(self, tid: int) -> dict:
         return self._load(tid)
 
-    def create(self, subject: str, description: str = "", owner: str = None) -> str:
+    def create(self, subject: str, context: str, owner: str = None) -> str:
+        if not context or not context.strip():
+            raise ValueError("context is required and must not be empty")
         owner_name = str(owner or "").strip() or None
-        task = {"id": self._next_id(), "subject": subject, "description": description,
+        task = {"id": self._next_id(), "subject": subject, "context": context,
                 "status": "pending", "owner": owner_name, "blockedBy": []}
         self._save(task)
         return json.dumps(task, indent=2)
@@ -2296,7 +2335,8 @@ class TeammateManager:
             return f"Error: {name} does not have write_file permission"
         return run_write(path, content)
 
-    def _edit_file_for_member(self, name: str, path: str, old_text: str, new_text: str) -> str:
+    def _edit_file_for_member(self, name: str, path: str, old_string: str,
+                              new_string: str, replace_all: bool = False) -> str:
         try:
             target_path = safe_path(path)
         except ValueError as exc:
@@ -2306,13 +2346,22 @@ class TeammateManager:
             if roots:
                 return f"Error: {name} may only write under: {', '.join(roots)}"
             return f"Error: {name} does not have edit_file permission"
-        return run_edit(path, old_text, new_text)
+        return run_edit(path, old_string, new_string, replace_all)
 
     def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
         # 自动修正常见格式错误
         _tool_def = next((t for t in TOOLS if t["name"] == tool_name), None)
         if _tool_def:
             tool_input = _normalize_tool_input(tool_input, _tool_def.get("input_schema", {}))
+        if tool_name == "TodoWrite":
+            result = TOOL_HANDLERS["TodoWrite"](**tool_input)
+            # 自动向 lead 播报队友 todo 进度
+            try:
+                progress = TODO.render()
+                self.bus.send(name, "lead", f"[todo 进度]\n{progress}", msg_type="todo_progress")
+            except Exception:
+                pass  # 播报失败不影响正常流程
+            return str(result)
         if tool_name == "send_message":
             return self.bus.send(name, tool_input["to"], tool_input["content"])
         if tool_name == "claim_task":
@@ -2331,8 +2380,9 @@ class TeammateManager:
             return self._edit_file_for_member(
                 name,
                 tool_input["path"],
-                tool_input["old_text"],
-                tool_input["new_text"],
+                tool_input["old_string"],
+                tool_input["new_string"],
+                tool_input.get("replace_all", False),
             )
         if tool_name == "task":
             return run_subagent(
@@ -2703,7 +2753,7 @@ class TeammateManager:
                             )
                             response = stream_messages_create(
                                 model=model_id, system=sys_prompt, messages=messages,
-                                tools=tools, max_tokens=_mot, print_stream=True,
+                                tools=tools, max_tokens=_mot, print_stream=_resolve_stream_enabled(name),
                                 agent=name)
                             usage_snapshot = snapshot_usage(response)
                             observe_context_actual_fn(
@@ -2757,7 +2807,7 @@ class TeammateManager:
                             if block.type != "tool_use":
                                 continue
                             progress_reporter = globals().get("PROGRESS")
-                            if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
+                            if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name != "ask_user":
                                 progress_reporter.emit_tool_start(name, block.name, dict(block.input or {}))
                             tool_started_at = time.time()
                             tool_input = dict(block.input or {})
@@ -2927,7 +2977,7 @@ class TeammateManager:
                                 f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>"})
                             messages.insert(1, {"role": "assistant", "content": f"I am {name}. Continuing."})
                         messages.append({"role": "user", "content":
-                            f"<auto-claimed>Task #{task['id']}: {task['subject']}\n{task.get('description', '')}</auto-claimed>"})
+                            f"<auto-claimed>Task #{task['id']}: {task['subject']}\n\nContext:\n{task.get('context', '')}</auto-claimed>"})
                         messages.append({"role": "assistant", "content": f"Claimed task #{task['id']}. Working on it."})
                         resume = True
                         resume_source = "auto_claim"
@@ -3104,7 +3154,7 @@ TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
     "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
     "write_file":       lambda **kw: run_write(kw["path"], kw["content"]),
-    "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
+    "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
     "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
@@ -3141,7 +3191,7 @@ TOOL_HANDLERS = {
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
-    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw.get("description", ""), kw.get("owner")),
+    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner")),
     "task_get":         lambda **kw: TASK_MGR.get(kw["task_id"]),
     "task_update":      lambda **kw: TASK_MGR.update(kw["task_id"], kw.get("status"), kw.get("add_blocked_by"), kw.get("remove_blocked_by")),
     "task_list":        lambda **kw: TASK_MGR.list_all(),
@@ -3172,8 +3222,13 @@ TOOLS = [
          "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
          "content": {"type": "string", "description": "写入文件的完整文本内容。"}
      }, "required": ["path", "content"]}},
-    {"name": "edit_file", "description": "精确替换文件中的文本片段。",
-     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
+    {"name": "edit_file", "description": "精确替换文件中的文本片段。old_string 必须在文件中唯一出现，除非 replace_all=true。",
+     "input_schema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "文件路径。"},
+         "old_string": {"type": "string", "description": "要替换的原始文本，必须与文件内容完全匹配（含缩进和换行）。"},
+         "new_string": {"type": "string", "description": "替换后的文本。"},
+         "replace_all": {"type": "boolean", "description": "是否替换所有匹配项，默认 false（要求唯一匹配）。", "default": False}
+     }, "required": ["path", "old_string", "new_string"]}},
     {"name": "get_ledger_brief", "description": "获取当前活跃和锁定的小说账本摘要，用于规划参考。",
      "input_schema": {"type": "object", "properties": {
          "current_chapter": {"type": "string", "description": "当前章节 ID，CH-### 格式，如 CH-002。"},
@@ -3246,12 +3301,12 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
     {"name": "check_background", "description": "查询后台任务状态。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
-    {"name": "task_create", "description": "创建持久文件任务。",
+    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。",
      "input_schema": {"type": "object", "properties": {
          "subject": {"type": "string", "description": "简短任务标题。"},
-         "description": {"type": "string", "description": "可选实现细节或验收说明。"},
+         "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
          "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/finalize_agent。"}
-     }, "required": ["subject"]}},
+     }, "required": ["subject", "context"]}},
     {"name": "task_get", "description": "按 ID 获取任务详情。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "task_create 返回的任务 ID。", "minimum": 1}}, "required": ["task_id"]}},
     {"name": "task_update", "description": "更新任务状态或依赖。",
@@ -3373,7 +3428,7 @@ TOOL_META = {
         "formatter": lambda kwargs: "更新待办",
     },
     "task_create": {
-        "formatter": lambda kwargs: f"创建任务: {kwargs.get('subject', '')}",
+        "formatter": lambda kwargs: f"创建任务: {str(kwargs.get('subject', ''))[:40]}",
     },
     "task_get": {
         "formatter": lambda kwargs: f"查看任务 #{kwargs.get('task_id', '')}",
@@ -4040,7 +4095,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         )
         response = stream_messages_create(
             model=model_id, system=system_prompt, messages=messages,
-            tools=lead_tool_schemas, max_tokens=_mot, print_stream=True,
+            tools=lead_tool_schemas, max_tokens=_mot, print_stream=_resolve_stream_enabled("lead"),
             agent="lead",
         )
         usage_snapshot = snapshot_usage(response)
@@ -4074,7 +4129,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         for block in response.content:
             if block.type == "tool_use":
                 progress_reporter = globals().get("PROGRESS")
-                if progress_reporter and hasattr(progress_reporter, "emit_tool_start"):
+                if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name != "ask_user":
                     progress_reporter.emit_tool_start("lead", block.name, dict(block.input or {}))
                 tool_started_at = time.time()
                 tool_input = dict(block.input or {})

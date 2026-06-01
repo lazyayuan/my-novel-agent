@@ -167,11 +167,11 @@ class ChapterFinalizationTests(unittest.TestCase):
 
         self.assertEqual("finalize_agent", request["owner"])
         self.assertIn("CH-002", request["subject"])
-        self.assertIn("chapters/chapter_2.md", request["description"])
-        self.assertIn("write_ledger_finalization_draft", request["description"])
-        self.assertIn("write_character_card_finalization_draft", request["description"])
-        self.assertIn("write_graph_finalization_draft", request["description"])
-        self.assertIn("/finalize_apply CH-002", request["description"])
+        self.assertIn("chapters/chapter_2.md", request["context"])
+        self.assertIn("write_ledger_finalization_draft", request["context"])
+        self.assertIn("write_character_card_finalization_draft", request["context"])
+        self.assertIn("write_graph_finalization_draft", request["context"])
+        self.assertIn("/finalize_apply CH-002", request["context"])
 
     def test_write_domain_drafts_create_review_folder_without_extractor(self):
         self.write_chapter(2)

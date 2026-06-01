@@ -1,0 +1,1549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NovelAgent 日志可视化</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --bg-surface: #161b22;
+  --bg-card: #1c2129;
+  --bg-hover: #21262d;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --text-muted: #484f58;
+  --accent: #58a6ff;
+  --green: #3fb950;
+  --orange: #d29922;
+  --red: #f85149;
+  --purple: #bc8cff;
+  --pink: #f778ba;
+  --teal: #39d2c0;
+  --yellow: #e3b341;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Header ── */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.header h1 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.header .session-info {
+  font-size: 13px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header .actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+.btn {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--bg-hover); border-color: var(--text-muted); }
+.btn.primary { background: #1f6feb; border-color: #1f6feb; }
+.btn.primary:hover { background: #388bfd; }
+
+/* ── Main Layout ── */
+.main {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+/* ── Sidebar ── */
+.sidebar {
+  width: 280px;
+  min-width: 280px;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar-header {
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sidebar-header .count {
+  font-size: 11px;
+  background: var(--bg-card);
+  padding: 2px 8px;
+  border-radius: 10px;
+  color: var(--text-muted);
+}
+.file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+.file-group {
+  margin-bottom: 8px;
+}
+.file-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 4px 8px;
+}
+.file-item {
+  padding: 8px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-dim);
+  transition: all 0.15s;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.file-item:hover { background: var(--bg-hover); color: var(--text); }
+.file-item.active { background: #1f6feb22; color: var(--accent); border: 1px solid #1f6feb44; }
+.file-item .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.file-item .time {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+/* ── Timeline Area ── */
+.timeline-area {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+  scroll-behavior: smooth;
+}
+
+/* ── Welcome Screen ── */
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-dim);
+  gap: 16px;
+}
+.welcome .icon { font-size: 48px; opacity: 0.3; }
+.welcome h2 { font-size: 18px; font-weight: 500; }
+.welcome p { font-size: 14px; max-width: 400px; text-align: center; line-height: 1.6; }
+
+/* ── Stats Bar ── */
+.stats-bar {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.stat-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: #8b949e;
+}
+.stat-chip .num {
+  font-weight: 700;
+  color: #e6edf3;
+  font-size: 14px;
+}
+
+/* ── Agent Token Stats Table ── */
+.agent-stats-table {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 20px;
+  overflow: hidden;
+  font-size: 12.5px;
+}
+.agent-stats-header {
+  display: grid;
+  grid-template-columns: 120px repeat(7, 1fr);
+  padding: 10px 14px;
+  background: var(--bg-card);
+  color: var(--text-dim);
+  font-weight: 600;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border);
+}
+.agent-stats-row {
+  display: grid;
+  grid-template-columns: 120px repeat(7, 1fr);
+  padding: 8px 14px;
+  align-items: center;
+  border-bottom: 1px solid #21262d;
+  color: #b1bac4;
+}
+.agent-stats-row:last-child { border-bottom: none; }
+.agent-stats-row:hover { background: var(--bg-hover); }
+.agent-stats-total {
+  background: var(--bg-card);
+  color: var(--text);
+  font-weight: 600;
+}
+.col-num {
+  text-align: right;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 12px;
+}
+.col-agent {
+  display: flex;
+  align-items: center;
+}
+
+/* ── Turn Card ── */
+.turn-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.turn-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.turn-header:hover { background: var(--bg-hover); }
+.turn-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+.turn-badge.user { background: #1f6feb44; color: #79c0ff; }
+.turn-badge.system { background: #3fb95044; color: #56d364; }
+.turn-title {
+  font-size: 14px;
+  font-weight: 500;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e6edf3;
+}
+.turn-time {
+  font-size: 12px;
+  color: #8b949e;
+  white-space: nowrap;
+}
+.turn-duration {
+  font-size: 11px;
+  color: #8b949e;
+  background: var(--bg-card);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.turn-body {
+  border-top: 1px solid var(--border);
+  padding: 0;
+}
+
+/* ── Event Row ── */
+.event-row {
+  display: flex;
+  align-items: flex-start;
+  padding: 8px 16px 8px 16px;
+  border-bottom: 1px solid #21262d;
+  gap: 12px;
+  font-size: 13px;
+  transition: background 0.1s;
+}
+.event-row:last-child { border-bottom: none; }
+.event-row:hover { background: var(--bg-hover); }
+
+.event-time {
+  font-size: 11px;
+  color: #6e7681;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  white-space: nowrap;
+  min-width: 80px;
+  padding-top: 2px;
+}
+
+.event-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.event-icon.model { background: #58a6ff22; color: var(--accent); }
+.event-icon.tool { background: #d2992222; color: var(--orange); }
+.event-icon.agent { background: #3fb95022; color: var(--green); }
+.event-icon.user { background: #f778ba22; color: var(--pink); }
+.event-icon.hook { background: #484f58; color: var(--text-dim); }
+.event-icon.error { background: #f8514922; color: var(--red); }
+
+.event-content {
+  flex: 1;
+  min-width: 0;
+}
+.event-label {
+  font-weight: 600;
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+.event-detail {
+  color: #b1bac4;
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+/* pre 和 thinking-block 默认截断，点击展开 */
+.event-detail pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 12px;
+  color: #c9d1d9;
+  background: var(--bg-card);
+  padding: 8px 10px;
+  border-radius: 6px;
+  margin-top: 4px;
+  max-height: 6em;
+  overflow: hidden;
+  position: relative;
+  transition: max-height 0.3s ease;
+}
+.event-detail pre.collapsed-fade::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2em;
+  background: linear-gradient(transparent, var(--bg-card));
+  pointer-events: none;
+}
+.event-detail pre.expanded {
+  max-height: none;
+}
+.event-detail .thinking-block {
+  background: #1f6feb11;
+  border-left: 3px solid var(--accent);
+  padding: 8px 10px;
+  border-radius: 0 6px 6px 0;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: #b1bac4;
+  line-height: 1.8;
+  max-height: 6em;
+  overflow: hidden;
+  position: relative;
+  transition: max-height 0.3s ease;
+}
+.event-detail .thinking-block.collapsed-fade::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2em;
+  background: linear-gradient(transparent, #1f6feb11);
+  pointer-events: none;
+}
+.event-detail .thinking-block.expanded {
+  max-height: none;
+}
+
+/* ── Agent 色带标记 ── */
+.event-row {
+  border-left: 3px solid transparent;
+}
+.event-row[data-agent="lead_loop"]      { border-left-color: #58a6ff; }
+.event-row[data-agent="plan_agent"]     { border-left-color: #3fb950; }
+.event-row[data-agent="writer_agent"]   { border-left-color: #d29922; }
+.event-row[data-agent="finalize_agent"] { border-left-color: #bc8cff; }
+.event-row[data-agent="graph_explorer"] { border-left-color: #39d2c0; }
+.event-row[data-agent="subagent"]       { border-left-color: #f778ba; }
+.event-row[data-agent="hook"]           { border-left-color: #484f58; }
+.event-row[data-agent="repl"]           { border-left-color: #8b949e; }
+
+.agent-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-right: 6px;
+  vertical-align: middle;
+  letter-spacing: 0.3px;
+}
+.agent-tag.lead_loop      { background: #58a6ff22; color: #58a6ff; }
+.agent-tag.plan_agent     { background: #3fb95022; color: #3fb950; }
+.agent-tag.writer_agent   { background: #d2992222; color: #d29922; }
+.agent-tag.finalize_agent { background: #bc8cff22; color: #bc8cff; }
+.agent-tag.graph_explorer { background: #39d2c022; color: #39d2c0; }
+.agent-tag.subagent       { background: #f778ba22; color: #f778ba; }
+.agent-tag.hook           { background: #484f5822; color: #8b949e; }
+.agent-tag.repl           { background: #8b949e22; color: #8b949e; }
+
+.expand-btn {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  margin-top: 2px;
+  user-select: none;
+}
+.expand-btn:hover { text-decoration: underline; }
+.event-detail .tag {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-right: 4px;
+}
+.tag.ok { background: #3fb95033; color: #56d364; }
+.tag.error { background: #f8514933; color: #ff7b72; }
+.tag.warn { background: #d2992233; color: #e3b341; }
+
+.event-meta {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.event-meta .dur {
+  color: #e3b341;
+  font-weight: 600;
+}
+
+/* ── Agent Sidebar Markers ── */
+.agent-marker {
+  position: absolute;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+}
+
+/* ── Tool Chain ── */
+.tool-chain {
+  margin: 4px 0;
+}
+.tool-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+.tool-name {
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 12px;
+  color: #e3b341;
+  background: #d2992222;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.tool-duration {
+  font-size: 11px;
+  color: #8b949e;
+}
+.tool-status {
+  font-size: 11px;
+}
+.tool-input-preview {
+  font-size: 11.5px;
+  color: #8b949e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 400px;
+}
+
+/* ── Collapsed indicator ── */
+.collapse-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.collapse-btn:hover { color: var(--text); }
+
+/* ── File picker overlay ── */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.overlay-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 32px;
+  max-width: 480px;
+  text-align: center;
+}
+.overlay-box h2 { margin-bottom: 12px; }
+.overlay-box p { color: var(--text-dim); margin-bottom: 20px; line-height: 1.6; }
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* ── Expandable thinking toggle ── */
+.think-toggle {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  margin-top: 4px;
+  user-select: none;
+}
+.think-toggle:hover { text-decoration: underline; }
+
+/* ── Search ── */
+.search-box {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.search-box input {
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.search-box input:focus { border-color: var(--accent); }
+.search-box input::placeholder { color: var(--text-muted); }
+
+/* ── Drop zone ── */
+.drop-active { border: 2px dashed var(--accent) !important; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📖 NovelAgent Log Viewer</h1>
+  <span class="session-info" id="sessionInfo">选择日志文件开始</span>
+  <div class="actions">
+    <button class="btn" id="btnFolder" title="选择 .logs 作为固定工作区">📂 选择工作区</button>
+    <button class="btn" id="btnClearWs" title="清除固定工作区" style="display:none">✕ 清除</button>
+    <button class="btn" id="btnCollapseAll">折叠全部</button>
+    <button class="btn" id="btnExpandAll">展开全部</button>
+  </div>
+</div>
+
+<div class="main">
+  <div class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      日志列表
+      <span class="count" id="fileCount">0</span>
+    </div>
+    <div class="search-box">
+      <input type="text" id="fileSearch" placeholder="搜索日志..." />
+    </div>
+    <div class="file-list" id="fileList">
+      <div class="welcome">
+        <div class="icon">📂</div>
+        <p>点击上方「选择文件夹」选择 <code>.logs</code> 目录，或「选择文件」加载单个日志</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="timeline-area" id="timelineArea">
+    <div class="welcome" id="welcome">
+      <div class="icon">📖</div>
+      <h2>NovelAgent 日志可视化</h2>
+      <p>点击「选择工作区」选择 <code>.logs</code> 文件夹，选择一次后自动记住。支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
+    </div>
+  </div>
+</div>
+
+<!-- Hidden file input -->
+<input type="file" id="fileInput" accept=".jsonl" style="display:none" />
+<input type="file" id="folderInput" webkitdirectory style="display:none" />
+
+<script>
+// ══════════════════════════════════════════════════════════
+// State
+// ══════════════════════════════════════════════════════════
+let allFiles = [];  // {name, path, date, size, content?}
+let currentFile = null;
+let parsedEvents = [];
+
+// Agent color mapping
+const AGENT_COLORS = {
+  lead_loop:       { bg: '#58a6ff', fg: '#58a6ff', label: 'Lead' },
+  plan_agent:      { bg: '#3fb950', fg: '#3fb950', label: 'Plan' },
+  writer_agent:    { bg: '#d29922', fg: '#d29922', label: 'Writer' },
+  finalize_agent:  { bg: '#bc8cff', fg: '#bc8cff', label: 'Finalize' },
+  graph_explorer:  { bg: '#39d2c0', fg: '#39d2c0', label: 'Graph' },
+  subagent:        { bg: '#f778ba', fg: '#f778ba', label: 'Sub' },
+  repl:            { bg: '#8b949e', fg: '#8b949e', label: 'REPL' },
+  tool:            { bg: '#d29922', fg: '#d29922', label: 'Tool' },
+  hook:            { bg: '#484f58', fg: '#484f58', label: 'Hook' },
+  memory:          { bg: '#f85149', fg: '#f85149', label: 'Memory' },
+  team:            { bg: '#3fb950', fg: '#3fb950', label: 'Team' },
+  chapter_finalization: { bg: '#e3b341', fg: '#e3b341', label: 'Chapter' },
+};
+
+function getAgentColor(component, agentName) {
+  if (agentName && AGENT_COLORS[agentName]) return AGENT_COLORS[agentName];
+  if (component && AGENT_COLORS[component]) return AGENT_COLORS[component];
+  return { bg: '#8b949e', fg: '#8b949e', label: component || '?' };
+}
+
+// ══════════════════════════════════════════════════════════
+// File Loading
+// ══════════════════════════════════════════════════════════
+
+document.getElementById('btnFolder').addEventListener('click', async () => {
+  if (window.showDirectoryPicker) {
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      await saveWorkspace(dirHandle);
+      await loadDirectoryHandle(dirHandle);
+    } catch (e) {
+      if (e.name !== 'AbortError') console.error(e);
+    }
+  } else {
+    document.getElementById('folderInput').click();
+  }
+});
+
+document.getElementById('btnClearWs').addEventListener('click', async () => {
+  await clearWorkspace();
+  allFiles = [];
+  renderFileList();
+  document.getElementById('timelineArea').innerHTML = `<div class="welcome" id="welcome">
+    <div class="icon">📖</div>
+    <h2>NovelAgent 日志可视化</h2>
+    <p>点击「选择工作区」加载 <code>.logs</code> 文件夹，支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
+  </div>`;
+  document.getElementById('sessionInfo').textContent = '选择日志文件开始';
+});
+
+// ── IndexedDB 持久化 ──
+const DB_NAME = 'novelagent-logviewer';
+const DB_STORE = 'workspace';
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveWorkspace(dirHandle) {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readwrite');
+  tx.objectStore(DB_STORE).put(dirHandle, 'dirHandle');
+  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = rej; });
+  updateWsIndicator(dirHandle.name);
+}
+
+async function loadWorkspace() {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readonly');
+  const req = tx.objectStore(DB_STORE).get('dirHandle');
+  return new Promise((res) => {
+    req.onsuccess = async () => {
+      const handle = req.result;
+      if (!handle) return res(null);
+      // 验证权限
+      if ((await handle.queryPermission({ mode: 'read' })) === 'granted') {
+        res(handle);
+      } else if ((await handle.requestPermission({ mode: 'read' })) === 'granted') {
+        res(handle);
+      } else {
+        res(null);
+      }
+    };
+    req.onerror = () => res(null);
+  });
+}
+
+async function clearWorkspace() {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readwrite');
+  tx.objectStore(DB_STORE).delete('dirHandle');
+  await new Promise((res) => { tx.oncomplete = res; });
+  document.getElementById('btnClearWs').style.display = 'none';
+  document.getElementById('sessionInfo').textContent = '选择日志文件开始';
+}
+
+function updateWsIndicator(name) {
+  document.getElementById('sessionInfo').textContent = `工作区: ${name}`;
+  document.getElementById('btnClearWs').style.display = '';
+}
+
+// 页面加载时自动恢复
+(async () => {
+  const handle = await loadWorkspace();
+  if (handle) {
+    updateWsIndicator(handle.name);
+    await loadDirectoryHandle(handle);
+  }
+})();
+
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  await loadSingleFile(file);
+});
+
+document.getElementById('folderInput').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files).filter(f => f.name.endsWith('.jsonl'));
+  if (!files.length) return;
+  allFiles = files.map(f => {
+    const parts = f.webkitRelativePath.split('/');
+    const dateMatch = parts.find(p => /^\d{8}$/.test(p));
+    const timeMatch = f.name.match(/session_(\d{8})(\d{4})/);
+    return {
+      name: f.name,
+      path: f.webkitRelativePath,
+      date: dateMatch || '',
+      time: timeMatch ? timeMatch[2] : '',
+      size: f.size,
+      file: f,
+    };
+  });
+  allFiles.sort((a, b) => b.name.localeCompare(a.name));
+  renderFileList();
+});
+
+// Drag and drop
+document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop-active'); });
+document.addEventListener('dragleave', () => document.body.classList.remove('drop-active'));
+document.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  document.body.classList.remove('drop-active');
+  const files = Array.from(e.dataTransfer.files).filter(f => f.name.endsWith('.jsonl'));
+  if (files.length === 1) {
+    await loadSingleFile(files[0]);
+  } else if (files.length > 1) {
+    allFiles = files.map(f => {
+      const timeMatch = f.name.match(/session_(\d{8})(\d{4})/);
+      return { name: f.name, path: f.name, date: timeMatch?.[1] || '', time: timeMatch?.[2] || '', size: f.size, file: f };
+    });
+    allFiles.sort((a, b) => b.name.localeCompare(a.name));
+    renderFileList();
+  }
+});
+
+async function loadDirectoryHandle(dirHandle) {
+  allFiles = [];
+  for await (const [name, handle] of dirHandle) {
+    if (handle.kind === 'directory') {
+      // It's a date folder like 20260601
+      for await (const [fname, fhandle] of handle) {
+        if (fname.endsWith('.jsonl') && fhandle.kind === 'file') {
+          const file = await fhandle.getFile();
+          const timeMatch = fname.match(/session_(\d{8})(\d{4})/);
+          allFiles.push({
+            name: fname,
+            path: `${name}/${fname}`,
+            date: name,
+            time: timeMatch?.[2] || '',
+            size: file.size,
+            file: file,
+          });
+        }
+      }
+    } else if (name.endsWith('.jsonl') && handle.kind === 'file') {
+      const file = await handle.getFile();
+      const timeMatch = name.match(/session_(\d{8})(\d{4})/);
+      allFiles.push({
+        name, path: name,
+        date: timeMatch?.[1] || '',
+        time: timeMatch?.[2] || '',
+        size: file.size, file,
+      });
+    }
+  }
+  allFiles.sort((a, b) => b.path.localeCompare(a.path));
+  renderFileList();
+}
+
+async function loadSingleFile(file) {
+  const text = await file.text();
+  const timeMatch = file.name.match(/session_(\d{8})(\d{4})/);
+  allFiles = [{
+    name: file.name,
+    path: file.name,
+    date: timeMatch?.[1] || '',
+    time: timeMatch?.[2] || '',
+    size: file.size,
+    file: file,
+    _text: text,
+  }];
+  renderFileList();
+  selectFile(0);
+}
+
+// ══════════════════════════════════════════════════════════
+// File List Rendering
+// ══════════════════════════════════════════════════════════
+
+function renderFileList() {
+  const container = document.getElementById('fileList');
+  document.getElementById('fileCount').textContent = allFiles.length;
+
+  if (!allFiles.length) {
+    container.innerHTML = '<div class="welcome"><div class="icon">📂</div><p>没有找到 .jsonl 文件</p></div>';
+    return;
+  }
+
+  // Group by date
+  const groups = {};
+  allFiles.forEach((f, i) => {
+    const d = f.date || 'unknown';
+    if (!groups[d]) groups[d] = [];
+    groups[d].push({ ...f, _idx: i });
+  });
+
+  let html = '';
+  for (const [date, items] of Object.entries(groups).sort((a, b) => b[0].localeCompare(a[0]))) {
+    const dateLabel = date.length === 8
+      ? `${date.slice(0,4)}-${date.slice(4,6)}-${date.slice(6,8)}`
+      : date;
+    html += `<div class="file-group"><div class="file-group-title">${dateLabel}</div>`;
+    for (const item of items) {
+      const timeLabel = item.time ? `${item.time.slice(0,2)}:${item.time.slice(2,4)}` : '';
+      const sizeK = item.size > 1024 ? `${(item.size / 1024).toFixed(0)}K` : `${item.size}B`;
+      const colorIdx = item._idx % 6;
+      const colors = ['#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#f778ba', '#39d2c0'];
+      html += `<div class="file-item" data-idx="${item._idx}" onclick="selectFile(${item._idx})">
+        <span class="dot" style="background:${colors[colorIdx]}"></span>
+        <span>${item.name.replace('.jsonl', '').replace('session_', '')}</span>
+        <span class="time">${timeLabel} · ${sizeK}</span>
+      </div>`;
+    }
+    html += '</div>';
+  }
+  container.innerHTML = html;
+
+  // Search filter
+  document.getElementById('fileSearch').oninput = (e) => {
+    const q = e.target.value.toLowerCase();
+    container.querySelectorAll('.file-item').forEach(el => {
+      const text = el.textContent.toLowerCase();
+      el.style.display = text.includes(q) ? '' : 'none';
+    });
+  };
+}
+
+// ══════════════════════════════════════════════════════════
+// File Selection & Parsing
+// ══════════════════════════════════════════════════════════
+
+async function selectFile(idx) {
+  // Highlight
+  document.querySelectorAll('.file-item').forEach(el => el.classList.remove('active'));
+  document.querySelector(`.file-item[data-idx="${idx}"]`)?.classList.add('active');
+
+  const f = allFiles[idx];
+  currentFile = f;
+  document.getElementById('sessionInfo').textContent = f.path;
+
+  let text = f._text;
+  if (!text) {
+    text = await f.file.text();
+    f._text = text;
+  }
+
+  parsedEvents = parseJsonl(text);
+  renderTimeline(parsedEvents);
+}
+
+function parseJsonl(text) {
+  const lines = text.split('\n').filter(l => l.trim());
+  const events = [];
+  for (const line of lines) {
+    try {
+      const obj = JSON.parse(line);
+      events.push(obj);
+    } catch (e) {
+      // skip malformed lines
+    }
+  }
+  return events;
+}
+
+// ══════════════════════════════════════════════════════════
+// Timeline Rendering
+// ══════════════════════════════════════════════════════════
+
+function renderTimeline(events) {
+  const area = document.getElementById('timelineArea');
+  if (!events.length) {
+    area.innerHTML = '<div class="welcome"><div class="icon">⚠️</div><p>日志文件为空或格式错误</p></div>';
+    return;
+  }
+
+  // Compute stats
+  const stats = computeStats(events);
+
+  // Group events into turns
+  const turns = groupIntoTurns(events);
+
+  let html = '';
+
+  // Stats bar
+  html += `<div class="stats-bar">
+    <div class="stat-chip">🎯 交互轮次 <span class="num">${stats.turns}</span></div>
+    <div class="stat-chip">🔧 工具调用 <span class="num">${stats.toolCalls}</span></div>
+    <div class="stat-chip">🤖 模型请求 <span class="num">${stats.modelRequests}</span></div>
+    <div class="stat-chip">👥 Agent <span class="num">${stats.agents}</span></div>
+    <div class="stat-chip">⏱️ 总时长 <span class="num">${stats.totalDuration}</span></div>
+    <div class="stat-chip">❗ 错误 <span class="num" style="color:${stats.errors > 0 ? 'var(--red)' : 'inherit'}">${stats.errors}</span></div>
+    <div class="stat-chip">🪙 总 Token <span class="num">${fmtK(stats.totalTokens)}</span></div>
+    <div class="stat-chip">📊 缓存率 <span class="num">${stats.cacheHitRate}</span></div>
+  </div>`;
+
+  // 分 agent token 统计
+  const agentEntries = Object.entries(stats.agentTokens).sort((a, b) => {
+    // lead 排最前，然后按 total desc
+    if (a[0] === 'lead') return -1;
+    if (b[0] === 'lead') return 1;
+    const ta = a[1].input + a[1].output;
+    const tb = b[1].input + b[1].output;
+    return tb - ta;
+  });
+
+  if (agentEntries.length) {
+    html += `<div class="agent-stats-table">
+      <div class="agent-stats-header">
+        <span class="col-agent">Agent</span>
+        <span class="col-num">请求</span>
+        <span class="col-num">Input</span>
+        <span class="col-num">Output</span>
+        <span class="col-num">总 Token</span>
+        <span class="col-num">缓存读取</span>
+        <span class="col-num">缓存创建</span>
+        <span class="col-num">缓存率</span>
+      </div>`;
+    for (const [label, a] of agentEntries) {
+      const total = a.input + a.output;
+      const cacheRate = (a.cacheRead + a.cacheCreate) > 0
+        ? ((a.cacheRead / (a.cacheRead + a.cacheCreate)) * 100).toFixed(1) + '%'
+        : '-';
+      const color = AGENT_COLORS[label]?.fg || '#8b949e';
+      html += `<div class="agent-stats-row" style="border-left:3px solid ${color}">
+        <span class="col-agent"><span class="agent-tag ${label}">${AGENT_COLORS[label]?.label || label}</span></span>
+        <span class="col-num">${a.requests}</span>
+        <span class="col-num">${fmtK(a.input)}</span>
+        <span class="col-num">${fmtK(a.output)}</span>
+        <span class="col-num" style="font-weight:700;color:${color}">${fmtK(total)}</span>
+        <span class="col-num">${fmtK(a.cacheRead)}</span>
+        <span class="col-num">${fmtK(a.cacheCreate)}</span>
+        <span class="col-num">${cacheRate}</span>
+      </div>`;
+    }
+    // 汇总行
+    html += `<div class="agent-stats-row agent-stats-total" style="border-left:3px solid var(--text)">
+      <span class="col-agent" style="font-weight:700">合计</span>
+      <span class="col-num">${stats.modelRequests}</span>
+      <span class="col-num">${fmtK(Object.values(stats.agentTokens).reduce((s, a) => s + a.input, 0))}</span>
+      <span class="col-num">${fmtK(Object.values(stats.agentTokens).reduce((s, a) => s + a.output, 0))}</span>
+      <span class="col-num" style="font-weight:700">${fmtK(stats.totalTokens)}</span>
+      <span class="col-num">${fmtK(stats.cacheRead)}</span>
+      <span class="col-num">${fmtK(Object.values(stats.agentTokens).reduce((s, a) => s + a.cacheCreate, 0))}</span>
+      <span class="col-num">${stats.cacheHitRate}</span>
+    </div>`;
+    html += `</div>`;
+  }
+
+  // Turn cards
+  for (let i = 0; i < turns.length; i++) {
+    html += renderTurn(turns[i], i);
+  }
+
+  area.innerHTML = html;
+
+  // Wire up collapse/expand
+  area.querySelectorAll('.turn-header').forEach(el => {
+    el.addEventListener('click', () => {
+      const body = el.nextElementSibling;
+      body.style.display = body.style.display === 'none' ? '' : 'none';
+    });
+  });
+
+}
+
+function toggleBlock(btn) {
+  const block = btn.nextElementSibling;
+  if (!block) return;
+  if (block.classList.contains('expanded')) {
+    block.classList.remove('expanded');
+    block.classList.add('collapsed-fade');
+    btn.textContent = btn.textContent.replace('▲ 收起', '▼ 展开');
+  } else {
+    block.classList.add('expanded');
+    block.classList.remove('collapsed-fade');
+    btn.textContent = btn.textContent.replace('▼ 展开', '▲ 收起');
+  }
+}
+
+function resolveAgentLabel(e) {
+  const d = e.data || {};
+  const comp = e.component || '';
+  if (d.agent_name) return d.agent_name;
+  if (comp === 'lead_loop') return 'lead';
+  return comp || 'unknown';
+}
+
+function computeStats(events) {
+  let turns = 0, toolCalls = 0, modelRequests = 0, agents = new Set(), errors = 0;
+  let firstTs = null, lastTs = null;
+
+  // 分 agent token 统计
+  // key: agent label, value: {input, output, cacheRead, cacheCreate, requests}
+  const agentTokens = {};
+
+  for (const e of events) {
+    if (!firstTs) firstTs = e.epoch_ms;
+    lastTs = e.epoch_ms;
+
+    if (e.event === 'user_input') turns++;
+    if (e.event === 'tool_start') toolCalls++;
+    if (e.event === 'model_request') modelRequests++;
+    if (e.component === 'team' && e.data?.agent_name) agents.add(e.data.agent_name);
+    if (e.event === 'openviking_error' || e.data?.status === 'error' || e.data?.hook_result?.blocked) errors++;
+
+    if (e.event === 'model_response' && e.data?.usage) {
+      const label = resolveAgentLabel(e);
+      if (!agentTokens[label]) agentTokens[label] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, requests: 0 };
+      const u = e.data.usage;
+      const a = agentTokens[label];
+      a.input += toNum(u.input_tokens);
+      a.output += toNum(u.output_tokens);
+      a.cacheRead += toNum(u.cache_read_input_tokens);
+      a.cacheCreate += toNum(u.cache_creation_input_tokens);
+      a.requests++;
+    }
+  }
+
+  const durMs = lastTs - firstTs;
+  const durMin = Math.floor(durMs / 60000);
+  const durSec = Math.floor((durMs % 60000) / 1000);
+  const totalDuration = durMin > 0 ? `${durMin}m${durSec}s` : `${durSec}s`;
+
+  // 汇总
+  let totalInput = 0, totalOutput = 0, totalCacheRead = 0, totalCacheCreate = 0;
+  for (const a of Object.values(agentTokens)) {
+    totalInput += a.input;
+    totalOutput += a.output;
+    totalCacheRead += a.cacheRead;
+    totalCacheCreate += a.cacheCreate;
+  }
+  const totalTokens = totalInput + totalOutput;
+  const cacheHitRate = (totalCacheRead + totalCacheCreate) > 0
+    ? ((totalCacheRead / (totalCacheRead + totalCacheCreate)) * 100).toFixed(1) + '%'
+    : '-';
+
+  return { turns, toolCalls, modelRequests, agents: agents.size, totalDuration, errors,
+           totalTokens, cacheRead: totalCacheRead, cacheHitRate, agentTokens };
+}
+
+function toNum(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && !isNaN(Number(v))) return Number(v);
+  return 0;
+}
+
+function fmtK(n) {
+  if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+  return String(n);
+}
+
+function groupIntoTurns(events) {
+  const turns = [];
+  let current = null;
+
+  for (const e of events) {
+    if (e.event === 'user_input') {
+      if (current) turns.push(current);
+      current = {
+        type: 'user',
+        title: e.data?.query || '(empty)',
+        startTs: e.epoch_ms,
+        events: [e],
+      };
+    } else if (e.event === 'session_start') {
+      if (current) turns.push(current);
+      current = {
+        type: 'system',
+        title: '🚀 会话启动',
+        startTs: e.epoch_ms,
+        events: [e],
+      };
+    } else if (e.event === 'fixed_teammates_ensured') {
+      if (!current) {
+        current = { type: 'system', title: '⚙️ 系统初始化', startTs: e.epoch_ms, events: [] };
+      }
+      current.events.push(e);
+    } else if (current) {
+      current.events.push(e);
+      if (e.event === 'turn_complete' || e.event === 'response_rendered') {
+        current.endTs = e.epoch_ms;
+        turns.push(current);
+        current = null;
+      }
+    } else {
+      // orphan event before any user_input
+      if (!current) {
+        current = { type: 'system', title: '⚙️ 初始化', startTs: e.epoch_ms, events: [] };
+      }
+      current.events.push(e);
+    }
+  }
+  if (current) turns.push(current);
+
+  // Compute duration for each turn
+  for (const t of turns) {
+    if (t.events.length > 1) {
+      t.endTs = t.events[t.events.length - 1].epoch_ms;
+    }
+    t.durationMs = (t.endTs || t.startTs) - t.startTs;
+  }
+
+  return turns;
+}
+
+// ══════════════════════════════════════════════════════════
+// Turn Rendering
+// ══════════════════════════════════════════════════════════
+
+function renderTurn(turn, idx) {
+  const badgeClass = turn.type === 'user' ? 'user' : 'system';
+  const badgeLabel = turn.type === 'user' ? `轮次 ${idx}` : '系统';
+  const durLabel = turn.durationMs > 1000
+    ? `${(turn.durationMs / 1000).toFixed(1)}s`
+    : `${turn.durationMs || 0}ms`;
+
+  // 收集该轮涉及的 agents
+  const agentsInTurn = new Set();
+  for (const e of turn.events) {
+    const key = resolveAgentKey(e);
+    if (key) agentsInTurn.add(key);
+  }
+  const agentBadges = [...agentsInTurn].map(k => {
+    const c = AGENT_COLORS[k];
+    return `<span class="agent-tag ${k}">${c?.label || k}</span>`;
+  }).join('');
+
+  let html = `<div class="turn-card">
+    <div class="turn-header">
+      <span class="turn-badge ${badgeClass}">${badgeLabel}</span>
+      <span class="turn-title">${escHtml(turn.title)}</span>
+      ${agentBadges}
+      <span class="turn-duration">${durLabel}</span>
+    </div>
+    <div class="turn-body">`;
+
+  // Render key events, skip noise
+  const skipEvents = new Set(['pre_tool_hook', 'post_tool_hook', 'tool_results_appended']);
+  let prevEvent = null;
+
+  for (const e of turn.events) {
+    // Deduplicate: skip hook events that just mirror tool events
+    if (skipEvents.has(e.event)) continue;
+
+    // Merge consecutive model_request with no interesting data
+    if (e.event === 'model_request' && prevEvent?.event === 'model_request') continue;
+
+    html += renderEvent(e);
+    prevEvent = e;
+  }
+
+  html += '</div></div>';
+  return html;
+}
+
+// ══════════════════════════════════════════════════════════
+// Event Rendering
+// ══════════════════════════════════════════════════════════
+
+function resolveAgentKey(e) {
+  const d = e.data || {};
+  // agent events have agent_name
+  if (d.agent_name) return d.agent_name;
+  // lead_loop component = lead
+  if (e.component === 'lead_loop') return 'lead_loop';
+  // hook events
+  if (e.component === 'hook') return 'hook';
+  // repl
+  if (e.component === 'repl') return 'repl';
+  return '';
+}
+
+function renderEvent(e) {
+  const time = formatTime(e.ts);
+  const { iconClass, icon, label, detail } = getEventDisplay(e);
+  const agentKey = resolveAgentKey(e);
+  const agentTag = agentKey
+    ? `<span class="agent-tag ${agentKey}">${AGENT_COLORS[agentKey]?.label || agentKey}</span>`
+    : '';
+
+  return `<div class="event-row" data-agent="${agentKey}">
+    <span class="event-time">${time}</span>
+    <span class="event-icon ${iconClass}">${icon}</span>
+    <div class="event-content">
+      <div class="event-label">${agentTag}${label}</div>
+      ${detail ? `<div class="event-detail">${detail}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function getEventDisplay(e) {
+  const d = e.data || {};
+
+  switch (e.event) {
+    case 'session_start':
+      return {
+        iconClass: 'model', icon: '🚀',
+        label: '会话启动',
+        detail: `模型: <b>${escHtml(d.model || '?')}</b> · 工作目录: <code>${escHtml(d.workdir || '?')}</code>`
+      };
+
+    case 'user_input':
+      return {
+        iconClass: 'user', icon: '💬',
+        label: '用户输入',
+        detail: `<pre class="collapsed-fade">${escHtml(d.query || '')}</pre>`
+      };
+
+    case 'agent_loop_start':
+      return {
+        iconClass: 'agent', icon: '🤖',
+        label: `Agent 启动: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: `<span class="tag ok">${escHtml(d.agent_role || d.agent_kind || '')}</span> ` +
+                `工具数: ${d.tool_count || '?'} · RunID: <code>${escHtml(d.agent_run_id || '')}</code>`
+      };
+
+    case 'agent_idle_enter':
+      return {
+        iconClass: 'agent', icon: '💤',
+        label: `Agent 空闲: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: ''
+      };
+
+    case 'agent_idle_resume':
+      return {
+        iconClass: 'agent', icon: '⚡',
+        label: `Agent 恢复: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: ''
+      };
+
+    case 'agent_auto_claim':
+      return {
+        iconClass: 'agent', icon: '🎯',
+        label: `Agent 领取任务: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: d.task_title ? `任务: ${escHtml(d.task_title)}` : ''
+      };
+
+    case 'agent_shutdown':
+      return {
+        iconClass: 'agent', icon: '🛑',
+        label: `Agent 关闭: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: ''
+      };
+
+    case 'dispatch_lead_loop':
+      return {
+        iconClass: 'model', icon: '📤',
+        label: '分发 Lead Loop',
+        detail: `历史消息数: ${d.history_len || '?'}`
+      };
+
+    case 'model_request': {
+      const recent = d.recent_messages_meta;
+      let det = `消息数: ${d.message_count || '?'} · 系统提示: ${d.system_prompt_len || '?'} chars`;
+      if (recent) det += ` · 最近消息: ${recent.chars} chars`;
+      return {
+        iconClass: 'model', icon: '🧠',
+        label: `模型请求 → <b>${escHtml(d.model || '?')}</b>`,
+        detail: det
+      };
+    }
+
+    case 'model_response': {
+      let thinkingText = '';
+      let toolCalls = [];
+      let textContent = '';
+
+      if (Array.isArray(d.content)) {
+        for (const c of d.content) {
+          if (c.type === 'thinking' && c.thinking) {
+            thinkingText += c.thinking;
+          }
+          if (c.type === 'tool_use') {
+            const inputPreview = c.input
+              ? JSON.stringify(c.input).slice(0, 120)
+              : '';
+            toolCalls.push(`<div class="tool-item">
+              <span class="tool-name">${escHtml(c.name || '?')}</span>
+              <span class="tool-input-preview">${escHtml(inputPreview)}</span>
+            </div>`);
+          }
+          if (c.type === 'text' && c.text) {
+            textContent += c.text;
+          }
+        }
+      }
+
+      let det = '';
+      if (d.stop_reason) det += `<span class="tag ${d.stop_reason === 'tool_use' ? 'ok' : 'warn'}">${escHtml(d.stop_reason)}</span> `;
+
+      if (thinkingText) {
+        det += `<span class="think-toggle" onclick="toggleBlock(this)">▼ 展开思考 (${thinkingText.length} chars)</span>`;
+        det += `<div class="thinking-block collapsed-fade">${escHtml(thinkingText)}</div>`;
+      }
+      if (toolCalls.length) {
+        det += `<div class="tool-chain">${toolCalls.join('')}</div>`;
+      }
+      if (textContent) {
+        det += `<span class="expand-btn" onclick="toggleBlock(this)">▼ 展开文本</span>`;
+        det += `<pre class="collapsed-fade">${escHtml(textContent)}</pre>`;
+      }
+
+      return {
+        iconClass: 'model', icon: '💡',
+        label: `模型响应 ← <b>${escHtml(d.model || '?')}</b>`,
+        detail: det
+      };
+    }
+
+    case 'tool_start':
+      return {
+        iconClass: 'tool', icon: '🔧',
+        label: `工具调用: <b>${escHtml(d.tool_name || '?')}</b>`,
+        detail: d.tool_input ? `<pre class="collapsed-fade">${escHtml(JSON.stringify(d.tool_input, null, 2))}</pre>` : ''
+      };
+
+    case 'tool_end': {
+      const statusTag = d.status === 'ok'
+        ? '<span class="tag ok">✓ ok</span>'
+        : `<span class="tag error">✗ ${escHtml(d.status || 'error')}</span>`;
+      const durTag = d.duration_ms != null ? `<span class="dur">${d.duration_ms}ms</span>` : '';
+      let det = `${statusTag} ${durTag}`;
+      if (d.output_meta) {
+        det += ` · ${d.output_meta.chars || '?'} chars`;
+        if (d.output_meta.preview) {
+          det += `<pre class="collapsed-fade">${escHtml(d.output_meta.preview)}</pre>`;
+        }
+      }
+      return {
+        iconClass: 'tool', icon: '✅',
+        label: `工具完成: <b>${escHtml(d.tool_name || '?')}</b>`,
+        detail: det
+      };
+    }
+
+    case 'pre_tool_hook':
+    case 'post_tool_hook':
+      return {
+        iconClass: 'hook', icon: '🪝',
+        label: `Hook: ${escHtml(d.tool_name || '?')}`,
+        detail: d.hook_result?.blocked ? '<span class="tag error">已阻止</span>' : '<span class="tag ok">通过</span>'
+      };
+
+    case 'ask_user_answered':
+      return {
+        iconClass: 'user', icon: '✅',
+        label: '用户回答',
+        detail: d.answer ? `<pre class="collapsed-fade">${escHtml(JSON.stringify(d.answer, null, 2))}</pre>` : ''
+      };
+
+    case 'fixed_teammates_ensured':
+      return {
+        iconClass: 'agent', icon: '👥',
+        label: '固定队友就绪',
+        detail: `成员: ${(d.members || []).map(m => `<b>${escHtml(m)}</b>`).join(', ')}`
+      };
+
+    case 'turn_complete':
+      return {
+        iconClass: 'model', icon: '✅',
+        label: '轮次完成',
+        detail: ''
+      };
+
+    case 'response_rendered':
+      return {
+        iconClass: 'model', icon: '📝',
+        label: '响应已渲染',
+        detail: ''
+      };
+
+    case 'openviking_error':
+      return {
+        iconClass: 'error', icon: '⚠️',
+        label: 'Memory 错误',
+        detail: `<span class="tag error">${escHtml(d.error || '?')}</span>`
+      };
+
+    case 'next_chapter_guard':
+      return {
+        iconClass: 'hook', icon: '🛡️',
+        label: '章节闸门检查',
+        detail: `<span class="tag ${d.status === 'allowed' ? 'ok' : 'error'}">${escHtml(d.status || '?')}</span>`
+      };
+
+    case 'subagent_budget_exceeded':
+      return {
+        iconClass: 'error', icon: '💰',
+        label: '子代理预算超限',
+        detail: ''
+      };
+
+    case 'agent_inbox_messages':
+      return {
+        iconClass: 'agent', icon: '📥',
+        label: `Agent 收件箱: <b>${escHtml(d.agent_name || '?')}</b>`,
+        detail: d.count != null ? `消息数: ${d.count}` : ''
+      };
+
+    default:
+      return {
+        iconClass: 'hook', icon: '•',
+        label: escHtml(e.event || '?'),
+        detail: `<pre class="collapsed-fade">${escHtml(JSON.stringify(d, null, 2).slice(0, 500))}</pre>`
+      };
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+// Utilities
+// ══════════════════════════════════════════════════════════
+
+function formatTime(ts) {
+  if (!ts) return '';
+  // Handle ISO string or epoch_ms
+  let d;
+  if (typeof ts === 'string') {
+    d = new Date(ts);
+  } else {
+    d = new Date(ts);
+  }
+  const h = String(d.getHours()).padStart(2, '0');
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const s = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${h}:${m}:${s}.${ms}`;
+}
+
+function escHtml(s) {
+  if (typeof s !== 'string') s = String(s ?? '');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Collapse / Expand all
+document.getElementById('btnCollapseAll').addEventListener('click', () => {
+  document.querySelectorAll('.turn-body').forEach(el => el.style.display = 'none');
+  document.querySelectorAll('pre.collapsed-fade, pre.expanded, .thinking-block.collapsed-fade, .thinking-block.expanded').forEach(el => {
+    el.classList.remove('expanded');
+    el.classList.add('collapsed-fade');
+  });
+  document.querySelectorAll('.expand-btn, .think-toggle').forEach(el => {
+    el.textContent = el.textContent.replace('▲ 收起', '▼ 展开');
+  });
+});
+document.getElementById('btnExpandAll').addEventListener('click', () => {
+  document.querySelectorAll('.turn-body').forEach(el => el.style.display = '');
+  document.querySelectorAll('pre.collapsed-fade, pre.expanded, .thinking-block.collapsed-fade, .thinking-block.expanded').forEach(el => {
+    el.classList.add('expanded');
+    el.classList.remove('collapsed-fade');
+  });
+  document.querySelectorAll('.expand-btn, .think-toggle').forEach(el => {
+    el.textContent = el.textContent.replace('▼ 展开', '▲ 收起');
+  });
+});
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'j') {
+    const items = document.querySelectorAll('.file-item');
+    const active = document.querySelector('.file-item.active');
+    const idx = active ? parseInt(active.dataset.idx) : -1;
+    if (idx < items.length - 1) selectFile(idx + 1);
+  }
+  if (e.key === 'ArrowUp' || e.key === 'k') {
+    const active = document.querySelector('.file-item.active');
+    const idx = active ? parseInt(active.dataset.idx) : 1;
+    if (idx > 0) selectFile(idx - 1);
+  }
+});
+</script>
+
+</body>
+</html>

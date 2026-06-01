@@ -71,7 +71,7 @@ class RunSubagentToolErrorRecoveryTests(unittest.TestCase):
             "run_bash": run_bash_impl,
             "run_read": lambda path, limit=None: "",
             "run_write": lambda path, content: "",
-            "run_edit": lambda path, old_text, new_text: "",
+            "run_edit": lambda path, old_string, new_string, replace_all=False: "",
             "run_graph_read_cypher": lambda cypher, params=None, limit=None: "",
             "build_agent_log_context": lambda *args, **kwargs: {"agent_name": "subagent-explore"},
             "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "subagent system prompt"),
@@ -254,7 +254,7 @@ class RunSubagentToolErrorRecoveryTests(unittest.TestCase):
                 return f"gated write {name}::{path}"
 
             @staticmethod
-            def _edit_file_for_member(name: str, path: str, old_text: str, new_text: str) -> str:
+            def _edit_file_for_member(name: str, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
                 return "gated edit"
 
         globals_dict = self._base_globals(client_obj, lambda _cmd: "ok", events)
