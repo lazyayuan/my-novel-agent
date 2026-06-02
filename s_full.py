@@ -2971,14 +2971,15 @@ class TeammateManager:
                                 "result": claim_result,
                             },
                         )
-                        # Identity re-injection for compressed contexts
-                        if len(messages) <= 3:
-                            messages.insert(0, {"role": "user", "content":
-                                f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>"})
-                            messages.insert(1, {"role": "assistant", "content": f"I am {name}. Continuing."})
+                        # Identity re-injection for compressed contexts:
+                        # Prepend identity to initial prompt to avoid consecutive user messages.
+                        if len(messages) <= 3 and messages and messages[0].get("role") == "user":
+                            messages[0]["content"] = (
+                                f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>\n\n"
+                                f"{messages[0]['content']}"
+                            )
                         messages.append({"role": "user", "content":
                             f"<auto-claimed>Task #{task['id']}: {task['subject']}\n\nContext:\n{task.get('context', '')}</auto-claimed>"})
-                        messages.append({"role": "assistant", "content": f"Claimed task #{task['id']}. Working on it."})
                         resume = True
                         resume_source = "auto_claim"
                         break

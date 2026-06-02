@@ -992,8 +992,9 @@ function renderTimeline(events) {
       </div>`;
     for (const [label, a] of agentEntries) {
       const total = a.input + a.output;
-      const cacheRate = (a.cacheRead + a.cacheCreate) > 0
-        ? ((a.cacheRead / (a.cacheRead + a.cacheCreate)) * 100).toFixed(1) + '%'
+      const totalInput = a.input + a.cacheRead;
+      const cacheRate = totalInput > 0
+        ? ((a.cacheRead / totalInput) * 100).toFixed(1) + '%'
         : '-';
       const color = AGENT_COLORS[label]?.fg || '#8b949e';
       html += `<div class="agent-stats-row" style="border-left:3px solid ${color}">
@@ -1105,8 +1106,9 @@ function computeStats(events) {
     totalCacheCreate += a.cacheCreate;
   }
   const totalTokens = totalInput + totalOutput;
-  const cacheHitRate = (totalCacheRead + totalCacheCreate) > 0
-    ? ((totalCacheRead / (totalCacheRead + totalCacheCreate)) * 100).toFixed(1) + '%'
+  const totalAllInput = totalInput + totalCacheRead;
+  const cacheHitRate = totalAllInput > 0
+    ? ((totalCacheRead / totalAllInput) * 100).toFixed(1) + '%'
     : '-';
 
   return { turns, toolCalls, modelRequests, agents: agents.size, totalDuration, errors,
