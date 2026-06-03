@@ -924,14 +924,29 @@ async function selectFile(idx) {
 }
 
 function parseJsonl(text) {
-  const lines = text.split('\n').filter(l => l.trim());
+  // 支持两种格式：单行 JSONL 和多行格式化 JSON（空行分隔）
   const events = [];
-  for (const line of lines) {
+  const blocks = [];
+  let currentBlock = [];
+
+  for (const line of text.split('\n')) {
+    if (!line.trim() && currentBlock.length > 0) {
+      blocks.push(currentBlock.join('\n'));
+      currentBlock = [];
+    } else if (line.trim()) {
+      currentBlock.push(line);
+    }
+  }
+  if (currentBlock.length > 0) {
+    blocks.push(currentBlock.join('\n'));
+  }
+
+  for (const block of blocks) {
     try {
-      const obj = JSON.parse(line);
+      const obj = JSON.parse(block);
       events.push(obj);
     } catch (e) {
-      // skip malformed lines
+      // skip malformed blocks
     }
   }
   return events;
@@ -1349,13 +1364,16 @@ function getEventDisplay(e) {
             thinkingText += c.thinking;
           }
           if (c.type === 'tool_use') {
-            const inputPreview = c.input
-              ? JSON.stringify(c.input).slice(0, 120)
-              : '';
-            toolCalls.push(`<div class="tool-item">
+            const hasInput = c.input && Object.keys(c.input).length > 0;
+            const inputJson = hasInput ? JSON.stringify(c.input, null, 2) : '';
+            const preview = inputJson.length > 80 ? inputJson.slice(0, 80) + '…' : inputJson;
+            const toolHtml = `<div class="tool-item">
               <span class="tool-name">${escHtml(c.name || '?')}</span>
-              <span class="tool-input-preview">${escHtml(inputPreview)}</span>
-            </div>`);
+              ${hasInput
+                ? `<span class="expand-btn" onclick="toggleBlock(this)">▼ 参数</span><pre class="collapsed-fade">${escHtml(inputJson)}</pre>`
+                : `<span class="tool-input-preview">(无参数)</span>`}
+            </div>`;
+            toolCalls.push(toolHtml);
           }
           if (c.type === 'text' && c.text) {
             textContent += c.text;

@@ -130,13 +130,24 @@ def render_session_view(workdir: Path, session_id: str, *, max_preview_chars: in
         f"session={session_id}",
         f"log={session_log_relative_path(session_id)}",
     ]
-    for raw_line in log_path.read_text(encoding="utf-8").splitlines():
-        if not raw_line.strip():
-            continue
+    raw_text = log_path.read_text(encoding="utf-8")
+    # 按空行分割多行 JSON 块
+    json_blocks = []
+    current_block = []
+    for raw_line in raw_text.splitlines():
+        if not raw_line.strip() and current_block:
+            json_blocks.append("\n".join(current_block))
+            current_block = []
+        elif raw_line.strip():
+            current_block.append(raw_line)
+    if current_block:
+        json_blocks.append("\n".join(current_block))
+
+    for raw_block in json_blocks:
         try:
-            payload = json.loads(raw_line)
+            payload = json.loads(raw_block)
         except Exception:
-            lines.append(f"[invalid-json] {raw_line[:max_preview_chars]}")
+            lines.append(f"[invalid-json] {raw_block[:max_preview_chars]}")
             continue
         seq = payload.get("seq", "?")
         ts = str(payload.get("ts") or "")
@@ -217,7 +228,7 @@ class RuntimeLogger:
                     "data": self.sanitize(data),
                 }
                 with self.log_path.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                    handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n\n")
         except Exception as exc:  # pragma: no cover - defensive path
             self._warn_once(f"Runtime logging write failed: {exc}")
 

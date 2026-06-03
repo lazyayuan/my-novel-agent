@@ -10,6 +10,22 @@ from typing import Optional
 from runtime_logging import RuntimeLogger
 
 
+def _parse_jsonl_blocks(log_path: Path) -> list[dict]:
+    """解析多行格式的 JSONL 日志文件，按空行分割 JSON 块。"""
+    raw_text = log_path.read_text(encoding="utf-8")
+    blocks = []
+    current_block = []
+    for line in raw_text.splitlines():
+        if not line.strip() and current_block:
+            blocks.append(json.loads("\n".join(current_block)))
+            current_block = []
+        elif line.strip():
+            current_block.append(line)
+    if current_block:
+        blocks.append(json.loads("\n".join(current_block)))
+    return blocks
+
+
 class RuntimeLoggingTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -22,10 +38,10 @@ class RuntimeLoggingTests(unittest.TestCase):
         logger.log("model_response", "lead_loop", {"stop_reason": "end_turn"})
 
         self.assertTrue(logger.log_path and logger.log_path.exists())
-        lines = logger.log_path.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(2, len(lines))
-        first = json.loads(lines[0])
-        second = json.loads(lines[1])
+        entries = _parse_jsonl_blocks(logger.log_path)
+        self.assertEqual(2, len(entries))
+        first = entries[0]
+        second = entries[1]
         self.assertEqual("user_input", first["event"])
         self.assertEqual("model_response", second["event"])
         self.assertGreater(second["seq"], first["seq"])
@@ -119,9 +135,8 @@ class RuntimeLoggingTests(unittest.TestCase):
             thread.join()
 
         self.assertTrue(logger.log_path and logger.log_path.exists())
-        lines = logger.log_path.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(40, len(lines))
-        entries = [json.loads(line) for line in lines]
+        entries = _parse_jsonl_blocks(logger.log_path)
+        self.assertEqual(40, len(entries))
         seq_values = [entry["seq"] for entry in entries]
         self.assertEqual(list(range(1, 41)), sorted(seq_values))
 

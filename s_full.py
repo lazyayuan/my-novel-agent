@@ -1962,12 +1962,16 @@ class TaskManager:
     def load_task(self, tid: int) -> dict:
         return self._load(tid)
 
-    def create(self, subject: str, context: str, owner: str = None) -> str:
+    def create(self, subject: str, context: str, owner: str = None, blocked_by: list = None) -> str:
         if not context or not context.strip():
             raise ValueError("context is required and must not be empty")
         owner_name = str(owner or "").strip() or None
+        # 验证 blocked_by 中的任务 ID 都存在
+        if blocked_by:
+            for tid in blocked_by:
+                self._load(tid)  # 如果不存在会抛出异常
         task = {"id": self._next_id(), "subject": subject, "context": context,
-                "status": "pending", "owner": owner_name, "blockedBy": []}
+                "status": "pending", "owner": owner_name, "blockedBy": blocked_by or []}
         self._save(task)
         return json.dumps(task, indent=2)
 
@@ -1980,11 +1984,15 @@ class TaskManager:
         if status:
             task["status"] = status
             if status == "completed":
+                # 解除依赖此任务的其他任务的阻塞
                 for f in TASKS_DIR.glob("task_*.json"):
                     t = json.loads(f.read_text(encoding='utf-8'))
                     if tid in t.get("blockedBy", []):
                         t["blockedBy"].remove(tid)
                         self._save(t)
+                # 自动删除已完成的任务文件
+                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                return f"Task {tid} completed and cleaned up"
             if status == "deleted":
                 (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
                 return f"Task {tid} deleted"
@@ -2008,6 +2016,19 @@ class TaskManager:
 
     def claim(self, tid: int, owner: str) -> str:
         task = self._load(tid)
+        # 检查是否有未完成的依赖
+        blocked_by = task.get("blockedBy", [])
+        if blocked_by:
+            pending_deps = []
+            for dep_id in blocked_by:
+                try:
+                    dep_task = self._load(dep_id)
+                    if dep_task.get("status") != "completed":
+                        pending_deps.append(dep_id)
+                except ValueError:
+                    pass  # 依赖任务已删除，视为完成
+            if pending_deps:
+                return f"Task #{tid} is blocked by: {pending_deps}"
         task["owner"] = owner
         task["status"] = "in_progress"
         self._save(task)
@@ -3192,7 +3213,7 @@ TOOL_HANDLERS = {
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
-    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner")),
+    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner"), kw.get("blocked_by")),
     "task_get":         lambda **kw: TASK_MGR.get(kw["task_id"]),
     "task_update":      lambda **kw: TASK_MGR.update(kw["task_id"], kw.get("status"), kw.get("add_blocked_by"), kw.get("remove_blocked_by")),
     "task_list":        lambda **kw: TASK_MGR.list_all(),
@@ -3302,11 +3323,12 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
     {"name": "check_background", "description": "查询后台任务状态。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
-    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。",
+    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。",
      "input_schema": {"type": "object", "properties": {
          "subject": {"type": "string", "description": "简短任务标题。"},
          "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
-         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/finalize_agent。"}
+         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/finalize_agent。"},
+         "blocked_by": {"type": "array", "description": "前置依赖任务 ID 列表。这些任务完成后，本任务才会解除阻塞。", "items": {"type": "integer"}}
      }, "required": ["subject", "context"]}},
     {"name": "task_get", "description": "按 ID 获取任务详情。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "task_create 返回的任务 ID。", "minimum": 1}}, "required": ["task_id"]}},
@@ -4224,6 +4246,15 @@ def agent_loop(messages: list, turn_query: str = ""):
                 if tool_status == "error":
                     tool_result["is_error"] = True
                 results.append(tool_result)
+                # 成功的 TodoWrite 打印格式化任务列表
+                if block.name == "TodoWrite" and tool_status == "ok":
+                    snap_summary, snap_next, snap_err, snap_detail = tool_progress_snapshot_fn(
+                        block.name, output, tool_status,
+                    )
+                    progress_emit_fn(
+                        "lead", "工具结果", snap_summary, snap_next,
+                        is_error=snap_err, error_text=snap_detail,
+                    )
                 log_event(
                     "tool_end",
                     "tool",
