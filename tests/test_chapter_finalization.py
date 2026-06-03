@@ -530,5 +530,132 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertEqual("add", add_action["op"])
 
 
+class GraphOldNewInjectionTests(unittest.TestCase):
+    """Tests for graph domain write_domain_draft auto old/new injection."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.ledger_root = self.root / "ledgers"
+        (self.root / "chapters").mkdir(parents=True)
+
+    def write_chapter(self, number: int, text: str = "chapter text") -> Path:
+        path = self.root / "chapters" / f"chapter_{number}.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_graph_upsert_node_is_converted_to_old_new(self):
+        def fake_reader(kind, node_id):
+            return {
+                "kind": kind,
+                "id": node_id,
+                "project_id": "test-project",
+                "uid": f"test-project:{node_id}",
+                "title": "Old Title",
+                "chapter_id": "CH-001",
+            }
+
+        manager = ChapterFinalizationManager(
+            self.root, self.ledger_root, project_id="test-project", graph_node_reader=fake_reader,
+        )
+        self.write_chapter(2)
+
+        manager.write_domain_draft(
+            "graph",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {
+                        "kind": "Event",
+                        "id": "EVT-002-01",
+                        "title": "New Title",
+                        "chapter_id": "CH-002",
+                    },
+                }
+            ],
+        )
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        action = saved["actions"][0]
+        self.assertEqual({"kind": "Event", "id": "EVT-002-01"}, action["node"])
+        self.assertIn("old", action)
+        self.assertIn("new", action)
+        self.assertEqual("Old Title", action["old"]["title"])
+        self.assertEqual("CH-001", action["old"]["chapter_id"])
+        self.assertEqual("New Title", action["new"]["title"])
+        self.assertEqual("CH-002", action["new"]["chapter_id"])
+        self.assertNotIn("uid", action["old"])
+        self.assertNotIn("project_id", action["old"])
+        self.assertNotIn("kind", action["old"])
+        self.assertNotIn("id", action["old"])
+
+    def test_graph_non_upsert_node_actions_unaffected(self):
+        def fake_reader(kind, node_id):
+            return {"kind": kind, "id": node_id, "title": "X"}
+
+        manager = ChapterFinalizationManager(
+            self.root, self.ledger_root, project_id="test-project", graph_node_reader=fake_reader,
+        )
+        self.write_chapter(2)
+
+        rel_action = {
+            "op": "upsert_relationship",
+            "from_id": "CH-002",
+            "to_id": "SCN-002-01",
+            "type": "HAS_SCENE",
+        }
+        manager.write_domain_draft("graph", "CH-002", "chapters/chapter_2.md", [rel_action])
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        self.assertEqual(rel_action, saved["actions"][0])
+        self.assertNotIn("old", saved["actions"][0])
+        self.assertNotIn("new", saved["actions"][0])
+
+    def test_graph_injection_skipped_when_reader_not_configured(self):
+        manager = ChapterFinalizationManager(
+            self.root, self.ledger_root, project_id="test-project",
+        )
+        self.write_chapter(2)
+
+        action = {
+            "op": "upsert_node",
+            "node": {"kind": "Event", "id": "EVT-002-01", "title": "Whatever"},
+        }
+        manager.write_domain_draft("graph", "CH-002", "chapters/chapter_2.md", [action])
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        self.assertEqual(action, saved["actions"][0])
+        self.assertNotIn("old", saved["actions"][0])
+        self.assertNotIn("new", saved["actions"][0])
+
+    def test_graph_reader_failure_marks_old_injection_failed(self):
+        def failing_reader(kind, node_id):
+            raise RuntimeError("neo4j down")
+
+        manager = ChapterFinalizationManager(
+            self.root, self.ledger_root, project_id="test-project", graph_node_reader=failing_reader,
+        )
+        self.write_chapter(2)
+
+        manager.write_domain_draft(
+            "graph",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [{"op": "upsert_node", "node": {"kind": "Event", "id": "EVT-002-01", "title": "X"}}],
+        )
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        action = saved["actions"][0]
+        self.assertTrue(action.get("old_injection_failed"))
+        self.assertEqual({}, action["old"])
+
+
 if __name__ == "__main__":
     unittest.main()

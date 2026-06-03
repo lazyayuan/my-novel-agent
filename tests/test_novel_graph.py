@@ -316,5 +316,143 @@ class NovelGraphTests(unittest.TestCase):
         self.assertEqual([], write_calls)
 
 
+class NodeConflictDetectionTests(unittest.TestCase):
+    """Tests for upsert_node old/new conflict detection (Decision 4/5)."""
+
+    def make_store(self, responses=None):
+        return NovelGraphStore(FakeDriver(responses=responses), project_id="test-project")
+
+    def test_upsert_node_old_new_matching_fields_succeeds(self):
+        current_node = {
+            "kind": "Event",
+            "id": "EVT-002-01",
+            "project_id": "test-project",
+            "uid": "test-project:EVT-002-01",
+            "title": "Old Title",
+            "chapter_id": "CH-001",
+        }
+        responses = [("MATCH (n:GraphNode", [current_node])]
+        store = self.make_store(responses=responses)
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01"},
+                    "old": {"title": "Old Title", "chapter_id": "CH-001"},
+                    "new": {"title": "New Title", "chapter_id": "CH-002"},
+                }
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, len(result["applied"]))
+
+    def test_upsert_node_old_new_field_mismatch_rejected(self):
+        current_node = {
+            "kind": "Event",
+            "id": "EVT-002-01",
+            "project_id": "test-project",
+            "uid": "test-project:EVT-002-01",
+            "title": "Current Title",
+        }
+        responses = [("MATCH (n:GraphNode", [current_node])]
+        store = self.make_store(responses=responses)
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01"},
+                    "old": {"title": "Stale Title"},
+                    "new": {"title": "New Title"},
+                }
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("field mismatch", result["errors"][0])
+        self.assertIn("Stale Title", result["errors"][0])
+        self.assertEqual([], result["applied"])
+
+    def test_upsert_node_old_empty_node_not_exists_creates(self):
+        responses = [("MATCH (n:GraphNode", [])]
+        store = self.make_store(responses=responses)
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-NEW-01"},
+                    "old": {},
+                    "new": {"title": "Brand New"},
+                }
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, len(result["applied"]))
+
+    def test_upsert_node_old_empty_node_already_exists_rejected(self):
+        current_node = {
+            "kind": "Event",
+            "id": "EVT-002-01",
+            "project_id": "test-project",
+            "uid": "test-project:EVT-002-01",
+            "title": "Existing",
+        }
+        responses = [("MATCH (n:GraphNode", [current_node])]
+        store = self.make_store(responses=responses)
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01"},
+                    "old": {},
+                    "new": {"title": "Overwrite"},
+                }
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("already exists", result["errors"][0])
+        self.assertEqual([], result["applied"])
+
+    def test_upsert_node_old_injection_failed_rejected(self):
+        store = self.make_store()
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01"},
+                    "old": {},
+                    "new": {"title": "X"},
+                    "old_injection_failed": True,
+                }
+            ]
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("injection failed", result["errors"][0])
+        self.assertEqual([], result["applied"])
+
+    def test_upsert_node_without_old_new_uses_original_path(self):
+        store = self.make_store()
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01", "title": "Normal"},
+                }
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, len(result["applied"]))
+
+
 if __name__ == "__main__":
     unittest.main()

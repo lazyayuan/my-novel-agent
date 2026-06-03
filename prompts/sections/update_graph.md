@@ -369,3 +369,15 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 - 禁止只创建关系不创建新节点；新节点必须先在 actions 中出现，既有节点必须通过 graph explorer 或明确上下文确认。
 - 禁止把角色卡内容塞进图谱，或把账本 action 塞进 graph action；三者分别写入对应 draft。
 - 禁止输出完整思维链；只给可审阅 actions、简短依据和必要 warning。
+
+## 落盘时冲突检测
+
+`/finalize_apply` 执行时，系统会对每个 `upsert_node` action 自动进行冲突检测：
+
+- 记录 draft 生成时该节点（按 `uid` 匹配）的属性快照。
+- 落盘前重新读取图谱中该节点的当前属性。
+- 若节点属性在 draft 生成后被其他操作修改过（即快照与当前值不一致），则判定为冲突，**拒绝该节点的落盘**，并在结果中报告冲突详情。
+
+这意味着你生成的 draft 可能在 apply 时因外部修改而部分失败。遇到冲突报告时，应重新读取图谱最新状态，确认冲突字段后再生成新的 draft。
+
+AI 调用格式不变——你仍然通过 `write_graph_finalization_draft` 写入草案，不需要额外处理冲突检测逻辑。

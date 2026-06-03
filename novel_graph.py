@@ -282,7 +282,21 @@ class NovelGraphStore:
             for action in planned:
                 op = action["op"]
                 if op == "upsert_node":
-                    self.upsert_node(action["node"])
+                    if "old" in action or "new" in action:
+                        node = action["node"]
+                        kind = _require_kind(node.get("kind"))
+                        node_id = _require_text(node.get("id"), "node.id")
+                        old = action.get("old", {})
+                        new = action.get("new", {})
+                        conflict_result = self._check_node_conflict(kind, node_id, old, action.get("old_injection_failed", False))
+                        if conflict_result["status"] == "create":
+                            self.upsert_node_from_new(kind, node_id, new)
+                        elif conflict_result["status"] == "update":
+                            self.upsert_node_from_new(kind, node_id, new)
+                        else:
+                            raise ValueError(conflict_result["error"])
+                    else:
+                        self.upsert_node(action["node"])
                     result["applied"].append(self._describe_action(action))
                 elif op == "upsert_relationship":
                     self.upsert_relationship(
@@ -314,6 +328,71 @@ class NovelGraphStore:
         kind = _require_kind(node.get("kind"))
         node_id = _require_text(node.get("id"), "node.id")
         props = _node_props(self.project_id, node_id, kind, node)
+        label = _label(kind)
+        self._run(
+            f"""
+            MERGE (n:GraphNode:{label} {{uid: $uid}})
+            ON CREATE SET n.created_at = datetime()
+            SET n += $props,
+                n.updated_at = datetime()
+            RETURN n.uid AS uid
+            """,
+            {"uid": props["uid"], "props": props},
+        )
+
+    def _check_node_conflict(
+        self,
+        kind: str,
+        node_id: str,
+        old: Dict[str, Any],
+        old_injection_failed: bool = False,
+    ) -> Dict[str, Any]:
+        """Check whether an upsert_node with old/new can proceed.
+
+        Returns:
+            {"status": "create"} — node does not exist, safe to create.
+            {"status": "update"} — node exists and old fields match current, safe to update.
+            {"status": "conflict", "error": str} — conflict detected, must reject.
+        """
+        if old_injection_failed:
+            return {"status": "conflict", "error": f"upsert_node:{node_id} old injection failed at draft time; regenerate the draft."}
+
+        uid = self.uid(node_id)
+        rows = self._run(
+            "MATCH (n:GraphNode {uid: $uid}) RETURN n",
+            {"uid": uid},
+        )
+
+        if not rows:
+            if not old:
+                return {"status": "create"}
+            return {"status": "conflict", "error": f"upsert_node:{node_id} node does not exist but old is non-empty; stale draft."}
+
+        if not old:
+            return {"status": "conflict", "error": f"upsert_node:{node_id} node already exists but old is empty; stale draft."}
+
+        current = rows[0]
+        mismatched = []
+        for key, expected in old.items():
+            if key in ("uid", "project_id", "kind", "id"):
+                continue
+            actual = current.get(key)
+            if actual != expected:
+                mismatched.append(f"{key}: expected={expected!r}, actual={actual!r}")
+
+        if mismatched:
+            detail = "; ".join(mismatched)
+            return {"status": "conflict", "error": f"upsert_node:{node_id} field mismatch: {detail}"}
+
+        return {"status": "update"}
+
+    def upsert_node_from_new(self, kind: str, node_id: str, new: Dict[str, Any]) -> None:
+        """Write only new properties + identity fields to Neo4j (SET n += $new_props)."""
+        props = dict(new)
+        props["id"] = node_id
+        props["kind"] = kind
+        props["project_id"] = self.project_id
+        props["uid"] = self.uid(node_id)
         label = _label(kind)
         self._run(
             f"""

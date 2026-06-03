@@ -102,11 +102,13 @@ class ChapterFinalizationManager:
         ledger_root: Path,
         finalization_dir: Optional[Path] = None,
         project_id: Optional[str] = None,
+        graph_node_reader: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
     ):
         self.workdir = Path(workdir).resolve()
         self.ledger_root = Path(ledger_root)
         self.finalization_dir = Path(finalization_dir) if finalization_dir else self.workdir / "planning" / "finalizations"
         self.project_id = project_id or os.getenv("NEO4J_PROJECT_ID", "my-novel-agent")
+        self.graph_node_reader = graph_node_reader
 
     def draft_chapter(
         self,
@@ -195,6 +197,10 @@ class ChapterFinalizationManager:
         # Inject old/new for ledger update actions
         if spec["label"] == "ledger":
             actions = self._inject_ledger_old_new(actions)
+
+        # Inject old/new for graph upsert_node actions
+        if spec["label"] == "graph":
+            actions = self._inject_graph_old_new(actions)
 
         plan = self._load_plan_for_domain_write(chapter_id, path, chapter_hash)
 
@@ -580,6 +586,46 @@ class ChapterFinalizationManager:
             transformed = {k: v for k, v in action.items() if k not in UPDATABLE_LEDGER_FIELDS}
             transformed["old"] = old
             transformed["new"] = new_fields
+            result.append(transformed)
+        return result
+
+    _IDENTITY_NODE_KEYS = frozenset({"kind", "id", "uid", "project_id"})
+
+    def _inject_graph_old_new(self, actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """For each graph upsert_node action, inject old/new from Neo4j current state.
+
+        Requires ``graph_node_reader`` to be set; otherwise returns actions unchanged.
+        """
+        if not self.graph_node_reader:
+            return actions
+        result = []
+        for action in actions:
+            if action.get("op") != "upsert_node" or "old" in action or "new" in action:
+                result.append(action)
+                continue
+            node = action.get("node") or {}
+            kind = str(node.get("kind") or "")
+            node_id = str(node.get("id") or "")
+            if not kind or not node_id:
+                result.append(action)
+                continue
+
+            old: Dict[str, Any] = {}
+            injection_failed = False
+            try:
+                current = self.graph_node_reader(kind, node_id)
+                if current is not None:
+                    old = {k: v for k, v in current.items() if k not in self._IDENTITY_NODE_KEYS}
+            except Exception:
+                injection_failed = True
+
+            new_fields = {k: v for k, v in node.items() if k not in self._IDENTITY_NODE_KEYS}
+            transformed = {k: v for k, v in action.items() if k != "node"}
+            transformed["node"] = {"kind": kind, "id": node_id}
+            transformed["old"] = old
+            transformed["new"] = new_fields
+            if injection_failed:
+                transformed["old_injection_failed"] = True
             result.append(transformed)
         return result
 

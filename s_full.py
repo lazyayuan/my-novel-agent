@@ -3567,7 +3567,29 @@ PROMPTS = PromptRuntime(
     model_provider=current_model_id,
 )
 HOOKS = HookManager(workdir=WORKDIR)
-FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
+
+
+def _graph_node_reader(kind: str, node_id: str) -> dict | None:
+    """Read current Neo4j node properties for conflict detection injection."""
+
+    def work(store: NovelGraphStore) -> dict | None:
+        result = store.read_cypher(
+            "MATCH (n:GraphNode {project_id: $project_id, kind: $kind, id: $id}) RETURN n",
+            params={"kind": kind, "id": node_id},
+            limit=1,
+        )
+        items = result.get("items") or []
+        if not items:
+            return None
+        return items[0].get("n") or items[0]
+
+    try:
+        return with_graph_store(work)
+    except Exception:
+        return None
+
+
+FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT, graph_node_reader=_graph_node_reader)
 MEMORY_RUNTIME = OpenVikingMemoryRuntime.from_env()
 MCP_RUNTIME = MCPRuntime(WORKDIR)
 MCP_RUNTIME.initialize()
