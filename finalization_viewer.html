@@ -1,0 +1,1424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NovelAgent Finalization Draft Viewer</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --bg-surface: #161b22;
+  --bg-card: #1c2129;
+  --bg-hover: #21262d;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --text-muted: #484f58;
+  --accent: #58a6ff;
+  --green: #3fb950;
+  --orange: #d29922;
+  --red: #f85149;
+  --purple: #bc8cff;
+  --pink: #f778ba;
+  --teal: #39d2c0;
+  --yellow: #e3b341;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Header ── */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.header h1 { font-size: 16px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.header .session-info { font-size: 13px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header .actions { margin-left: auto; display: flex; gap: 8px; }
+.btn {
+  padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg-card); color: var(--text); font-size: 13px;
+  cursor: pointer; transition: all 0.15s; white-space: nowrap;
+}
+.btn:hover { background: var(--bg-hover); border-color: var(--text-muted); }
+.btn.primary { background: #1f6feb; border-color: #1f6feb; }
+.btn.primary:hover { background: #388bfd; }
+
+/* ── Main Layout ── */
+.main { display: flex; flex: 1; overflow: hidden; }
+
+/* ── Sidebar ── */
+.sidebar {
+  width: 260px; min-width: 260px; background: var(--bg-surface);
+  border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden;
+}
+.sidebar-header {
+  padding: 12px 16px; font-size: 13px; font-weight: 600; color: var(--text-dim);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between;
+}
+.sidebar-header .count { font-size: 11px; background: var(--bg-card); padding: 2px 8px; border-radius: 10px; color: var(--text-muted); }
+.chapter-list { flex: 1; overflow-y: auto; padding: 8px; }
+.chapter-item {
+  padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  color: var(--text-dim); transition: all 0.15s; display: flex; align-items: center; gap: 8px;
+  border-left: 3px solid transparent;
+}
+.chapter-item:hover { background: var(--bg-hover); color: var(--text); }
+.chapter-item.active { background: #1f6feb22; color: var(--accent); border-left-color: var(--accent); }
+.chapter-item .status-icon { font-size: 14px; flex-shrink: 0; width: 20px; text-align: center; }
+.chapter-item .ch-id { font-weight: 600; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px; }
+.chapter-item .ch-status { font-size: 11px; color: var(--text-muted); margin-left: auto; }
+
+/* ── Content Area ── */
+.content-area { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+
+/* ── Welcome ── */
+.welcome {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 100%; color: var(--text-dim); gap: 16px;
+}
+.welcome .icon { font-size: 48px; opacity: 0.3; }
+.welcome h2 { font-size: 18px; font-weight: 500; }
+.welcome p { font-size: 14px; max-width: 400px; text-align: center; line-height: 1.6; }
+
+/* ── Chapter Header ── */
+.chapter-header {
+  padding: 20px 24px 0; flex-shrink: 0;
+}
+.chapter-header .ch-title {
+  font-size: 20px; font-weight: 700; color: var(--text); margin-bottom: 8px;
+  display: flex; align-items: center; gap: 12px;
+}
+.chapter-header .ch-title .ch-id-big {
+  font-family: 'Cascadia Code', 'Fira Code', monospace; color: var(--accent);
+}
+.chapter-header .summary {
+  font-size: 13px; color: var(--text-dim); line-height: 1.7; margin-bottom: 12px;
+}
+.badge-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.badge {
+  font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 12px;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.badge.ok { background: #3fb95033; color: #56d364; }
+.badge.draft { background: #58a6ff33; color: #79c0ff; }
+.badge.stale { background: #d2992233; color: #e3b341; }
+.badge.error { background: #f8514933; color: #ff7b72; }
+.badge.skipped { background: #484f58; color: #8b949e; }
+.badge.applied { background: #3fb95033; color: #56d364; }
+.badge.failed { background: #f8514933; color: #ff7b72; }
+.badge.pending { background: #d2992233; color: #e3b341; }
+.badge.missing { background: #484f5833; color: #484f58; }
+.time-row { font-size: 11px; color: var(--text-muted); margin-bottom: 16px; }
+
+/* ── Validation Panel ── */
+.validation-panel {
+  margin: 0 24px 16px; background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: 8px; overflow: hidden;
+}
+.validation-header {
+  padding: 10px 14px; font-size: 13px; font-weight: 600; color: var(--text-dim);
+  cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  transition: background 0.15s;
+}
+.validation-header:hover { background: var(--bg-hover); }
+.validation-header .chevron { transition: transform 0.2s; font-size: 12px; }
+.validation-header .chevron.open { transform: rotate(90deg); }
+.validation-body { border-top: 1px solid var(--border); }
+.validation-body.collapsed { display: none; }
+.validation-row {
+  padding: 8px 14px; font-size: 12.5px; display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid #21262d;
+}
+.validation-row:last-child { border-bottom: none; }
+.validation-row .domain-name { font-weight: 600; min-width: 60px; }
+.warnings-section { padding: 8px 14px; }
+.warnings-section .warn-title { font-size: 12px; font-weight: 600; color: var(--orange); margin-bottom: 6px; }
+.warning-item { font-size: 12px; color: var(--text-dim); line-height: 1.6; padding: 2px 0; padding-left: 12px; border-left: 2px solid var(--orange); margin-bottom: 4px; }
+.warning-toggle { font-size: 11px; color: var(--accent); cursor: pointer; padding: 4px 14px; }
+.warning-toggle:hover { text-decoration: underline; }
+
+/* ── Tabs ── */
+.tabs-bar {
+  display: flex; gap: 0; margin: 0 24px; border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.tab-btn {
+  padding: 10px 20px; font-size: 13px; font-weight: 600; color: var(--text-dim);
+  cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s;
+  background: none; border-top: none; border-left: none; border-right: none;
+  position: relative;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab-btn .dot-warn {
+  position: absolute; top: 8px; right: 8px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--orange);
+}
+.tab-btn .tab-count {
+  font-size: 10px; background: var(--bg-card); padding: 1px 6px; border-radius: 8px;
+  color: var(--text-muted); margin-left: 6px;
+}
+
+/* ── Tab Content ── */
+.tab-content { flex: 1; overflow-y: auto; padding: 20px 24px; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+/* ── Ledger Action Card ── */
+.action-card {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px;
+  margin-bottom: 12px; overflow: hidden;
+}
+.action-card-header {
+  padding: 12px 16px; display: flex; align-items: center; gap: 10px;
+  border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.15s;
+}
+.action-card-header:hover { background: var(--bg-hover); }
+.op-tag {
+  font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 4px;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
+.op-tag.update { background: #58a6ff33; color: #79c0ff; }
+.op-tag.add { background: #3fb95033; color: #56d364; }
+.op-tag.upsert_node { background: #bc8cff33; color: #d2a8ff; }
+.op-tag.upsert_relationship { background: #39d2c033; color: #56d3d0; }
+.action-id {
+  font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px; font-weight: 600; color: var(--text);
+}
+.action-title { font-size: 13px; color: var(--text-dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-card-body { padding: 12px 16px; }
+
+/* ── Diff Lines ── */
+.diff-field { margin-bottom: 10px; }
+.diff-field-name { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+.diff-line {
+  font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px;
+  padding: 2px 8px; border-radius: 3px; line-height: 1.7; white-space: pre-wrap; word-break: break-all;
+}
+.diff-line.add { background: #3fb9501a; color: #7ee787; }
+.diff-line.del { background: #f851491a; color: #ffa198; text-decoration: line-through; opacity: 0.7; }
+.diff-line.ctx { color: var(--text-dim); }
+
+/* ── Tag Lists ── */
+.tag-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tag-item {
+  font-size: 11px; padding: 2px 8px; border-radius: 4px;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+}
+.tag-item.blue { background: #58a6ff22; color: #79c0ff; }
+.tag-item.purple { background: #bc8cff22; color: #d2a8ff; }
+.tag-item.green { background: #3fb95022; color: #7ee787; }
+.tag-item.orange { background: #d2992222; color: #e3b341; }
+.tag-item.teal { background: #39d2c022; color: #56d3d0; }
+.tag-item.gray { background: #484f5822; color: #8b949e; }
+
+/* ── Exposure Policy ── */
+.policy-row { display: flex; gap: 12px; margin-top: 4px; }
+.policy-item { font-size: 12px; display: flex; align-items: center; gap: 4px; }
+.policy-item .yes { color: var(--green); }
+.policy-item .no { color: var(--red); }
+
+/* ── Card Diff ── */
+.card-selector { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
+.card-chip {
+  padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg-card); color: var(--text-dim); font-size: 13px;
+  cursor: pointer; transition: all 0.15s; font-weight: 500;
+}
+.card-chip:hover { background: var(--bg-hover); color: var(--text); }
+.card-chip.active { background: #bc8cff22; color: var(--purple); border-color: var(--purple); }
+.diff-container {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12.5px;
+  line-height: 1.8; overflow-x: auto;
+}
+.diff-line-md { padding: 1px 8px; border-radius: 3px; white-space: pre-wrap; word-break: break-all; }
+.diff-line-md.add { background: #3fb9501a; color: #7ee787; }
+.diff-line-md.del { background: #f851491a; color: #ffa198; text-decoration: line-through; opacity: 0.7; }
+.diff-line-md.ctx { color: var(--text-dim); }
+.diff-line-md .md-heading { color: var(--accent); font-weight: 700; }
+.diff-line-md .md-bold { color: var(--yellow); font-weight: 700; }
+
+/* ── Graph Flow ── */
+.graph-tree { padding-left: 0; }
+.graph-node {
+  margin-bottom: 4px; border-left: 2px solid var(--border); padding-left: 16px;
+}
+.graph-node.chapter-node { border-left-color: var(--accent); }
+.graph-node.scene-node { border-left-color: var(--purple); }
+.graph-node.event-node { border-left-color: var(--green); }
+.graph-node.time-node { border-left-color: var(--teal); }
+
+.graph-node-header {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border-radius: 6px; cursor: pointer; transition: background 0.15s; font-size: 13px;
+}
+.graph-node-header:hover { background: var(--bg-hover); }
+.graph-node-header .node-kind {
+  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
+.kind-chapter { background: #58a6ff33; color: #79c0ff; }
+.kind-scene { background: #bc8cff33; color: #d2a8ff; }
+.kind-event { background: #3fb95033; color: #7ee787; }
+.kind-timepoint { background: #39d2c033; color: #56d3d0; }
+.kind-truth { background: #e3b34133; color: #e3b341; }
+.kind-belief { background: #f778ba33; color: #f778ba; }
+.kind-state { background: #d2992233; color: #d29922; }
+.kind-info_gap { background: #f8514933; color: #ff7b72; }
+.kind-ledger_ref { background: #484f5833; color: #8b949e; }
+
+.graph-node-header .node-id {
+  font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 11px; color: var(--text-muted);
+}
+.graph-node-header .node-title { color: var(--text); font-weight: 500; flex: 1; }
+.graph-node-header .node-meta { font-size: 11px; color: var(--text-muted); display: flex; gap: 6px; }
+.graph-node-header .importance { color: var(--yellow); }
+.graph-node-header .type-tag {
+  font-size: 10px; padding: 1px 6px; border-radius: 3px;
+  background: var(--bg-card); color: var(--text-dim);
+}
+.graph-node-header .confirmed { color: var(--green); font-size: 11px; }
+
+.graph-node-body {
+  padding: 8px 10px 8px 10px; font-size: 12.5px; color: var(--text-dim);
+  line-height: 1.7; display: none;
+}
+.graph-node-body.open { display: block; }
+.graph-node-body .source-quote {
+  font-style: italic; color: var(--text-muted); border-left: 2px solid var(--border);
+  padding-left: 10px; margin: 6px 0; font-size: 12px;
+}
+.graph-node-body .summary-text { margin-bottom: 8px; }
+
+/* ── Relationship tags ── */
+.rel-list { margin-top: 6px; }
+.rel-item {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+  padding: 2px 8px; border-radius: 4px; margin: 2px 4px 2px 0;
+}
+.rel-item .rel-arrow { color: var(--text-muted); }
+.rel-item .rel-type { font-weight: 600; }
+.rel-item .rel-target { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 10px; }
+.rel-structure { background: #484f5822; color: #8b949e; }
+.rel-spatiotemporal { background: #58a6ff22; color: #79c0ff; }
+.rel-character { background: #bc8cff22; color: #d2a8ff; }
+.rel-causal { background: #d2992222; color: #e3b341; }
+.rel-ledger { background: #3fb95022; color: #7ee787; }
+.rel-truth { background: #39d2c022; color: #56d3d0; }
+
+/* ── Non-node actions (collapsed groups) ── */
+.collapse-group {
+  margin-bottom: 12px; background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: 8px; overflow: hidden;
+}
+.collapse-group-header {
+  padding: 10px 14px; font-size: 13px; font-weight: 600; color: var(--text-dim);
+  cursor: pointer; display: flex; align-items: center; gap: 8px; transition: background 0.15s;
+}
+.collapse-group-header:hover { background: var(--bg-hover); }
+.collapse-group-header .group-count {
+  font-size: 10px; background: var(--bg-card); padding: 1px 6px; border-radius: 8px; color: var(--text-muted);
+}
+.collapse-group-body { border-top: 1px solid var(--border); padding: 8px 14px; }
+.collapse-group-body.collapsed { display: none; }
+.collapse-item {
+  padding: 4px 0; font-size: 12px; color: var(--text-dim);
+  border-bottom: 1px solid #21262d; display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap;
+}
+.collapse-item:last-child { border-bottom: none; }
+.collapse-item .ci-id { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 11px; color: var(--text-muted); min-width: 120px; }
+.collapse-item .ci-detail { flex: 1; color: var(--text-dim); }
+.collapse-item .ci-arrow { color: var(--text-muted); font-size: 11px; }
+.collapse-item .ci-value { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 11px; }
+
+/* ── Summary bar ── */
+.summary-bar {
+  padding: 10px 16px; background: var(--bg-card); border-radius: 6px;
+  font-size: 12px; color: var(--text-dim); margin-bottom: 16px;
+  display: flex; flex-wrap: wrap; gap: 16px;
+}
+.summary-bar .s-item { display: flex; align-items: center; gap: 4px; }
+.summary-bar .s-num { font-weight: 700; color: var(--text); }
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* ── Drop zone ── */
+.drop-active { border: 2px dashed var(--accent) !important; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📋 Finalization Draft Viewer</h1>
+  <span class="session-info" id="sessionInfo">选择工作区开始</span>
+  <div class="actions">
+    <button class="btn" id="btnFolder" title="选择项目根目录">📂 选择工作区</button>
+    <button class="btn" id="btnClearWs" title="清除固定工作区" style="display:none">✕ 清除</button>
+    <button class="btn" id="btnRefresh" title="重新加载" style="display:none">🔄 刷新</button>
+  </div>
+</div>
+
+<div class="main">
+  <div class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      章节列表
+      <span class="count" id="chapterCount">0</span>
+    </div>
+    <div class="chapter-list" id="chapterList">
+      <div class="welcome">
+        <div class="icon">📂</div>
+        <p>点击「选择工作区」选择项目根目录</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="content-area" id="contentArea">
+    <div class="welcome" id="welcome">
+      <div class="icon">📋</div>
+      <h2>Finalization Draft Viewer</h2>
+      <p>点击「选择工作区」选择项目根目录，自动扫描 <code>planning/finalizations/</code> 下的 draft 文件。选择一次后自动记住。</p>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="folderInput" webkitdirectory style="display:none" />
+
+<script>
+// ══════════════════════════════════════════════════════════
+// State
+// ══════════════════════════════════════════════════════════
+let chapters = [];       // [{chapter_id, plan, domainFiles}]
+let currentChapter = null;
+let currentTab = 'ledger';
+let dirHandleCache = null;
+
+const STATUS_ICONS = {
+  finalized: '✅', draft: '⏳', stale: '⚠️', draft_invalid: '❌',
+  needs_finalization: '○', skipped: '⊘', legacy_baseline: '◆',
+  graph_pending: '⏳', ledger_failed: '❌', card_failed: '❌', invalid_draft: '❌',
+};
+
+const STATUS_CLASSES = {
+  finalized: 'ok', draft: 'draft', stale: 'stale', draft_invalid: 'error',
+  needs_finalization: 'missing', skipped: 'skipped', graph_pending: 'pending',
+  ledger_failed: 'failed', card_failed: 'failed', invalid_draft: 'error',
+};
+
+// ══════════════════════════════════════════════════════════
+// IndexedDB Persistence
+// ══════════════════════════════════════════════════════════
+const DB_NAME = 'novelagent-finalization-viewer';
+const DB_STORE = 'workspace';
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveWorkspace(dirHandle) {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readwrite');
+  tx.objectStore(DB_STORE).put(dirHandle, 'dirHandle');
+  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = rej; });
+  updateWsIndicator(dirHandle.name);
+}
+
+async function loadWorkspace() {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readonly');
+  const req = tx.objectStore(DB_STORE).get('dirHandle');
+  return new Promise((res) => {
+    req.onsuccess = async () => {
+      const handle = req.result;
+      if (!handle) return res(null);
+      if ((await handle.queryPermission({ mode: 'read' })) === 'granted') {
+        res(handle);
+      } else if ((await handle.requestPermission({ mode: 'read' })) === 'granted') {
+        res(handle);
+      } else {
+        res(null);
+      }
+    };
+    req.onerror = () => res(null);
+  });
+}
+
+async function clearWorkspace() {
+  const db = await openDB();
+  const tx = db.transaction(DB_STORE, 'readwrite');
+  tx.objectStore(DB_STORE).delete('dirHandle');
+  await new Promise((res) => { tx.oncomplete = res; });
+  document.getElementById('btnClearWs').style.display = 'none';
+  document.getElementById('btnRefresh').style.display = 'none';
+  document.getElementById('sessionInfo').textContent = '选择工作区开始';
+}
+
+function updateWsIndicator(name) {
+  document.getElementById('sessionInfo').textContent = `工作区: ${name}`;
+  document.getElementById('btnClearWs').style.display = '';
+  document.getElementById('btnRefresh').style.display = '';
+}
+
+// ══════════════════════════════════════════════════════════
+// File Loading
+// ══════════════════════════════════════════════════════════
+
+document.getElementById('btnFolder').addEventListener('click', async () => {
+  if (window.showDirectoryPicker) {
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      await saveWorkspace(dirHandle);
+      dirHandleCache = dirHandle;
+      await loadFromDirHandle(dirHandle);
+    } catch (e) {
+      if (e.name !== 'AbortError') console.error(e);
+    }
+  } else {
+    document.getElementById('folderInput').click();
+  }
+});
+
+document.getElementById('btnClearWs').addEventListener('click', async () => {
+  await clearWorkspace();
+  chapters = [];
+  currentChapter = null;
+  renderChapterList();
+  document.getElementById('contentArea').innerHTML = `<div class="welcome" id="welcome">
+    <div class="icon">📋</div><h2>Finalization Draft Viewer</h2>
+    <p>点击「选择工作区」选择项目根目录</p></div>`;
+});
+
+document.getElementById('btnRefresh').addEventListener('click', async () => {
+  if (dirHandleCache) await loadFromDirHandle(dirHandleCache);
+});
+
+document.getElementById('folderInput').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files);
+  await loadFromFiles(files);
+});
+
+// Auto-restore
+(async () => {
+  const handle = await loadWorkspace();
+  if (handle) {
+    dirHandleCache = handle;
+    updateWsIndicator(handle.name);
+    await loadFromDirHandle(handle);
+  }
+})();
+
+async function loadFromDirHandle(dirHandle) {
+  chapters = [];
+  try {
+    // Navigate to planning/finalizations/
+    const planningDir = await dirHandle.getDirectoryHandle('planning');
+    const finalizationsDir = await planningDir.getDirectoryHandle('finalizations');
+
+    for await (const [name, handle] of finalizationsDir) {
+      if (handle.kind === 'directory' && name.startsWith('CH-')) {
+        // CH-### directory
+        const chapterId = name.toUpperCase();
+        let plan = null;
+        const domainFiles = {};
+
+        for await (const [fname, fhandle] of handle) {
+          if (fhandle.kind !== 'file') continue;
+          const file = await fhandle.getFile();
+          const text = await file.text();
+          try {
+            const data = JSON.parse(text);
+            if (fname === 'finalization.json') {
+              plan = data;
+            } else if (fname === 'ledger_actions.json') {
+              domainFiles.ledger = data;
+            } else if (fname === 'card_actions.json') {
+              domainFiles.cards = data;
+            } else if (fname === 'graph_actions.json') {
+              domainFiles.graph = data;
+            }
+          } catch (e) { /* skip malformed */ }
+        }
+
+        if (plan) {
+          mergeDomainFiles(plan, domainFiles);
+          chapters.push({ chapter_id: chapterId, plan, domainFiles });
+        }
+      } else if (handle.kind === 'file' && name.startsWith('CH-') && name.endsWith('.json')) {
+        // Legacy: CH-###.json directly in finalizations/
+        const chapterId = name.replace('.json', '').toUpperCase();
+        const file = await handle.getFile();
+        const text = await file.text();
+        try {
+          const plan = JSON.parse(text);
+          chapters.push({ chapter_id: chapterId, plan, domainFiles: {} });
+        } catch (e) { /* skip */ }
+      }
+    }
+  } catch (e) {
+    console.error('Failed to scan finalizations:', e);
+  }
+
+  chapters.sort((a, b) => {
+    const na = parseInt(a.chapter_id.replace('CH-', ''));
+    const nb = parseInt(b.chapter_id.replace('CH-', ''));
+    return na - nb;
+  });
+
+  renderChapterList();
+  document.getElementById('btnRefresh').style.display = '';
+
+  if (chapters.length > 0) {
+    selectChapter(0);
+  }
+}
+
+async function loadFromFiles(files) {
+  chapters = [];
+  const jsonFiles = files.filter(f => f.name.endsWith('.json') && f.name.includes('finalization'));
+
+  for (const file of jsonFiles) {
+    const text = await file.text();
+    try {
+      const plan = JSON.parse(text);
+      const chapterId = plan.chapter_id || file.name.replace('.json', '').toUpperCase();
+      chapters.push({ chapter_id: chapterId, plan, domainFiles: {} });
+    } catch (e) { /* skip */ }
+  }
+
+  chapters.sort((a, b) => {
+    const na = parseInt(a.chapter_id.replace('CH-', ''));
+    const nb = parseInt(b.chapter_id.replace('CH-', ''));
+    return na - nb;
+  });
+
+  renderChapterList();
+  if (chapters.length > 0) selectChapter(0);
+}
+
+function mergeDomainFiles(plan, domainFiles) {
+  if (domainFiles.ledger && domainFiles.ledger.actions) {
+    plan.ledger_actions = domainFiles.ledger.actions;
+  }
+  if (domainFiles.cards && domainFiles.cards.actions) {
+    plan.card_actions = domainFiles.cards.actions;
+  }
+  if (domainFiles.graph && domainFiles.graph.actions) {
+    plan.graph_actions = domainFiles.graph.actions;
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+// Chapter List
+// ══════════════════════════════════════════════════════════
+
+function renderChapterList() {
+  const container = document.getElementById('chapterList');
+  document.getElementById('chapterCount').textContent = chapters.length;
+
+  if (!chapters.length) {
+    container.innerHTML = '<div class="welcome"><div class="icon">📂</div><p>未找到 finalization draft</p></div>';
+    return;
+  }
+
+  let html = '';
+  chapters.forEach((ch, i) => {
+    const status = ch.plan.status || 'draft';
+    const icon = STATUS_ICONS[status] || '?';
+    html += `<div class="chapter-item" data-idx="${i}" onclick="selectChapter(${i})">
+      <span class="status-icon">${icon}</span>
+      <span class="ch-id">${esc(ch.chapter_id)}</span>
+      <span class="ch-status">${esc(status)}</span>
+    </div>`;
+  });
+  container.innerHTML = html;
+}
+
+function selectChapter(idx) {
+  document.querySelectorAll('.chapter-item').forEach(el => el.classList.remove('active'));
+  document.querySelector(`.chapter-item[data-idx="${idx}"]`)?.classList.add('active');
+  currentChapter = chapters[idx];
+  currentTab = 'ledger';
+  selectedCardIdx = 0;
+  renderDetail();
+}
+
+// ══════════════════════════════════════════════════════════
+// Detail Rendering
+// ══════════════════════════════════════════════════════════
+
+function renderDetail() {
+  const area = document.getElementById('contentArea');
+  const ch = currentChapter;
+  if (!ch) return;
+  const p = ch.plan;
+
+  let html = '';
+
+  // Chapter header
+  html += `<div class="chapter-header">
+    <div class="ch-title">
+      <span class="ch-id-big">${esc(p.chapter_id)}</span>
+      <span>${esc(p.summary || '').slice(0, 80)}</span>
+    </div>
+    <div class="summary">${esc(p.summary || '')}</div>
+    <div class="badge-row">
+      ${statusBadge('Ledger', p.ledger_status)}
+      ${statusBadge('Card', p.card_status)}
+      ${statusBadge('Graph', p.graph_status)}
+      ${statusBadge('Status', p.status)}
+    </div>
+    <div class="time-row">
+      创建: ${fmtTime(p.created_at)} · 更新: ${fmtTime(p.updated_at)}
+      ${p.chapter_path ? ` · 路径: <code>${esc(p.chapter_path)}</code>` : ''}
+      ${p.chapter_hash ? ` · hash: <code>${esc(p.chapter_hash.slice(0, 12))}…</code>` : ''}
+    </div>
+  </div>`;
+
+  // Validation panel
+  html += renderValidation(p);
+
+  // Tabs
+  const ledgerCount = (p.ledger_actions || []).length;
+  const cardCount = (p.card_actions || []).length;
+  const graphCount = (p.graph_actions || []).length;
+
+  html += `<div class="tabs-bar">
+    <button class="tab-btn ${currentTab === 'ledger' ? 'active' : ''}" onclick="switchTab('ledger')">
+      Ledger <span class="tab-count">${ledgerCount}</span>
+    </button>
+    <button class="tab-btn ${currentTab === 'card' ? 'active' : ''}" onclick="switchTab('card')">
+      Card <span class="tab-count">${cardCount}</span>
+    </button>
+    <button class="tab-btn ${currentTab === 'graph' ? 'active' : ''}" onclick="switchTab('graph')">
+      Graph <span class="tab-count">${graphCount}</span>
+    </button>
+  </div>`;
+
+  // Tab content
+  html += `<div class="tab-content">`;
+  html += `<div class="tab-panel ${currentTab === 'ledger' ? 'active' : ''}" id="panelLedger">${renderLedgerTab(p)}</div>`;
+  html += `<div class="tab-panel ${currentTab === 'card' ? 'active' : ''}" id="panelCard">${renderCardTab(p)}</div>`;
+  html += `<div class="tab-panel ${currentTab === 'graph' ? 'active' : ''}" id="panelGraph">${renderGraphTab(p)}</div>`;
+  html += `</div>`;
+
+  area.innerHTML = html;
+  wireUpInteractions();
+}
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(el => el.classList.remove('active'));
+  document.querySelector(`.tab-btn:nth-child(${tab === 'ledger' ? 1 : tab === 'card' ? 2 : 3})`)?.classList.add('active');
+  document.getElementById(tab === 'ledger' ? 'panelLedger' : tab === 'card' ? 'panelCard' : 'panelGraph')?.classList.add('active');
+}
+
+function statusBadge(label, status) {
+  const cls = STATUS_CLASSES[status] || 'draft';
+  return `<span class="badge ${cls}">${label}: ${esc(status || '?')}</span>`;
+}
+
+// ══════════════════════════════════════════════════════════
+// Validation Panel
+// ══════════════════════════════════════════════════════════
+
+function renderValidation(p) {
+  const v = p.validation || {};
+  const warnings = p.warnings || [];
+  const hasErrors = (v.ledger && !v.ledger.ok) || (v.cards && !v.cards.ok) || (v.graph && !v.graph.ok);
+
+  let html = `<div class="validation-panel">
+    <div class="validation-header" onclick="toggleValidation(this)">
+      <span>${hasErrors ? '❌' : '✅'} Validation${warnings.length ? ` · ⚠️ ${warnings.length} warnings` : ''}</span>
+      <span class="chevron">▶</span>
+    </div>
+    <div class="validation-body collapsed">`;
+
+  // Domain rows
+  for (const [domain, data] of [['Ledger', v.ledger], ['Cards', v.cards], ['Graph', v.graph]]) {
+    if (!data) continue;
+    const icon = data.ok ? '✅' : '❌';
+    const planned = (data.planned || []).length;
+    const errors = (data.errors || []).length;
+    const warns = (data.warnings || []).length;
+    html += `<div class="validation-row">
+      <span>${icon}</span>
+      <span class="domain-name">${domain}</span>
+      <span>${planned} planned</span>
+      ${errors ? `<span style="color:var(--red)">${errors} errors</span>` : ''}
+      ${warns ? `<span style="color:var(--orange)">${warns} warnings</span>` : ''}
+    </div>`;
+    if (data.errors && data.errors.length) {
+      for (const err of data.errors) {
+        html += `<div class="validation-row" style="padding-left:32px;color:var(--red);font-size:12px">• ${esc(err)}</div>`;
+      }
+    }
+  }
+
+  // Warnings
+  if (warnings.length) {
+    html += `<div class="warnings-section">
+      <div class="warn-title">⚠️ Warnings (${warnings.length})</div>`;
+    const showCount = 3;
+    warnings.slice(0, showCount).forEach(w => {
+      html += `<div class="warning-item">${esc(w)}</div>`;
+    });
+    if (warnings.length > showCount) {
+      html += `<div id="warningsExtra" style="display:none">`;
+      warnings.slice(showCount).forEach(w => {
+        html += `<div class="warning-item">${esc(w)}</div>`;
+      });
+      html += `</div>`;
+      html += `<div class="warning-toggle" onclick="toggleWarnings(this)">展开全部 ${warnings.length} 条</div>`;
+    }
+    html += `</div>`;
+  }
+
+  html += `</div></div>`;
+  return html;
+}
+
+function toggleValidation(header) {
+  const body = header.nextElementSibling;
+  const chevron = header.querySelector('.chevron');
+  body.classList.toggle('collapsed');
+  chevron.classList.toggle('open');
+}
+
+function toggleWarnings(btn) {
+  const extra = document.getElementById('warningsExtra');
+  if (extra.style.display === 'none') {
+    extra.style.display = '';
+    btn.textContent = '收起';
+  } else {
+    extra.style.display = 'none';
+    btn.textContent = `展开全部 ${currentChapter.plan.warnings.length} 条`;
+  }
+}
+
+// ══════════════════════════════════════════════════════════
+// Ledger Tab
+// ══════════════════════════════════════════════════════════
+
+function renderLedgerTab(p) {
+  const actions = p.ledger_actions || [];
+  if (!actions.length) return '<div style="color:var(--text-muted);padding:20px">无 ledger 操作</div>';
+
+  let updates = 0, adds = 0;
+  let html = '';
+
+  for (const action of actions) {
+    const op = action.op || '?';
+    if (op === 'update') updates++;
+    if (op === 'add') adds++;
+
+    const id = action.id || '';
+    const title = action.title || '';
+    html += `<div class="action-card">
+      <div class="action-card-header" onclick="toggleCard(this)">
+        <span class="op-tag ${op}">${op}</span>
+        <span style="font-family:'Cascadia Code','Fira Code',monospace;font-size:12px;font-weight:600">${esc(id)}</span>
+        <span class="action-title">${esc(title)}</span>
+      </div>
+      <div class="action-card-body">`;
+
+    // Old/New diff for update
+    if (op === 'update' && action.old && action.new) {
+      html += renderOldNewDiff(action.old, action.new);
+    } else if (op === 'update') {
+      // No old data
+      html += `<div style="color:var(--text-muted);font-size:12px;margin-bottom:8px">old 数据不可用（旧格式）</div>`;
+      html += renderNewFields(action);
+    } else if (op === 'add') {
+      html += renderAddFields(action);
+    }
+
+    // Graph refs
+    if (action.graph_refs && action.graph_refs.length) {
+      html += `<div class="diff-field">
+        <div class="diff-field-name">graph_refs</div>
+        <div class="tag-list">${action.graph_refs.map(r => `<span class="tag-item blue">${esc(r)}</span>`).join('')}</div>
+      </div>`;
+    }
+
+    // Linked
+    if (action.linked) {
+      if (action.linked.characters && action.linked.characters.length) {
+        html += `<div class="diff-field">
+          <div class="diff-field-name">linked.characters</div>
+          <div class="tag-list">${action.linked.characters.map(c => `<span class="tag-item purple">${esc(c)}</span>`).join('')}</div>
+        </div>`;
+      }
+      if (action.linked.events && action.linked.events.length) {
+        html += `<div class="diff-field">
+          <div class="diff-field-name">linked.events</div>
+          <div class="tag-list">${action.linked.events.map(e => `<span class="tag-item blue">${esc(e)}</span>`).join('')}</div>
+        </div>`;
+      }
+    }
+
+    // Exposure policy
+    if (action.exposure_policy) {
+      const ep = action.exposure_policy;
+      html += `<div class="diff-field">
+        <div class="diff-field-name">exposure_policy</div>
+        <div class="policy-row">
+          <span class="policy-item">can_intensify <span class="${ep.can_intensify ? 'yes' : 'no'}">${ep.can_intensify ? '✓' : '✗'}</span></span>
+          <span class="policy-item">can_reveal <span class="${ep.can_reveal ? 'yes' : 'no'}">${ep.can_reveal ? '✓' : '✗'}</span></span>
+          <span class="policy-item">can_transform <span class="${ep.can_transform ? 'yes' : 'no'}">${ep.can_transform ? '✓' : '✗'}</span></span>
+          <span class="policy-item">can_use <span class="${ep.can_use ? 'yes' : 'no'}">${ep.can_use ? '✓' : '✗'}</span></span>
+        </div>
+      </div>`;
+    }
+
+    // Usage & Taboo
+    if (action.usage && action.usage.length) {
+      html += `<div class="diff-field">
+        <div class="diff-field-name">usage</div>
+        ${action.usage.map(u => `<div class="diff-line ctx" style="padding-left:12px;border-left:2px solid var(--green);margin:2px 0">${esc(u)}</div>`).join('')}
+      </div>`;
+    }
+    if (action.taboo && action.taboo.length) {
+      html += `<div class="diff-field">
+        <div class="diff-field-name">taboo</div>
+        ${action.taboo.map(t => `<div class="diff-line ctx" style="padding-left:12px;border-left:2px solid var(--red);margin:2px 0">${esc(t)}</div>`).join('')}
+      </div>`;
+    }
+
+    html += `</div></div>`;
+  }
+
+  // Summary
+  const errors = (p.validation?.ledger?.errors || []).length;
+  html = `<div class="summary-bar">
+    <span class="s-item">共 <span class="s-num">${actions.length}</span> 条操作</span>
+    <span class="s-item"><span class="s-num">${updates}</span> update</span>
+    <span class="s-item"><span class="s-num">${adds}</span> add</span>
+    ${errors ? `<span class="s-item" style="color:var(--red)"><span class="s-num">${errors}</span> errors</span>` : ''}
+  </div>` + html;
+
+  return html;
+}
+
+function renderOldNewDiff(old, newFields) {
+  let html = '';
+  const allKeys = new Set([...Object.keys(old), ...Object.keys(newFields)]);
+
+  for (const key of allKeys) {
+    const oldVal = old[key];
+    const newVal = newFields[key];
+
+    if (JSON.stringify(oldVal) === JSON.stringify(newVal)) continue;
+
+    html += `<div class="diff-field">
+      <div class="diff-field-name">${esc(key)}</div>`;
+
+    if (typeof oldVal === 'string' && typeof newVal === 'string') {
+      // Line-by-line diff
+      const diff = computeLineDiff(oldVal, newVal);
+      for (const line of diff) {
+        if (line.type === 'del') {
+          html += `<div class="diff-line del">- ${esc(line.text)}</div>`;
+        } else if (line.type === 'add') {
+          html += `<div class="diff-line add">+ ${esc(line.text)}</div>`;
+        } else {
+          html += `<div class="diff-line ctx">  ${esc(line.text)}</div>`;
+        }
+      }
+    } else {
+      // Object/primitive diff
+      if (oldVal !== undefined) {
+        html += `<div class="diff-line del">- ${esc(JSON.stringify(oldVal))}</div>`;
+      }
+      if (newVal !== undefined) {
+        html += `<div class="diff-line add">+ ${esc(JSON.stringify(newVal))}</div>`;
+      }
+    }
+    html += `</div>`;
+  }
+  return html;
+}
+
+function renderNewFields(action) {
+  let html = '';
+  const skipFields = new Set(['op', 'id', 'graph_refs', 'linked', 'exposure_policy', 'usage', 'taboo', 'old', 'new', 'ledger']);
+  for (const [key, val] of Object.entries(action)) {
+    if (skipFields.has(key)) continue;
+    html += `<div class="diff-field">
+      <div class="diff-field-name">${esc(key)}</div>
+      <div class="diff-line add">+ ${esc(typeof val === 'string' ? val : JSON.stringify(val))}</div>
+    </div>`;
+  }
+  return html;
+}
+
+function renderAddFields(action) {
+  let html = '';
+  const skipFields = new Set(['op', 'graph_refs', 'linked', 'exposure_policy', 'usage', 'taboo', 'ledger']);
+  for (const [key, val] of Object.entries(action)) {
+    if (skipFields.has(key)) continue;
+    html += `<div class="diff-field">
+      <div class="diff-field-name">${esc(key)}</div>
+      <div class="diff-line add">+ ${esc(typeof val === 'string' ? val : JSON.stringify(val))}</div>
+    </div>`;
+  }
+  return html;
+}
+
+// ══════════════════════════════════════════════════════════
+// Card Tab
+// ══════════════════════════════════════════════════════════
+
+let selectedCardIdx = 0;
+
+function renderCardTab(p) {
+  const actions = p.card_actions || [];
+  if (!actions.length) return '<div style="color:var(--text-muted);padding:20px">无 card 操作</div>';
+
+  let html = '<div class="card-selector">';
+  actions.forEach((a, i) => {
+    const name = a.id || `card_${i}`;
+    html += `<span class="card-chip ${i === selectedCardIdx ? 'active' : ''}" onclick="selectCard(${i})">${esc(name)}</span>`;
+  });
+  html += '</div>';
+
+  // Render selected card diff
+  const action = actions[selectedCardIdx];
+  if (action) {
+    if (action.old && action.new && action.new.content) {
+      html += renderCardDiff(action.old.content || '', action.new.content);
+    } else if (action.content) {
+      // No old, just render content
+      html += `<div style="color:var(--text-muted);font-size:12px;margin-bottom:8px">old 数据不可用，显示完整内容</div>`;
+      html += renderMarkdownFull(action.content);
+    }
+  }
+
+  // Summary
+  html = `<div class="summary-bar">
+    <span class="s-item">共 <span class="s-num">${actions.length}</span> 个角色卡更新</span>
+    <span class="s-item">${actions.map(a => `<code>${esc(a.id || '?')}</code>`).join(' / ')}</span>
+  </div>` + html;
+
+  return html;
+}
+
+function selectCard(idx) {
+  selectedCardIdx = idx;
+  renderDetail();
+}
+
+function renderCardDiff(oldContent, newContent) {
+  const diff = computeLineDiff(oldContent, newContent);
+  let html = '<div class="diff-container">';
+  for (const line of diff) {
+    const rendered = renderMarkdownLine(esc(line.text));
+    if (line.type === 'del') {
+      html += `<div class="diff-line-md del">- ${rendered}</div>`;
+    } else if (line.type === 'add') {
+      html += `<div class="diff-line-md add">+ ${rendered}</div>`;
+    } else {
+      html += `<div class="diff-line-md ctx">  ${rendered}</div>`;
+    }
+  }
+  html += '</div>';
+  return html;
+}
+
+function renderMarkdownFull(content) {
+  let html = '<div class="diff-container">';
+  for (const line of content.split('\n')) {
+    html += `<div class="diff-line-md ctx">  ${renderMarkdownLine(esc(line))}</div>`;
+  }
+  html += '</div>';
+  return html;
+}
+
+function renderMarkdownLine(escapedLine) {
+  // Heading
+  if (escapedLine.startsWith('## ')) return `<span class="md-heading">${escapedLine}</span>`;
+  if (escapedLine.startsWith('# ')) return `<span class="md-heading">${escapedLine}</span>`;
+  // Bold
+  return escapedLine.replace(/\*\*(.+?)\*\*/g, '<span class="md-bold">**$1**</span>');
+}
+
+// ══════════════════════════════════════════════════════════
+// Graph Tab
+// ══════════════════════════════════════════════════════════
+
+function renderGraphTab(p) {
+  const actions = p.graph_actions || [];
+  if (!actions.length) return '<div style="color:var(--text-muted);padding:20px">无 graph 操作</div>';
+
+  // Separate node actions from relationship/other actions
+  const nodeActions = actions.filter(a => a.op === 'upsert_node');
+  const relActions = actions.filter(a => a.op === 'upsert_relationship');
+  const stateActions = actions.filter(a => a.op === 'replace_current_state');
+  const beliefActions = actions.filter(a => a.op === 'record_belief');
+  const infoGapActions = actions.filter(a => a.op === 'record_info_gap');
+  const ledgerRefActions = actions.filter(a => a.op === 'link_ledger_ref');
+
+  // Build node map
+  const nodesById = {};
+  for (const a of nodeActions) {
+    const node = a.node || a;
+    const id = node.id || '';
+    nodesById[id] = { ...node, _action: a };
+  }
+
+  // Build hierarchy: Chapter → Scene → Event/TimePoint
+  const chapters_nodes = nodeActions.filter(a => (a.node || a).kind === 'Chapter');
+  const scenes = nodeActions.filter(a => (a.node || a).kind === 'Scene');
+  const events = nodeActions.filter(a => (a.node || a).kind === 'Event');
+  const timepoints = nodeActions.filter(a => (a.node || a).kind === 'TimePoint');
+  const truths = nodeActions.filter(a => (a.node || a).kind === 'Truth');
+
+  // Build scene → events/timepoints map
+  const sceneEvents = {};
+  const sceneTimepoints = {};
+  for (const a of events) {
+    const node = a.node || a;
+    const sid = node.scene_id || node.source_scene || '';
+    if (!sceneEvents[sid]) sceneEvents[sid] = [];
+    sceneEvents[sid].push(a);
+  }
+  for (const a of timepoints) {
+    const node = a.node || a;
+    const sid = node.scene_id || '';
+    if (!sceneTimepoints[sid]) sceneTimepoints[sid] = [];
+    sceneTimepoints[sid].push(a);
+  }
+
+  // Build relationship map: from_id → [{to_id, type}]
+  const relMap = {};
+  for (const a of relActions) {
+    const fromId = a.from_id || '';
+    if (!relMap[fromId]) relMap[fromId] = [];
+    relMap[fromId].push({ to_id: a.to_id, type: a.type });
+  }
+
+  // Summary
+  let html = `<div class="summary-bar">
+    <span class="s-item"><span class="s-num">${nodeActions.length}</span> nodes</span>
+    <span class="s-item"><span class="s-num">${relActions.length}</span> relationships</span>
+    <span class="s-item"><span class="s-num">${stateActions.length}</span> states</span>
+    <span class="s-item"><span class="s-num">${beliefActions.length}</span> beliefs</span>
+    <span class="s-item"><span class="s-num">${infoGapActions.length}</span> info_gaps</span>
+    <span class="s-item"><span class="s-num">${ledgerRefActions.length}</span> ledger_refs</span>
+  </div>`;
+
+  // Render tree
+  html += '<div class="graph-tree">';
+
+  // Chapter nodes
+  for (const ch of chapters_nodes) {
+    const node = ch.node || ch;
+    // Chapter: header + body as siblings (both inside graph-node wrapper)
+    html += `<div class="graph-node chapter-node">`;
+    html += renderGraphNodeHeader(node, relMap);
+    html += '<div class="graph-node-body open">';
+
+    // Scenes under this chapter
+    const chapterScenes = scenes.filter(a => {
+      const n = a.node || a;
+      return n.chapter_id === node.id || n.source_chapter === node.id;
+    }).sort((a, b) => ((a.node || a).order || 0) - ((b.node || b).order || 0));
+
+    for (const sc of chapterScenes) {
+      const sceneNode = sc.node || sc;
+      html += `<div class="graph-node scene-node">`;
+      html += renderGraphNodeHeader(sceneNode, relMap);
+
+      // Events and timepoints under this scene
+      const myEvents = (sceneEvents[sceneNode.id] || []).sort((a, b) => ((a.node || a).order || 0) - ((b.node || b).order || 0));
+      const myTps = sceneTimepoints[sceneNode.id] || [];
+
+      html += '<div class="graph-node-body open">';
+
+      // Timepoints first
+      for (const tp of myTps) {
+        const tpNode = tp.node || tp;
+        html += `<div class="graph-node time-node">`;
+        html += renderGraphNodeHeader(tpNode, relMap);
+        html += `</div>`;
+      }
+
+      // Events
+      for (const ev of myEvents) {
+        const evNode = ev.node || ev;
+        html += `<div class="graph-node event-node">`;
+        html += renderGraphNodeHeader(evNode, relMap, true);
+        html += `</div>`;
+      }
+
+      html += '</div>'; // scene body
+      html += '</div>'; // scene node
+    }
+
+    html += '</div>'; // chapter body
+    html += '</div>'; // chapter node
+  }
+
+  // Truths (not under scenes)
+  if (truths.length) {
+    for (const tr of truths) {
+      const trNode = tr.node || tr;
+      html += `<div class="graph-node" style="border-left-color:var(--yellow)">`;
+      html += renderGraphNodeHeader(trNode, relMap, true);
+      html += `</div>`;
+    }
+  }
+
+  html += '</div>'; // graph-tree
+
+  // Non-node actions (collapsed groups)
+  if (beliefActions.length) {
+    html += renderCollapseGroup('Beliefs', '🧠', beliefActions, a => {
+      const b = a.belief || {};
+      return `<span class="ci-id">${esc(b.id || '?')}</span>
+        <span class="ci-detail">${esc(b.summary || '')}</span>
+        <span class="ci-value" style="color:var(--purple)">holder: ${esc(b.holder_id || '?')}</span>
+        <span class="ci-value" style="color:var(--yellow)">conf: ${b.confidence || '?'}</span>`;
+    });
+  }
+
+  if (stateActions.length) {
+    html += renderCollapseGroup('States', '📍', stateActions, a => {
+      const s = a.state || {};
+      return `<span class="ci-id">${esc(s.id || '?')}</span>
+        <span class="ci-detail">${esc(s.value || '')}</span>
+        <span class="ci-value" style="color:var(--orange)">${esc(s.type || '?')}</span>
+        <span class="ci-value">subject: ${esc(s.subject_id || '?')}</span>`;
+    });
+  }
+
+  if (infoGapActions.length) {
+    html += renderCollapseGroup('Info Gaps', '❓', infoGapActions, a => {
+      const ig = a.info_gap || {};
+      return `<span class="ci-id">${esc(ig.id || '?')}</span>
+        <span class="ci-detail">${esc(ig.question || '')}</span>
+        <span class="ci-value" style="color:var(--red)">${esc(ig.status || '?')}</span>`;
+    });
+  }
+
+  if (ledgerRefActions.length) {
+    html += renderCollapseGroup('Ledger Refs', '📚', ledgerRefActions, a => {
+      const ledger = a.ledger || {};
+      return `<span class="ci-id">${esc(a.event_id || '?')}</span>
+        <span class="ci-arrow">→</span>
+        <span class="ci-value" style="color:var(--green)">${esc(ledger.id || '?')}</span>
+        <span class="tag-item ${ledger.ledger_type === 'desire' ? 'green' : ledger.ledger_type === 'cost' ? 'orange' : 'blue'}">${esc(ledger.ledger_type || '?')}</span>
+        <span class="ci-value">${esc(a.relationship || '?')}</span>`;
+    });
+  }
+
+  return html;
+}
+
+function renderGraphNodeHeader(node, relMap, showDetails) {
+  const kind = node.kind || '?';
+  const id = node.id || '';
+  const title = node.title || node.summary || node.question || node.label || '';
+  const kindClass = `kind-${kind.toLowerCase()}`;
+
+  let metaHtml = '';
+  if (node.importance) {
+    const stars = '★'.repeat(Math.min(node.importance, 5));
+    metaHtml += `<span class="importance">${stars}</span>`;
+  }
+  if (node.type) metaHtml += `<span class="type-tag">${esc(node.type)}</span>`;
+  if (node.is_confirmed) metaHtml += `<span class="confirmed">✓</span>`;
+  if (node.calendar_text) metaHtml += `<span class="type-tag">${esc(node.calendar_text)}</span>`;
+  if (node.certainty) metaHtml += `<span class="type-tag">${esc(node.certainty)}</span>`;
+
+  let html = `<div class="graph-node-header" onclick="toggleGraphNode(this)">
+    <span class="node-kind ${kindClass}">${esc(kind)}</span>
+    <span class="node-id">${esc(id)}</span>
+    <span class="node-title">${esc(title).slice(0, 60)}</span>
+    <span class="node-meta">${metaHtml}</span>
+  </div>`;
+
+  if (showDetails) {
+    const rels = relMap[id] || [];
+    html += `<div class="graph-node-body open">`;
+    if (node.source_quote) {
+      html += `<div class="source-quote">${esc(node.source_quote)}</div>`;
+    }
+    if (node.summary) {
+      html += `<div class="summary-text">${esc(node.summary)}</div>`;
+    }
+    if (rels.length) {
+      html += `<div class="rel-list">`;
+      for (const rel of rels) {
+        const relClass = getRelClass(rel.type);
+        html += `<span class="rel-item ${relClass}">
+          <span class="rel-arrow">→</span>
+          <span class="rel-target">${esc(rel.to_id)}</span>
+          <span class="rel-type">${esc(rel.type)}</span>
+        </span>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+  }
+
+  return html;
+}
+
+function renderCollapseGroup(title, icon, items, renderFn) {
+  const id = 'cg_' + title.replace(/\s/g, '_');
+  let html = `<div class="collapse-group">
+    <div class="collapse-group-header" onclick="toggleCollapseGroup('${id}')">
+      <span>${icon} ${title}</span>
+      <span class="group-count">${items.length}</span>
+    </div>
+    <div class="collapse-group-body collapsed" id="${id}">`;
+
+  for (const item of items) {
+    html += `<div class="collapse-item">${renderFn(item)}</div>`;
+  }
+
+  html += `</div></div>`;
+  return html;
+}
+
+function getRelClass(type) {
+  if (['HAS_SCENE', 'HAS_EVENT', 'HAS_TIMEPOINT'].includes(type)) return 'rel-structure';
+  if (['AT_TIME', 'OCCURS_AT'].includes(type)) return 'rel-spatiotemporal';
+  if (['INVOLVES'].includes(type)) return 'rel-character';
+  if (['DIRECT_CAUSE', 'ENABLES', 'MOTIVATES'].includes(type)) return 'rel-causal';
+  if (['INTENSIFIES_LEDGER', 'CREATES_LEDGER'].includes(type)) return 'rel-ledger';
+  if (['OF_CHARACTER', 'KNOWN_BY', 'ESTABLISHED_AT', 'VALID_FROM'].includes(type)) return 'rel-truth';
+  return 'rel-structure';
+}
+
+// ══════════════════════════════════════════════════════════
+// Diff Algorithm (Simple LCS-based line diff)
+// ══════════════════════════════════════════════════════════
+
+function computeLineDiff(oldText, newText) {
+  const oldLines = oldText.split('\n');
+  const newLines = newText.split('\n');
+  const result = [];
+
+  // Simple LCS-based diff
+  const m = oldLines.length;
+  const n = newLines.length;
+
+  // Build LCS table
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (oldLines[i - 1] === newLines[j - 1]) {
+        dp[i][j] = dp[i - 1][j - 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+      }
+    }
+  }
+
+  // Backtrack
+  let i = m, j = n;
+  const raw = [];
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
+      raw.push({ type: 'ctx', text: oldLines[i - 1] });
+      i--; j--;
+    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+      raw.push({ type: 'add', text: newLines[j - 1] });
+      j--;
+    } else {
+      raw.push({ type: 'del', text: oldLines[i - 1] });
+      i--;
+    }
+  }
+
+  raw.reverse();
+  return raw;
+}
+
+// ══════════════════════════════════════════════════════════
+// Interactions
+// ══════════════════════════════════════════════════════════
+
+function toggleCard(header) {
+  const body = header.nextElementSibling;
+  body.style.display = body.style.display === 'none' ? '' : 'none';
+}
+
+function toggleGraphNode(header) {
+  const body = header.nextElementSibling;
+  if (body && body.classList.contains('graph-node-body')) {
+    body.classList.toggle('open');
+  }
+}
+
+function toggleCollapseGroup(id) {
+  const el = document.getElementById(id);
+  el.classList.toggle('collapsed');
+}
+
+function wireUpInteractions() {
+  // Keyboard shortcuts for chapter navigation
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'j') {
+    const items = document.querySelectorAll('.chapter-item');
+    const active = document.querySelector('.chapter-item.active');
+    const idx = active ? parseInt(active.dataset.idx) : -1;
+    if (idx < items.length - 1) selectChapter(idx + 1);
+  }
+  if (e.key === 'ArrowUp' || e.key === 'k') {
+    const active = document.querySelector('.chapter-item.active');
+    const idx = active ? parseInt(active.dataset.idx) : 1;
+    if (idx > 0) selectChapter(idx - 1);
+  }
+});
+
+// ══════════════════════════════════════════════════════════
+// Utilities
+// ══════════════════════════════════════════════════════════
+
+function esc(s) {
+  if (typeof s !== 'string') s = String(s ?? '');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  try {
+    const d = new Date(ts);
+    return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return ts;
+  }
+}
+</script>
+
+</body>
+</html>
