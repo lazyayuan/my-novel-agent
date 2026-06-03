@@ -4152,7 +4152,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         for block in response.content:
             if block.type == "tool_use":
                 progress_reporter = globals().get("PROGRESS")
-                if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name != "ask_user":
+                if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name not in ("ask_user", "TodoWrite"):
                     progress_reporter.emit_tool_start("lead", block.name, dict(block.input or {}))
                 tool_started_at = time.time()
                 tool_input = dict(block.input or {})
@@ -4248,13 +4248,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                 results.append(tool_result)
                 # 成功的 TodoWrite 打印格式化任务列表
                 if block.name == "TodoWrite" and tool_status == "ok":
-                    snap_summary, snap_next, snap_err, snap_detail = tool_progress_snapshot_fn(
-                        block.name, output, tool_status,
-                    )
-                    progress_emit_fn(
-                        "lead", "工具结果", snap_summary, snap_next,
-                        is_error=snap_err, error_text=snap_detail,
-                    )
+                    safe_print_text(f"[lead] 更新待办\n{_render_todo_progress(output)}")
                 log_event(
                     "tool_end",
                     "tool",
