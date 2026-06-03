@@ -153,6 +153,15 @@ def get_character_cards(
 
 
 def _validate_content(action: Dict[str, Any], index: int) -> str:
+    op = action.get("op")
+    if op == "update":
+        old_content = action.get("old_content")
+        new_content = action.get("new_content")
+        if not isinstance(old_content, str) or not old_content.strip():
+            raise ValueError(f"Action {index} update requires old_content")
+        if not isinstance(new_content, str) or not new_content.strip():
+            raise ValueError(f"Action {index} update requires new_content")
+        return new_content
     content = action.get("content")
     if not isinstance(content, str) or not content.strip():
         raise ValueError(f"Action {index} content must be a non-empty string")
@@ -220,18 +229,38 @@ def update_character_cards(workdir: Path, chapter_id: str, actions: List[Dict[st
     result = {"ok": False, "applied": [], "created_ids": {}, "warnings": [], "errors": []}
     try:
         planned = _plan_character_card_updates(workdir, chapter_id, actions)
+
+        # For update actions: conflict detection + partial replacement
+        final_planned: List[Tuple[Dict[str, Any], Path, str]] = []
+        for action, path, content in planned:
+            if action["op"] == "update" and path.exists():
+                old_content = action.get("old_content", "")
+                current_text = path.read_text(encoding="utf-8")
+                if old_content not in current_text:
+                    raise ValueError(
+                        f"Character card conflict: old_content not found in {path.stem} "
+                        "(file may have changed since draft was generated)"
+                    )
+                new_content = action.get("new_content", content)
+                final_text = current_text.replace(old_content, new_content, 1)
+                final_planned.append((action, path, final_text))
+            else:
+                final_planned.append((action, path, content))
+
+        # Staging: validate add actions can be written
         stage_root = ensure_cards_dir(workdir).parent / ".tmp_card_apply"
         if stage_root.exists():
             shutil.rmtree(stage_root)
         stage_root.mkdir(parents=True, exist_ok=True)
         try:
-            for _, path, content in planned:
-                staged = stage_root / path.name
-                staged.write_text(content, encoding="utf-8")
+            for action, path, content in final_planned:
+                if action["op"] == "add":
+                    staged = stage_root / path.name
+                    staged.write_text(content, encoding="utf-8")
         finally:
             shutil.rmtree(stage_root, ignore_errors=True)
 
-        for action, path, content in planned:
+        for action, path, content in final_planned:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
             op = str(action["op"])

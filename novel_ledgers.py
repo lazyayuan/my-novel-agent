@@ -27,6 +27,7 @@ ARCHIVE_ALLOWED = {
 }
 WEAK_COST_REASON_HINTS = ("不安", "以后", "可能", "暂时", "感觉", "也许", "似乎", "未来")
 CHAPTER_RE = re.compile(r"^CH-(\d+)$")
+UPDATABLE_LEDGER_FIELDS = {"title", "note", "graph_refs", "linked", "exposure_policy", "usage", "taboo"}
 SECTION_HEADINGS = {
     "操盘备注": "note",
     "可用方式": "usage",
@@ -377,7 +378,8 @@ def make_history_entry(chapter_id: str, action: Dict[str, Any], ledger_id: str) 
     if op == "add":
         return f"{chapter_id}：创建。{action['note']}"
     if op == "update":
-        return f"{chapter_id}：{action['note']}"
+        note = action.get("note", "updated")
+        return f"{chapter_id}：{note}"
     if op == "archive":
         return f"{chapter_id}：归档（{action['archive_reason']}）。{action['reason']}"
     if op == "lock":
@@ -390,6 +392,8 @@ def make_history_entry(chapter_id: str, action: Dict[str, Any], ledger_id: str) 
 def apply_optional_updates(record: LedgerRecord, action: Dict[str, Any]) -> None:
     if action.get("title"):
         record.title = str(action["title"])
+    if "note" in action and action["note"] is not None:
+        record.note = str(action["note"])
     if "graph_refs" in action and action["graph_refs"] is not None:
         record.front_matter["graph_refs"] = list(action["graph_refs"])
     if "linked" in action and action["linked"] is not None:
@@ -400,6 +404,30 @@ def apply_optional_updates(record: LedgerRecord, action: Dict[str, Any]) -> None
         record.usage = [str(item) for item in action["usage"]]
     if "taboo" in action and action["taboo"] is not None:
         record.taboo = [str(item) for item in action["taboo"]]
+
+
+def _check_ledger_conflict(existing: LedgerRecord, old: Dict[str, Any], index: int) -> None:
+    """Compare old dict against current disk values; raise ValueError on any mismatch."""
+    if not old:
+        raise ValueError(f"Action {index} stale: unable to verify old values (injection failed)")
+    disk_values = {
+        "title": existing.title,
+        "note": existing.note,
+        "graph_refs": list(existing.front_matter.get("graph_refs", [])),
+        "linked": dict(existing.front_matter.get("linked", {})),
+        "exposure_policy": merge_exposure_policy(existing.front_matter.get("exposure_policy")),
+        "usage": list(existing.usage),
+        "taboo": list(existing.taboo),
+    }
+    for field in UPDATABLE_LEDGER_FIELDS:
+        if field not in old:
+            continue
+        current = disk_values.get(field)
+        expected = old[field]
+        if field == "exposure_policy":
+            expected = merge_exposure_policy(expected)
+        if expected != current:
+            raise ValueError(f"Action {index} stale: {field} changed since draft was generated")
 
 
 def validate_action(action: Dict[str, Any], index: int) -> None:
@@ -428,8 +456,15 @@ def validate_non_add_action(action: Dict[str, Any], index: int) -> str:
     provided_type = action.get("ledger")
     if provided_type and provided_type != inferred_type:
         raise ValueError(f"Action {index} ledger type does not match id {ledger_id}")
-    if action["op"] == "update" and not action.get("note"):
-        raise ValueError(f"Action {index} update requires note")
+    if action["op"] == "update":
+        if "new" in action:
+            # New old/new format: validate new is a dict
+            if not isinstance(action["new"], dict):
+                raise ValueError(f"Action {index} update new must be an object")
+        else:
+            # Legacy format: require note
+            if not action.get("note"):
+                raise ValueError(f"Action {index} update requires note")
     if action["op"] == "archive":
         if not action.get("archive_reason"):
             raise ValueError(f"Action {index} archive requires archive_reason")
@@ -511,6 +546,16 @@ def _plan_ledger_updates(root: Path, chapter_id: str, actions: List[Dict[str, An
             raise ValueError(f"Action {index} references missing ledger: {action['id']}")
         if existing.ledger_type != ledger_type:
             raise ValueError(f"Action {index} ledger type does not match stored ledger: {action['id']}")
+
+        # Conflict detection for old/new format
+        has_old_new = "old" in action and "new" in action
+        if has_old_new:
+            _check_ledger_conflict(existing, action["old"], index)
+            effective_action = {k: v for k, v in action.items() if k not in ("old", "new")}
+            effective_action.update(action["new"])
+        else:
+            effective_action = action
+
         record = LedgerRecord(
             path=existing.path,
             ledger_type=existing.ledger_type,
@@ -522,9 +567,9 @@ def _plan_ledger_updates(root: Path, chapter_id: str, actions: List[Dict[str, An
             taboo=list(existing.taboo),
             records=list(existing.records),
         )
-        apply_optional_updates(record, action)
+        apply_optional_updates(record, effective_action)
         record.front_matter["last_touched_chapter"] = chapter_id
-        record.records.append(make_history_entry(chapter_id, action, existing.ledger_id))
+        record.records.append(make_history_entry(chapter_id, effective_action, existing.ledger_id))
         if op == "archive":
             record.status = "archived"
             record.path = ledger_path(root, record.ledger_type, "archived", record.ledger_id)

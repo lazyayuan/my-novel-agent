@@ -56,7 +56,8 @@ class ChapterFinalizationTests(unittest.TestCase):
         return {
             "op": "update",
             "id": "alice",
-            "content": "# Alice\n\n- relationships: wary trust hardens into suspicion",
+            "old_content": "- role: deuteragonist",
+            "new_content": "- role: deuteragonist\n- relationships: wary trust hardens into suspicion",
         }
 
     def graph_action(self):
@@ -371,7 +372,7 @@ class ChapterFinalizationTests(unittest.TestCase):
         draft_path = self.root / "planning" / "finalizations" / "CH-002" / "card_actions.json"
         draft_path.write_text(
             json.dumps(
-                {"chapter_id": plan["chapter_id"], "domain": "cards", "actions": [{"op": "update", "id": "ghost", "content": "# ghost"}]},
+                {"chapter_id": plan["chapter_id"], "domain": "cards", "actions": [{"op": "update", "id": "ghost", "old_content": "# ghost old", "new_content": "# ghost new"}]},
                 ensure_ascii=False,
                 indent=2,
             ),
@@ -455,6 +456,78 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertEqual("skipped", plan["status"])
         self.assertEqual("skipped", plan["card_status"])
         self.assertIsNone(self.manager.guard_query("继续写下一章"))
+
+    def test_write_ledger_domain_draft_auto_injects_old_for_update(self):
+        """write_domain_draft wraps ledger update actions into old/new structure."""
+        from novel_ledgers import update_ledgers
+
+        self.write_chapter(2)
+        # Create a ledger first
+        add_result = update_ledgers(
+            self.ledger_root,
+            "CH-001",
+            [
+                {
+                    "op": "add",
+                    "ledger": "desire",
+                    "title": "Original Title",
+                    "graph_refs": ["event:seed"],
+                    "note": "seed note",
+                    "usage": ["use A"],
+                    "taboo": ["taboo A"],
+                }
+            ],
+        )
+        self.assertTrue(add_result["ok"], add_result)
+        ledger_id = next(iter(add_result["created_ids"].values()))
+
+        # Write ledger domain draft with flat update format (AI provides this)
+        self.manager.write_domain_draft(
+            "ledger",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [
+                {
+                    "op": "update",
+                    "id": ledger_id,
+                    "note": "CH-002: updated note",
+                    "graph_refs": ["event:new_ref"],
+                }
+            ],
+        )
+
+        # Verify the saved draft has old/new structure
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "ledger_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        update_action = saved["actions"][0]
+        self.assertIn("old", update_action)
+        self.assertIn("new", update_action)
+        # old contains disk values
+        self.assertEqual("Original Title", update_action["old"]["title"])
+        self.assertEqual("seed note", update_action["old"]["note"])
+        self.assertEqual(["event:seed"], update_action["old"]["graph_refs"])
+        self.assertEqual(["use A"], update_action["old"]["usage"])
+        # new contains AI-provided fields
+        self.assertEqual("CH-002: updated note", update_action["new"]["note"])
+        self.assertEqual(["event:new_ref"], update_action["new"]["graph_refs"])
+
+    def test_write_ledger_domain_draft_add_actions_not_wrapped(self):
+        """add actions should not be wrapped with old/new."""
+        self.write_chapter(2)
+
+        self.manager.write_domain_draft(
+            "ledger",
+            "CH-002",
+            "chapters/chapter_2.md",
+            [self.ledger_add_action()],
+        )
+
+        draft_path = self.root / "planning" / "finalizations" / "CH-002" / "ledger_actions.json"
+        saved = json.loads(draft_path.read_text(encoding="utf-8"))
+        add_action = saved["actions"][0]
+        self.assertNotIn("old", add_action)
+        self.assertNotIn("new", add_action)
+        self.assertEqual("add", add_action["op"])
 
 
 if __name__ == "__main__":

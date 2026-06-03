@@ -1,8 +1,0 @@
-{
-  "id": 3,
-  "subject": "CH-001 终稿审定",
-  "context": "## 任务目标\n审定 CH-001 章节终稿，生成终稿元数据和相关动作文件。\n\n## 前置依赖\n等待 writer_agent 完成 `chapters/chapter_1.md` 章节正文后执行。\n\n## 审定内容\n1. 审阅章节正文质量\n2. 生成终稿元数据 `planning/finalizations/CH-001/finalization.json`\n3. 如有需要，生成账本动作 `planning/finalizations/CH-001/ledger_actions.json`\n4. 如有需要，生成角色卡动作 `planning/finalizations/CH-001/card_actions.json`\n5. 如有需要，生成图谱动作 `planning/finalizations/CH-001/graph_actions.json`\n\n## 验收标准\n1. 章节正文质量合格\n2. 终稿元数据完整\n3. 与章节大纲一致",
-  "status": "in_progress",
-  "owner": "finalize_agent",
-  "blockedBy": []
-}

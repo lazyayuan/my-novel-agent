@@ -12,8 +12,11 @@ from character_cards import update_character_cards
 from character_cards import validate_character_card_updates
 from novel_graph import NovelGraphStore
 from novel_ledgers import get_ledger_brief
+from novel_ledgers import locate_ledger
+from novel_ledgers import merge_exposure_policy
 from novel_ledgers import parse_chapter_id
 from novel_ledgers import update_ledgers
+from novel_ledgers import UPDATABLE_LEDGER_FIELDS
 from novel_ledgers import validate_ledger_updates
 
 
@@ -188,6 +191,11 @@ class ChapterFinalizationManager:
         spec = self._domain_spec(domain)
         chapter_id, path, _chapter_text, chapter_hash = self._chapter_metadata(chapter_id, chapter_path)
         actions = self._ensure_action_list(actions, spec["field"])
+
+        # Inject old/new for ledger update actions
+        if spec["label"] == "ledger":
+            actions = self._inject_ledger_old_new(actions)
+
         plan = self._load_plan_for_domain_write(chapter_id, path, chapter_hash)
 
         if summary:
@@ -544,6 +552,36 @@ class ChapterFinalizationManager:
             return store.update_graph(actions)
         finally:
             store.close()
+
+    def _inject_ledger_old_new(self, actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """For each ledger update action, wrap AI fields as 'new' and inject disk values as 'old'."""
+        result = []
+        for action in actions:
+            if action.get("op") != "update" or "old" in action:
+                result.append(action)
+                continue
+            ledger_id = action.get("id")
+            old: Dict[str, Any] = {}
+            try:
+                existing = locate_ledger(self.ledger_root, ledger_id)
+                if existing:
+                    old = {
+                        "title": existing.title,
+                        "note": existing.note,
+                        "graph_refs": list(existing.front_matter.get("graph_refs", [])),
+                        "linked": dict(existing.front_matter.get("linked", {})),
+                        "exposure_policy": merge_exposure_policy(existing.front_matter.get("exposure_policy")),
+                        "usage": list(existing.usage),
+                        "taboo": list(existing.taboo),
+                    }
+            except Exception:
+                pass  # old stays {} — apply will report stale
+            new_fields = {k: v for k, v in action.items() if k in UPDATABLE_LEDGER_FIELDS}
+            transformed = {k: v for k, v in action.items() if k not in UPDATABLE_LEDGER_FIELDS}
+            transformed["old"] = old
+            transformed["new"] = new_fields
+            result.append(transformed)
+        return result
 
     def _parse_finalizer_output(self, value: Dict[str, Any] | str) -> Dict[str, Any]:
         if isinstance(value, dict):

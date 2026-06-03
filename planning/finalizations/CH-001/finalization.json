@@ -1,0 +1,1306 @@
+{
+  "schema_version": 1,
+  "chapter_id": "CH-001",
+  "chapter_path": "chapters/chapter_1.md",
+  "chapter_hash": "d373a2c98ce9d20a297d9fb58cdf9ff4689bc29417f508cbf16ff4d9cbef61a0",
+  "summary": "CH-001建立了故事的基本设定：苏言穿越到二岛地牢，面板系统激活，情感缺失代价确立。创建了章节、场景、时间点、事件、角色、地点、概念、真相、信念、信息缺口、状态等节点，并建立了完整的关系网络。所有账本都通过link_ledger_ref关联到对应事件。",
+  "ledger_actions": [
+    {
+      "op": "add",
+      "ledger": "desire",
+      "title": "读者想知道苏言能否在地牢生存并理解面板系统",
+      "graph_refs": [
+        "EVT-001-06"
+      ],
+      "note": "CH-001：苏言穿越到地牢醒来，面板激活显示五个0%进度条，读者期待他如何生存并解开面板之谜。",
+      "linked": {
+        "characters": [
+          "char_su_yan"
+        ],
+        "events": [
+          "EVT-001-06"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      },
+      "usage": [
+        "后续章节可通过苏言观察地牢规则、尝试理解面板来推进。"
+      ],
+      "taboo": [
+        "不要在早期章节完全解释面板系统。"
+      ]
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "苏言穿越到这个世界的原因和方式",
+      "graph_refs": [
+        "EVT-001-01"
+      ],
+      "note": "CH-001：苏言记忆模糊，只记得意外身亡和一道白光，穿越原因不明。",
+      "linked": {
+        "characters": [
+          "char_su_yan"
+        ],
+        "events": [
+          "EVT-001-01"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      },
+      "usage": [
+        "后续可通过梦境、他人提及或线索逐步揭示。"
+      ]
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "面板系统的五个进度条代表什么",
+      "graph_refs": [
+        "EVT-001-06"
+      ],
+      "note": "CH-001：面板激活显示五个0%进度条，没有说明文字，含义不明。",
+      "linked": {
+        "characters": [
+          "char_su_yan"
+        ],
+        "events": [
+          "EVT-001-06"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      },
+      "usage": [
+        "后续章节可通过面板提示、情感解锁逐步揭示。"
+      ]
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "苏言能理解这个世界语言的原因",
+      "graph_refs": [
+        "EVT-001-03"
+      ],
+      "note": "CH-001：苏言听到陌生语言却能直接理解，原因不明。",
+      "linked": {
+        "characters": [
+          "char_su_yan"
+        ],
+        "events": [
+          "EVT-001-03"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      },
+      "usage": [
+        "后续可解释为穿越赠品或世界规则。"
+      ]
+    },
+    {
+      "op": "add",
+      "ledger": "cost",
+      "title": "绝对冷静的代价是情感缺失",
+      "graph_refs": [
+        "EVT-001-06"
+      ],
+      "note": "CH-001：面板显示苏言状态为'情感缺失'，这是他'绝对冷静'被动技能的代价。",
+      "linked": {
+        "characters": [
+          "char_su_yan"
+        ],
+        "events": [
+          "EVT-001-06"
+        ]
+      },
+      "usage": [
+        "后续情感解锁进度条将与此代价相关。"
+      ],
+      "taboo": [
+        "不要让苏言突然恢复所有情感。"
+      ]
+    }
+  ],
+  "card_actions": [
+    {
+      "op": "add",
+      "id": "char_su_yan",
+      "content": "---\nid: char_su_yan\nname: 苏言\naliases: []\n---\n\n# 苏言\n\n## 核心定位\n穿越者，23岁，父母双亡，福利院长大。意外身亡后穿越到九岛世界，获得面板系统。拥有被动技能\"绝对冷静\"，代价是丢失五种深层情感（心动、快乐、信任、保护欲、归属感），成为\"情感缺失\"的人。\n\n## 外在表现\n- 穿深色衣服，习惯性保持距离\n- 说话喜欢用数据、概率、评分来掩盖真实想法\n- 遇到无法解释的事，先接受再分析\n- 耳尖泛红是丢失情感时没能彻底带走的东西\n\n## 语言习惯\n- \"好麻烦。\"\n- \"概率上来说……\"\n- \"环境评分：X分（满分10分）。\"\n- \"我只是顺路，不是特意来找你。\"\n- \"……好吧，可能是有一点在意。\"\n\n## CH-001后的稳定状态\n- 身份：二岛地牢囚犯，原因不明\n- 能力：语言奇迹（能听懂这个世界语言，原因不明）\n- 面板：五个进度条，全部0%，含义不明\n- 状态：情感缺失（绝对冷静的代价）\n- 处境：需要更多信息，需要找到出去的方法，需要搞清楚面板是什么\n\n## 核心欲望\n搞清楚面板上五个进度条是什么，然后把它们全部拉满。\n\n## 真实需求\n找回五种情感，成为一个完整的人。\n\n## 写作要点\n- 他不是机器人，会吐槽、会说\"好麻烦\"、会用数据掩盖真实想法\n- 绝对冷静不是没有情绪，而是压制了五种深层情感\n- 耳尖泛红是唯一破绽，不要解释原因，只作为描写细节\n- 面板进度条是全书核心机制，不要过早揭示"
+    }
+  ],
+  "graph_actions": [
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Chapter",
+        "id": "CH-001",
+        "title": "第一章 · 醒来",
+        "order": 1,
+        "summary": "苏言在黑暗潮湿的地牢中醒来，发现自己穿越了。他观察环境、收集信息，面板系统激活显示五个0%进度条。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-01",
+        "chapter_id": "CH-001",
+        "order": 1,
+        "title": "苏醒",
+        "summary": "苏言从昏迷中醒来，发现自己躺在发霉的稻草上，周围是黑暗潮湿的地牢。他试图回忆穿越前的事——意外身亡——但记忆模糊。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-02",
+        "chapter_id": "CH-001",
+        "order": 2,
+        "title": "环境观察",
+        "summary": "苏言系统性地观察地牢环境：石壁、铁栅栏、稻草铺位、火把光源、水滴声、远处脚步声。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-03",
+        "chapter_id": "CH-001",
+        "order": 3,
+        "title": "语言奇迹",
+        "summary": "苏言听到隔壁囚室的囚犯用陌生语言交谈，却能奇迹般地直接理解意思。对话中提到'二云姬'和'世家'。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-04",
+        "chapter_id": "CH-001",
+        "order": 4,
+        "title": "囚犯群像",
+        "summary": "苏言观察同囚室的其他囚犯：老油条、新手、沉默者、壮汉。年轻囚犯主动搭话，苏言用'概率上来说'回应。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-05",
+        "chapter_id": "CH-001",
+        "order": 5,
+        "title": "信息收集",
+        "summary": "苏言从年轻囚犯口中收集信息：这里是二岛地牢，二云姬叫沈怀瑾，以律法治岛，世家是九岛真正的掌控者。老囚犯警告'别问太多'。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Scene",
+        "id": "SCN-001-06",
+        "chapter_id": "CH-001",
+        "order": 6,
+        "title": "面板激活",
+        "summary": "深夜，苏言视野中浮现半透明界面，显示五个0%进度条。面板文字提示'系统激活''情感缺失'。苏言接受现实，等待天亮。",
+        "pov_character_id": "char_su_yan",
+        "location_id": "loc_second_island_dungeon",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Timeline",
+        "id": "TL-MAIN",
+        "title": "主时间线",
+        "description": "故事的主时间线",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-01",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "early_morning",
+        "precision": "day_part",
+        "display": "2003年4月1日凌晨",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-01",
+        "local_order": 1,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-02",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "morning",
+        "precision": "day_part",
+        "display": "2003年4月1日上午",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-02",
+        "local_order": 2,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-03",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "morning",
+        "precision": "day_part",
+        "display": "2003年4月1日上午",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-03",
+        "local_order": 3,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-04",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "afternoon",
+        "precision": "day_part",
+        "display": "2003年4月1日下午",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-04",
+        "local_order": 4,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-05",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "evening",
+        "precision": "day_part",
+        "display": "2003年4月1日傍晚",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-05",
+        "local_order": 5,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "TimePoint",
+        "id": "TP-001-06",
+        "timeline_id": "TL-MAIN",
+        "calendar_date": "2003-04-01",
+        "day_part": "night",
+        "precision": "day_part",
+        "display": "2003年4月1日深夜",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-06",
+        "local_order": 6,
+        "certainty": "estimated",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-01",
+        "type": "awakening",
+        "title": "苏言在地牢中醒来",
+        "summary": "苏言从昏迷中醒来，发现自己穿越到黑暗潮湿的地牢，记忆模糊，只记得意外身亡和一道白光。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-01",
+        "order": 1,
+        "importance": 8,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-01",
+        "source_quote": "好麻烦。穿越到什么地方不好，偏偏是地牢。",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-02",
+        "type": "observation",
+        "title": "苏言观察地牢环境",
+        "summary": "苏言系统性地观察地牢环境，用数据评分系统评估环境质量。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-02",
+        "order": 2,
+        "importance": 5,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-02",
+        "source_quote": "环境评分：2分（满分10分）。",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-03",
+        "type": "revelation",
+        "title": "语言奇迹发生",
+        "summary": "苏言听到陌生语言却能直接理解意思，囚犯对话中提到'二云姬'和'世家'。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-03",
+        "order": 3,
+        "importance": 7,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-03",
+        "source_quote": "语言不通但能理解。穿越标配？还是这个世界的规则？",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-04",
+        "type": "interaction",
+        "title": "苏言与囚犯互动",
+        "summary": "苏言观察同囚室囚犯，年轻囚犯搭话，苏言用概率论回应，展现'怪人'印象。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-04",
+        "order": 4,
+        "importance": 4,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-04",
+        "source_quote": "概率上来说，两种都有可能。但我倾向于前者——我平时不喝酒。",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-05",
+        "type": "information_gathering",
+        "title": "苏言收集世界观信息",
+        "summary": "苏言从年轻囚犯口中收集到关键信息：二岛、二云姬沈怀瑾、律法治岛、世家权力结构。老囚犯警告'别问太多'。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-05",
+        "order": 5,
+        "importance": 6,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-05",
+        "source_quote": "知道得越多，出去得越晚。",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Event",
+        "id": "EVT-001-06",
+        "type": "system_activation",
+        "title": "面板系统激活",
+        "summary": "深夜，苏言视野中浮现半透明面板，显示五个0%进度条。面板提示'系统激活''情感缺失'。苏言接受现实。",
+        "chapter_id": "CH-001",
+        "scene_id": "SCN-001-06",
+        "order": 6,
+        "importance": 9,
+        "is_confirmed": true,
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-06",
+        "source_quote": "面板？进度条？穿越小说标配？……好麻烦。",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Character",
+        "id": "char_su_yan",
+        "name": "苏言",
+        "aliases": [],
+        "summary": "穿越者，23岁，父母双亡，福利院长大。拥有'绝对冷静'被动技能，代价是情感缺失。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Location",
+        "id": "loc_second_island_dungeon",
+        "name": "二岛地牢",
+        "aliases": [
+          "地牢"
+        ],
+        "summary": "二岛行政体系下的拘留设施，关押违反律法的底层人。环境恶劣，管理效率低下。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Concept",
+        "id": "CONCEPT_PANEL_SYSTEM",
+        "name": "面板系统",
+        "summary": "苏言穿越后获得的系统，显示五个未知进度条，全部0%，含义不明。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Concept",
+        "id": "CONCEPT_ABSOLUTE_CALM",
+        "name": "绝对冷静",
+        "summary": "苏言穿越时获得的被动技能，压制五种深层情感，代价是情感缺失。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Concept",
+        "id": "CONCEPT_EMOTIONAL_DEFICIENCY",
+        "name": "情感缺失",
+        "summary": "绝对冷静的代价，苏言丢失了心动、快乐、信任、保护欲、归属感五种深层情感。",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Truth",
+        "id": "TRUTH-001-01",
+        "summary": "苏言穿越到了九岛世界，身份是二岛地牢囚犯。",
+        "truth_type": "identity_reveal",
+        "established_chapter": "CH-001",
+        "established_event": "EVT-001-01",
+        "is_active": true,
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-01",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-01",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Truth",
+        "id": "TRUTH-001-02",
+        "summary": "苏言能理解这个世界的语言，原因不明。",
+        "truth_type": "ability_reveal",
+        "established_chapter": "CH-001",
+        "established_event": "EVT-001-03",
+        "is_active": true,
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-03",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-03",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_node",
+      "node": {
+        "kind": "Truth",
+        "id": "TRUTH-001-03",
+        "summary": "面板系统激活，显示五个0%进度条，提示'情感缺失'。",
+        "truth_type": "system_activation",
+        "established_chapter": "CH-001",
+        "established_event": "EVT-001-06",
+        "is_active": true,
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-06",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-06",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "record_belief",
+      "holder_id": "char_su_yan",
+      "belief": {
+        "id": "BELIEF-001-01",
+        "summary": "苏言相信自己穿越了，但不知道原因和方式。",
+        "holder_id": "char_su_yan",
+        "is_active": true,
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-01",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-01",
+        "source_quote": "穿越到什么地方不好，偏偏是地牢。",
+        "confidence": 0.9
+      },
+      "source_event_id": "EVT-001-01",
+      "about_ids": [
+        "TRUTH-001-01"
+      ]
+    },
+    {
+      "op": "record_belief",
+      "holder_id": "char_su_yan",
+      "belief": {
+        "id": "BELIEF-001-02",
+        "summary": "苏言相信面板系统的五个进度条很重要，但不知道具体含义。",
+        "holder_id": "char_su_yan",
+        "is_active": true,
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-06",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-06",
+        "source_quote": "五个进度条，全部0%，没有任何说明。这是要我做什么？",
+        "confidence": 0.8
+      },
+      "source_event_id": "EVT-001-06",
+      "about_ids": [
+        "CONCEPT_PANEL_SYSTEM"
+      ]
+    },
+    {
+      "op": "record_info_gap",
+      "info_gap": {
+        "id": "INFOGAP-001-01",
+        "question": "苏言穿越到这个世界的原因和方式是什么？",
+        "status": "active",
+        "created_chapter": "CH-001",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-01",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      },
+      "truth_ids": [
+        "TRUTH-001-01"
+      ],
+      "visible_to": [
+        "char_su_yan"
+      ],
+      "created_by": "EVT-001-01",
+      "used_by": [
+        "EVT-001-01"
+      ]
+    },
+    {
+      "op": "record_info_gap",
+      "info_gap": {
+        "id": "INFOGAP-001-02",
+        "question": "面板系统的五个进度条代表什么？",
+        "status": "active",
+        "created_chapter": "CH-001",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-06",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      },
+      "truth_ids": [
+        "TRUTH-001-03"
+      ],
+      "visible_to": [
+        "char_su_yan"
+      ],
+      "created_by": "EVT-001-06",
+      "used_by": [
+        "EVT-001-06"
+      ]
+    },
+    {
+      "op": "record_info_gap",
+      "info_gap": {
+        "id": "INFOGAP-001-03",
+        "question": "苏言能理解这个世界语言的原因是什么？",
+        "status": "active",
+        "created_chapter": "CH-001",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-03",
+        "source_chapter": "CH-001",
+        "confidence": 0.9
+      },
+      "truth_ids": [
+        "TRUTH-001-02"
+      ],
+      "visible_to": [
+        "char_su_yan"
+      ],
+      "created_by": "EVT-001-03",
+      "used_by": [
+        "EVT-001-03"
+      ]
+    },
+    {
+      "op": "replace_current_state",
+      "subject_id": "char_su_yan",
+      "subject_kind": "Character",
+      "state": {
+        "id": "STATE-001-01",
+        "type": "current_location",
+        "subject_id": "char_su_yan",
+        "value": "二岛地牢",
+        "valid_from_chapter": "CH-001",
+        "valid_from_event": "EVT-001-01",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-01",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-01",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "replace_current_state",
+      "subject_id": "char_su_yan",
+      "subject_kind": "Character",
+      "state": {
+        "id": "STATE-001-02",
+        "type": "identity",
+        "subject_id": "char_su_yan",
+        "value": "穿越者，二岛地牢囚犯",
+        "valid_from_chapter": "CH-001",
+        "valid_from_event": "EVT-001-01",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-01",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-01",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "replace_current_state",
+      "subject_id": "char_su_yan",
+      "subject_kind": "Character",
+      "state": {
+        "id": "STATE-001-03",
+        "type": "emotional_state",
+        "subject_id": "char_su_yan",
+        "value": "情感缺失（绝对冷静代价）",
+        "valid_from_chapter": "CH-001",
+        "valid_from_event": "EVT-001-06",
+        "asserted_at_chapter": "CH-001",
+        "asserted_by_event": "EVT-001-06",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "source_scene": "SCN-001-06",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "link_ledger_ref",
+      "event_id": "EVT-001-01",
+      "relationship": "CREATES_LEDGER",
+      "ledger": {
+        "id": "DES-001",
+        "ledger_type": "desire",
+        "title": "读者想知道苏言能否在地牢生存并理解面板系统",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "link_ledger_ref",
+      "event_id": "EVT-001-01",
+      "relationship": "CREATES_LEDGER",
+      "ledger": {
+        "id": "INFO-001",
+        "ledger_type": "info_gap",
+        "title": "苏言穿越到这个世界的原因和方式",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "link_ledger_ref",
+      "event_id": "EVT-001-06",
+      "relationship": "CREATES_LEDGER",
+      "ledger": {
+        "id": "INFO-002",
+        "ledger_type": "info_gap",
+        "title": "面板系统的五个进度条代表什么",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "link_ledger_ref",
+      "event_id": "EVT-001-03",
+      "relationship": "CREATES_LEDGER",
+      "ledger": {
+        "id": "INFO-003",
+        "ledger_type": "info_gap",
+        "title": "苏言能理解这个世界语言的原因",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "link_ledger_ref",
+      "event_id": "EVT-001-06",
+      "relationship": "CREATES_LEDGER",
+      "ledger": {
+        "id": "COST-001",
+        "ledger_type": "cost",
+        "title": "绝对冷静的代价是情感缺失",
+        "status": "active",
+        "source_chapter": "CH-001",
+        "confidence": 1.0
+      }
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-01",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-02",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-03",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-04",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-05",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "CH-001",
+      "to_id": "SCN-001-06",
+      "type": "HAS_SCENE"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-01",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-02",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-03",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-04",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-05",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TL-MAIN",
+      "to_id": "TP-001-06",
+      "type": "HAS_TIMEPOINT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-01",
+      "to_id": "TP-001-01",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-02",
+      "to_id": "TP-001-02",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-03",
+      "to_id": "TP-001-03",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-04",
+      "to_id": "TP-001-04",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-05",
+      "to_id": "TP-001-05",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-06",
+      "to_id": "TP-001-06",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-01",
+      "to_id": "EVT-001-01",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-02",
+      "to_id": "EVT-001-02",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-03",
+      "to_id": "EVT-001-03",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-04",
+      "to_id": "EVT-001-04",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-05",
+      "to_id": "EVT-001-05",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "SCN-001-06",
+      "to_id": "EVT-001-06",
+      "type": "HAS_EVENT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-01",
+      "to_id": "TP-001-01",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-02",
+      "to_id": "TP-001-02",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-03",
+      "to_id": "TP-001-03",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-04",
+      "to_id": "TP-001-04",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-05",
+      "to_id": "TP-001-05",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "TP-001-06",
+      "type": "AT_TIME"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-01",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-02",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-03",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-04",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-05",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "char_su_yan",
+      "type": "INVOLVES"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-01",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-02",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-03",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-04",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-05",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "loc_second_island_dungeon",
+      "type": "OCCURS_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "CONCEPT_PANEL_SYSTEM",
+      "type": "MENTIONS"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "CONCEPT_ABSOLUTE_CALM",
+      "type": "MENTIONS"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "EVT-001-06",
+      "to_id": "CONCEPT_EMOTIONAL_DEFICIENCY",
+      "type": "MENTIONS"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TRUTH-001-01",
+      "to_id": "TP-001-01",
+      "type": "ESTABLISHED_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TRUTH-001-02",
+      "to_id": "TP-001-03",
+      "type": "ESTABLISHED_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "TRUTH-001-03",
+      "to_id": "TP-001-06",
+      "type": "ESTABLISHED_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "BELIEF-001-01",
+      "to_id": "TP-001-01",
+      "type": "FORMED_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "BELIEF-001-02",
+      "to_id": "TP-001-06",
+      "type": "FORMED_AT"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "STATE-001-01",
+      "to_id": "TP-001-01",
+      "type": "VALID_FROM"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "STATE-001-02",
+      "to_id": "TP-001-01",
+      "type": "VALID_FROM"
+    },
+    {
+      "op": "upsert_relationship",
+      "from_id": "STATE-001-03",
+      "to_id": "TP-001-06",
+      "type": "VALID_FROM"
+    }
+  ],
+  "warnings": [
+    "这是第一章，所有账本都是新增。后续章节需要逐步推进这些账本，不要过早揭示答案。",
+    "面板系统的五个进度条对应五种情感（心动、快乐、信任、保护欲、归属感），但本章不应揭示，应保持悬念。",
+    "苏言的面板系统细节（五种情感对应）不应在角色卡中完全揭示，保持悬念。",
+    "绝对冷静的详细机制（压制五种情感）可在角色卡中说明，但具体解锁方式应留给剧情发展。",
+    "CH-001是第一章，所有节点都是新建。时间点使用估计日期2003-04-01，实际日期可能需要根据后续章节调整。",
+    "面板系统的五个进度条对应五种情感（心动、快乐、信任、保护欲、归属感），但本章不应揭示，图谱中只记录面板激活的事实，不记录具体对应关系。",
+    "语言奇迹的原因是信息缺口INFOGAP-001-03，不要在图谱中提前揭示。",
+    "苏言的'绝对冷静'被动技能是穿越赠品，具体机制留给后续剧情发展。"
+  ],
+  "validation": {
+    "ledger": {
+      "ok": true,
+      "planned": [
+        "add:DES-001",
+        "add:INFO-001",
+        "add:INFO-002",
+        "add:INFO-003",
+        "add:COST-001"
+      ],
+      "created_ids": {
+        "0": "DES-001",
+        "1": "INFO-001",
+        "2": "INFO-002",
+        "3": "INFO-003",
+        "4": "COST-001"
+      },
+      "warnings": [],
+      "errors": []
+    },
+    "cards": {
+      "ok": true,
+      "planned": [
+        "add:char_su_yan"
+      ],
+      "created_ids": {
+        "0": "char_su_yan"
+      },
+      "warnings": [],
+      "errors": []
+    },
+    "graph": {
+      "ok": true,
+      "planned": [
+        "upsert_node:CH-001",
+        "upsert_node:SCN-001-01",
+        "upsert_node:SCN-001-02",
+        "upsert_node:SCN-001-03",
+        "upsert_node:SCN-001-04",
+        "upsert_node:SCN-001-05",
+        "upsert_node:SCN-001-06",
+        "upsert_node:TL-MAIN",
+        "upsert_node:TP-001-01",
+        "upsert_node:TP-001-02",
+        "upsert_node:TP-001-03",
+        "upsert_node:TP-001-04",
+        "upsert_node:TP-001-05",
+        "upsert_node:TP-001-06",
+        "upsert_node:EVT-001-01",
+        "upsert_node:EVT-001-02",
+        "upsert_node:EVT-001-03",
+        "upsert_node:EVT-001-04",
+        "upsert_node:EVT-001-05",
+        "upsert_node:EVT-001-06",
+        "upsert_node:char_su_yan",
+        "upsert_node:loc_second_island_dungeon",
+        "upsert_node:CONCEPT_PANEL_SYSTEM",
+        "upsert_node:CONCEPT_ABSOLUTE_CALM",
+        "upsert_node:CONCEPT_EMOTIONAL_DEFICIENCY",
+        "upsert_node:TRUTH-001-01",
+        "upsert_node:TRUTH-001-02",
+        "upsert_node:TRUTH-001-03",
+        "record_belief:BELIEF-001-01",
+        "record_belief:BELIEF-001-02",
+        "record_info_gap:INFOGAP-001-01",
+        "record_info_gap:INFOGAP-001-02",
+        "record_info_gap:INFOGAP-001-03",
+        "replace_current_state:STATE-001-01",
+        "replace_current_state:STATE-001-02",
+        "replace_current_state:STATE-001-03",
+        "link_ledger_ref:DES-001",
+        "link_ledger_ref:INFO-001",
+        "link_ledger_ref:INFO-002",
+        "link_ledger_ref:INFO-003",
+        "link_ledger_ref:COST-001",
+        "upsert_relationship:CH-001->SCN-001-01",
+        "upsert_relationship:CH-001->SCN-001-02",
+        "upsert_relationship:CH-001->SCN-001-03",
+        "upsert_relationship:CH-001->SCN-001-04",
+        "upsert_relationship:CH-001->SCN-001-05",
+        "upsert_relationship:CH-001->SCN-001-06",
+        "upsert_relationship:TL-MAIN->TP-001-01",
+        "upsert_relationship:TL-MAIN->TP-001-02",
+        "upsert_relationship:TL-MAIN->TP-001-03",
+        "upsert_relationship:TL-MAIN->TP-001-04",
+        "upsert_relationship:TL-MAIN->TP-001-05",
+        "upsert_relationship:TL-MAIN->TP-001-06",
+        "upsert_relationship:SCN-001-01->TP-001-01",
+        "upsert_relationship:SCN-001-02->TP-001-02",
+        "upsert_relationship:SCN-001-03->TP-001-03",
+        "upsert_relationship:SCN-001-04->TP-001-04",
+        "upsert_relationship:SCN-001-05->TP-001-05",
+        "upsert_relationship:SCN-001-06->TP-001-06",
+        "upsert_relationship:SCN-001-01->EVT-001-01",
+        "upsert_relationship:SCN-001-02->EVT-001-02",
+        "upsert_relationship:SCN-001-03->EVT-001-03",
+        "upsert_relationship:SCN-001-04->EVT-001-04",
+        "upsert_relationship:SCN-001-05->EVT-001-05",
+        "upsert_relationship:SCN-001-06->EVT-001-06",
+        "upsert_relationship:EVT-001-01->TP-001-01",
+        "upsert_relationship:EVT-001-02->TP-001-02",
+        "upsert_relationship:EVT-001-03->TP-001-03",
+        "upsert_relationship:EVT-001-04->TP-001-04",
+        "upsert_relationship:EVT-001-05->TP-001-05",
+        "upsert_relationship:EVT-001-06->TP-001-06",
+        "upsert_relationship:EVT-001-01->char_su_yan",
+        "upsert_relationship:EVT-001-02->char_su_yan",
+        "upsert_relationship:EVT-001-03->char_su_yan",
+        "upsert_relationship:EVT-001-04->char_su_yan",
+        "upsert_relationship:EVT-001-05->char_su_yan",
+        "upsert_relationship:EVT-001-06->char_su_yan",
+        "upsert_relationship:EVT-001-01->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-02->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-03->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-04->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-05->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-06->loc_second_island_dungeon",
+        "upsert_relationship:EVT-001-06->CONCEPT_PANEL_SYSTEM",
+        "upsert_relationship:EVT-001-06->CONCEPT_ABSOLUTE_CALM",
+        "upsert_relationship:EVT-001-06->CONCEPT_EMOTIONAL_DEFICIENCY",
+        "upsert_relationship:TRUTH-001-01->TP-001-01",
+        "upsert_relationship:TRUTH-001-02->TP-001-03",
+        "upsert_relationship:TRUTH-001-03->TP-001-06",
+        "upsert_relationship:BELIEF-001-01->TP-001-01",
+        "upsert_relationship:BELIEF-001-02->TP-001-06",
+        "upsert_relationship:STATE-001-01->TP-001-01",
+        "upsert_relationship:STATE-001-02->TP-001-01",
+        "upsert_relationship:STATE-001-03->TP-001-06"
+      ],
+      "warnings": [
+        "TRUTH-001-01 missing source_quote",
+        "TRUTH-001-02 missing source_quote",
+        "TRUTH-001-03 missing source_quote",
+        "INFOGAP-001-01 missing source_quote",
+        "INFOGAP-001-02 missing source_quote",
+        "INFOGAP-001-03 missing source_quote",
+        "STATE-001-01 missing source_quote",
+        "STATE-001-02 missing source_quote",
+        "STATE-001-03 missing source_quote"
+      ],
+      "errors": []
+    }
+  },
+  "ledger_status": "draft",
+  "card_status": "draft",
+  "graph_status": "draft",
+  "status": "draft",
+  "created_at": "2026-06-03T05:44:41Z",
+  "updated_at": "2026-06-03T05:48:33Z"
+}

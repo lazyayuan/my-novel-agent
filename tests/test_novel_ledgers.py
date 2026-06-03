@@ -187,6 +187,120 @@ class NovelLedgerTests(unittest.TestCase):
         self.assertTrue(any("concrete cost payment" in warning for warning in cost_result["warnings"]))
         self.assertTrue(any("should usually create a new related ledger" in warning for warning in info_result["warnings"]))
 
+    def test_update_with_old_new_matching_fields_succeeds(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Original Title")
+
+        result = update_ledgers(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": desire_id,
+                    "old": {"title": "Original Title", "note": "seed Original Title"},
+                    "new": {"note": "CH-002: updated note"},
+                }
+            ],
+        )
+
+        self.assertTrue(result["ok"], result)
+        desire = locate_ledger(self.root, desire_id)
+        self.assertEqual("CH-002: updated note", desire.note)
+
+    def test_update_with_old_new_mismatching_note_rejects(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Original Title")
+
+        result = update_ledgers(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": desire_id,
+                    "old": {"note": "stale note that does not match disk"},
+                    "new": {"note": "CH-002: updated note"},
+                }
+            ],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("stale", result["errors"][0].lower())
+
+    def test_update_with_old_new_mismatching_title_rejects(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Original Title")
+
+        result = update_ledgers(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": desire_id,
+                    "old": {"title": "Wrong Title", "note": "seed Original Title"},
+                    "new": {"note": "CH-002: updated note"},
+                }
+            ],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("stale", result["errors"][0].lower())
+        self.assertIn("title", result["errors"][0].lower())
+
+    def test_update_with_empty_old_rejects(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Original Title")
+
+        result = update_ledgers(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": desire_id,
+                    "old": {},
+                    "new": {"note": "CH-002: updated note"},
+                }
+            ],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("stale", result["errors"][0].lower())
+
+    def test_update_legacy_format_without_old_new_still_works(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Legacy Title")
+
+        result = update_ledgers(
+            self.root,
+            "CH-002",
+            [{"op": "update", "id": desire_id, "note": "CH-002: legacy update"}],
+        )
+
+        self.assertTrue(result["ok"], result)
+        desire = locate_ledger(self.root, desire_id)
+        self.assertEqual("CH-002: legacy update", desire.note)
+
+    def test_update_old_new_preserves_unmentioned_fields(self):
+        desire_id = self.add_ledger("CH-001", "desire", "Title")
+        # Add initial usage
+        update_ledgers(self.root, "CH-002", [{"op": "update", "id": desire_id, "note": "touch", "usage": ["use A"]}])
+
+        result = update_ledgers(
+            self.root,
+            "CH-003",
+            [
+                {
+                    "op": "update",
+                    "id": desire_id,
+                    "old": {"note": "touch", "usage": ["use A"]},
+                    "new": {"note": "CH-003: only note changed"},
+                }
+            ],
+        )
+
+        self.assertTrue(result["ok"], result)
+        desire = locate_ledger(self.root, desire_id)
+        self.assertEqual("CH-003: only note changed", desire.note)
+        self.assertEqual(["use A"], desire.usage)
+
 
 if __name__ == "__main__":
     unittest.main()

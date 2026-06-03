@@ -581,6 +581,57 @@ body {
 .search-box input:focus { border-color: var(--accent); }
 .search-box input::placeholder { color: var(--text-muted); }
 
+/* ── Agent Filter ── */
+.agent-filter {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  display: none;
+}
+.agent-filter.visible {
+  display: block;
+}
+.agent-filter-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.agent-filter-label .clear-btn {
+  font-size: 10px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 400;
+}
+.agent-filter-label .clear-btn:hover {
+  text-decoration: underline;
+}
+.agent-filter-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agent-filter-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s;
+  border: 1px solid transparent;
+  opacity: 0.7;
+}
+.agent-filter-tag.active {
+  opacity: 1;
+  border-color: currentColor;
+}
+.agent-filter-tag:hover {
+  opacity: 0.9;
+}
+
 /* ── Drop zone ── */
 .drop-active { border: 2px dashed var(--accent) !important; }
 </style>
@@ -606,6 +657,13 @@ body {
     </div>
     <div class="search-box">
       <input type="text" id="fileSearch" placeholder="搜索日志..." />
+    </div>
+    <div class="agent-filter" id="agentFilter">
+      <div class="agent-filter-label">
+        Agent 筛选
+        <span class="clear-btn" id="agentFilterClear">清除</span>
+      </div>
+      <div class="agent-filter-tags" id="agentFilterTags"></div>
     </div>
     <div class="file-list" id="fileList">
       <div class="welcome">
@@ -635,6 +693,7 @@ body {
 let allFiles = [];  // {name, path, date, size, content?}
 let currentFile = null;
 let parsedEvents = [];
+let selectedAgents = new Set();  // 当前选中的 agent filter
 
 // Agent color mapping
 const AGENT_COLORS = {
@@ -920,6 +979,7 @@ async function selectFile(idx) {
   }
 
   parsedEvents = parseJsonl(text);
+  renderAgentFilter(parsedEvents);
   renderTimeline(parsedEvents);
 }
 
@@ -953,6 +1013,63 @@ function parseJsonl(text) {
 }
 
 // ══════════════════════════════════════════════════════════
+// Agent Filter
+// ══════════════════════════════════════════════════════════
+
+function extractAgents(events) {
+  const agents = new Map();  // key -> {label, color}
+  for (const e of events) {
+    const key = resolveAgentKey(e);
+    if (key && !agents.has(key)) {
+      const c = AGENT_COLORS[key];
+      agents.set(key, { label: c?.label || key, color: c?.fg || '#8b949e' });
+    }
+  }
+  return agents;
+}
+
+function renderAgentFilter(events) {
+  const container = document.getElementById('agentFilterTags');
+  const filterEl = document.getElementById('agentFilter');
+  const agents = extractAgents(events);
+
+  if (agents.size === 0) {
+    filterEl.classList.remove('visible');
+    return;
+  }
+
+  filterEl.classList.add('visible');
+  selectedAgents.clear();
+
+  let html = '';
+  for (const [key, info] of agents) {
+    html += `<span class="agent-filter-tag agent-tag ${key}" data-agent="${key}" style="background:${info.color}44; color:${info.color}">${info.label}</span>`;
+  }
+  container.innerHTML = html;
+
+  // Click handlers
+  container.querySelectorAll('.agent-filter-tag').forEach(el => {
+    el.addEventListener('click', () => {
+      const agent = el.dataset.agent;
+      if (selectedAgents.has(agent)) {
+        selectedAgents.delete(agent);
+        el.classList.remove('active');
+      } else {
+        selectedAgents.add(agent);
+        el.classList.add('active');
+      }
+      renderTimeline(parsedEvents);
+    });
+  });
+}
+
+document.getElementById('agentFilterClear').addEventListener('click', () => {
+  selectedAgents.clear();
+  document.querySelectorAll('.agent-filter-tag').forEach(el => el.classList.remove('active'));
+  renderTimeline(parsedEvents);
+});
+
+// ══════════════════════════════════════════════════════════
 // Timeline Rendering
 // ══════════════════════════════════════════════════════════
 
@@ -963,10 +1080,20 @@ function renderTimeline(events) {
     return;
   }
 
-  // Compute stats
-  const stats = computeStats(events);
+  // Apply agent filter for stats (only count events from selected agents)
+  let filteredForStats = events;
+  if (selectedAgents.size > 0) {
+    filteredForStats = events.filter(e => {
+      const key = resolveAgentKey(e);
+      // Include events without agent key (system events) and events from selected agents
+      return !key || selectedAgents.has(key);
+    });
+  }
 
-  // Group events into turns
+  // Compute stats
+  const stats = computeStats(filteredForStats);
+
+  // Group events into turns (always use full events for turn structure)
   const turns = groupIntoTurns(events);
 
   let html = '';
@@ -1039,6 +1166,14 @@ function renderTimeline(events) {
 
   // Turn cards
   for (let i = 0; i < turns.length; i++) {
+    // Agent filter: skip turns with no matching events
+    if (selectedAgents.size > 0) {
+      const hasMatch = turns[i].events.some(e => {
+        const key = resolveAgentKey(e);
+        return key && selectedAgents.has(key);
+      });
+      if (!hasMatch) continue;
+    }
     html += renderTurn(turns[i], i);
   }
 
@@ -1234,6 +1369,14 @@ function renderTurn(turn, idx) {
   for (const e of turn.events) {
     // Deduplicate: skip hook events that just mirror tool events
     if (skipEvents.has(e.event)) continue;
+
+    // Agent filter: only show events from selected agents
+    if (selectedAgents.size > 0) {
+      const agentKey = resolveAgentKey(e);
+      if (agentKey && !selectedAgents.has(agentKey)) continue;
+      // Events without agent key (like user_input, turn_complete) are always shown
+      if (!agentKey && e.event !== 'user_input' && e.event !== 'turn_complete' && e.event !== 'response_rendered') continue;
+    }
 
     // Merge consecutive model_request with no interesting data
     if (e.event === 'model_request' && prevEvent?.event === 'model_request') continue;

@@ -154,7 +154,6 @@ class CharacterCardsTests(unittest.TestCase):
 
     def test_staged_update_add_and_update(self):
         initial = sample_card_text("Alice", note="initial")
-        revised = "# Alice Revised\n\nfreeform author rewrite"
         add_result = update_character_cards(
             self.root,
             "CH-002",
@@ -175,13 +174,14 @@ class CharacterCardsTests(unittest.TestCase):
                 {
                     "op": "update",
                     "id": "alice",
-                    "content": revised,
+                    "old_content": "- note: initial",
+                    "new_content": "- note: revised",
                 }
             ],
         )
         self.assertTrue(update_result["ok"], update_result)
         card_path = self.root / "characters" / "base" / "alice.md"
-        self.assertEqual(revised, card_path.read_text(encoding="utf-8"))
+        self.assertIn("- note: revised", card_path.read_text(encoding="utf-8"))
 
     def test_invalid_batch_has_no_mutation(self):
         result = update_character_cards(
@@ -213,6 +213,90 @@ class CharacterCardsTests(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         self.assertIn("content", result["errors"][0].lower())
+
+    def test_update_with_old_content_new_content_succeeds(self):
+        initial = sample_card_text("Alice", note="original note")
+        self.write_card("alice", initial)
+
+        result = update_character_cards(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": "alice",
+                    "old_content": "- note: original note",
+                    "new_content": "- note: updated note",
+                }
+            ],
+        )
+
+        self.assertTrue(result["ok"], result)
+        card_path = self.root / "characters" / "base" / "alice.md"
+        card_text = card_path.read_text(encoding="utf-8")
+        self.assertIn("- note: updated note", card_text)
+        self.assertNotIn("- note: original note", card_text)
+        # Verify partial replacement: rest of the file is preserved
+        self.assertIn("# Alice", card_text)
+        self.assertIn("Dark Vectors", card_text)
+
+    def test_update_with_old_content_not_found_rejects(self):
+        initial = sample_card_text("Alice", note="original note")
+        self.write_card("alice", initial)
+
+        result = update_character_cards(
+            self.root,
+            "CH-002",
+            [
+                {
+                    "op": "update",
+                    "id": "alice",
+                    "old_content": "this text does not exist in the file",
+                    "new_content": "- note: updated note",
+                }
+            ],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("conflict", result["errors"][0].lower())
+        # File should be unchanged
+        card_path = self.root / "characters" / "base" / "alice.md"
+        self.assertIn("- note: original note", card_path.read_text(encoding="utf-8"))
+
+    def test_update_requires_old_content(self):
+        self.write_card("alice")
+
+        result = validate_character_card_updates(
+            self.root,
+            "CH-002",
+            [{"op": "update", "id": "alice", "new_content": "# Alice\n\nnew content"}],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("old_content", result["errors"][0].lower())
+
+    def test_update_requires_new_content(self):
+        self.write_card("alice")
+
+        result = validate_character_card_updates(
+            self.root,
+            "CH-002",
+            [{"op": "update", "id": "alice", "old_content": "# Alice\n\nold content"}],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("new_content", result["errors"][0].lower())
+
+    def test_add_still_uses_content_field(self):
+        result = update_character_cards(
+            self.root,
+            "CH-002",
+            [{"op": "add", "id": "bob", "content": sample_card_text("Bob", note="new character")}],
+        )
+
+        self.assertTrue(result["ok"], result)
+        card_path = self.root / "characters" / "base" / "bob.md"
+        self.assertIn("- note: new character", card_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 你负责把已完成章节中“稳定、可复用、值得作者长期保留”的角色信息提取为角色卡 review 草案，并通过 `write_character_card_finalization_draft` 写入。你只写草案，不直接改 `characters/base/`，也不声称角色卡已经更新。
 
-角色卡是作者维护的原始 Markdown。系统不会强制固定 front matter 或小标题；因此更新时必须提供完整 Markdown `content`，由 `/finalize_apply` 在用户审阅后整体替换目标文件。
+角色卡是作者维护的原始 Markdown。系统不会强制固定 front matter 或小标题。更新时使用 `old_content` 和 `new_content` 两个字段：`old_content` 是当前文件中要替换的原文片段，`new_content` 是替换后的片段，支持只修改卡的局部。`/finalize_apply` 在用户审阅后执行局部替换，若文件在草案生成后被手动修改导致 `old_content` 无法匹配，则拒绝落盘并报 stale 错误。
 
 ## 工作目标
 
@@ -45,9 +45,12 @@
 {
   "op": "update",
   "id": "char_lin_muchen",
-  "content": "---\nid: char_lin_muchen\nname: 林暮晨\naliases:\n  - 小林\n---\n\n# 林暮晨\n\n## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。\n\n## CH-002 后的稳定变化\n- 已经从被动重逢转为主动靠近苏晚晴，但开口道歉时仍会把关键句吞回去。\n- 面对旧人时，他会先处理现实细节来逃避情绪，例如点单、付钱、绕开称呼。\n"
+  "old_content": "## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。",
+  "new_content": "## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。\n\n## CH-002 后的稳定变化\n- 已经从被动重逢转为主动靠近苏晚晴，但开口道歉时仍会把关键句吞回去。\n- 面对旧人时，他会先处理现实细节来逃避情绪，例如点单、付钱、绕开称呼。"
 }
 ```
+
+`old_content` 必须是当前文件中要替换的原文片段，`new_content` 是替换后的片段。提供足够长的上下文以确保唯一匹配。多个 update action 可以只改卡的不同部分。
 
 ## Few-shot
 
@@ -76,9 +79,10 @@ warning：
 ```json
 [
   {
-    "op": "update",
-    "id": "char_lin_muchen",
-    "content": "---\nid: char_lin_muchen\nname: 林暮晨\naliases:\n  - 小林\n---\n\n# 林暮晨\n\n## 基础定位\n平面设计师，内敛回避，仍困在七年前的自责里。\n\n## 语言与行为\n- 同事常称他为“小林”。\n- 高压对话中会下意识检查手机、处理琐事或转向礼貌寒暄，以避开真正情绪。\n"
+    “op”: “update”,
+    “id”: “char_lin_muchen”,
+    “old_content”: “## 基础定位\n平面设计师，内敛回避，仍困在七年前的自责里。”,
+    “new_content”: “## 基础定位\n平面设计师，内敛回避，仍困在七年前的自责里。\n\n## 语言与行为\n- 同事常称他为”小林”。\n- 高压对话中会下意识检查手机、处理琐事或转向礼貌寒暄，以避开真正情绪。”
   }
 ]
 ```
@@ -103,7 +107,8 @@ warning：
 
 - 禁止直接写 `characters/base/` 文件；只能写 finalization draft。
 - 禁止使用旧形状 action，例如只传 `front_matter`、`sections`、`name`、`role`、`evolution_note`。
-- 禁止提交局部补丁；每个 `add` 或 `update` 都必须包含完整非空 Markdown `content`。
+- 禁止 `add` 使用 `old_content`/`new_content`；`add` 必须使用完整 `content`。
+- 禁止 `update` 使用 `content`；`update` 必须使用 `old_content` + `new_content` 局部替换。
 - 禁止在没有读取旧卡时重写已有角色卡，除非旧卡确实缺失且你在 `warnings` 中说明。
 - 禁止把图谱事实、时间线、账本压力或认知锁自动注入角色卡。
 - 禁止把“暗面向量”当作系统字段处理；如果原卡有类似段落，只作为普通 Markdown 保留或谨慎编辑。
