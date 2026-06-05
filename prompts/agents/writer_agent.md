@@ -9,6 +9,7 @@ sections:
   - owned_tasking
   - tool_rules
   - novel
+  - humanizer
 dynamic:
   - tools
   - runtime_context

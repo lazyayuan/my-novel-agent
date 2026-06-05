@@ -2,6 +2,7 @@
 name: graph_explorer
 sections:
   - tool_rules
+  - humanizer
 dynamic:
   - tools
   - runtime_context

@@ -8,6 +8,7 @@ sections:
   - novel
   - skills
   - tool_rules
+  - humanizer
 dynamic:
   - tools
   - skills

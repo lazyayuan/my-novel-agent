@@ -1,0 +1,8 @@
+{
+  "id": 2,
+  "subject": "CH-002 章节写作",
+  "context": "用户要求：写第二章的内容，需基于章纲完成",
+  "status": "in_progress",
+  "owner": "writer_agent",
+  "blockedBy": []
+}

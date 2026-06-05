@@ -10,6 +10,7 @@ sections:
   - update_ledgers
   - update_graph
   - update_characters
+  - humanizer
 dynamic:
   - tools
   - runtime_context

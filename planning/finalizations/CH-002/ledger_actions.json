@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "chapter_id": "CH-002",
+  "domain": "ledger",
+  "actions": [
+    {
+      "op": "update",
+      "id": "DES-001",
+      "old": {
+        "title": "苏言想知道面板五个进度条是什么",
+        "note": "CH-001 章末：面板首次激活，五个进度条全部 0%，无任何说明文字。苏言用'穿越任务'框架接受，但读者和他同步好奇这是什么机制、要做什么、奖励是什么。",
+        "graph_refs": [
+          "EVT-001-06"
+        ],
+        "linked": {
+          "characters": [
+            "su_yan"
+          ],
+          "events": [
+            "EVT-001-06"
+          ]
+        },
+        "exposure_policy": {
+          "can_use": true,
+          "can_reveal": false,
+          "can_intensify": true,
+          "can_transform": true
+        },
+        "usage": [
+          "后续章节通过面板偶尔闪烁、进度条跳动来维持悬念。",
+          "直到第二卷才会出现第一次进度变化。"
+        ],
+        "taboo": [
+          "不要在第一卷内揭示进度条与五种情感的对应关系。"
+        ]
+      },
+      "new": {
+        "note": "CH-002：面板首次对苏言的分析行为做出回应——章末浮现【检测到认知活动：规则分析】，最左边进度条微微跳动。悬念从'面板是什么'升级为'面板在记录什么、什么条件能触发进度变化'。",
+        "graph_refs": [
+          "EVT-002-06"
+        ],
+        "exposure_policy": {
+          "can_use": true,
+          "can_reveal": false,
+          "can_intensify": true,
+          "can_transform": true
+        }
+      }
+    },
+    {
+      "op": "update",
+      "id": "INFO-003",
+      "old": {
+        "title": "面板系统的来历和'情感缺失'状态的含义",
+        "note": "CH-001：面板浮现出【系统激活】【检测到宿主：苏言】【状态：情感缺失】等文字后消失。系统是什么、谁创造的、情感缺失是穿越代价还是预设状态——全部未知。",
+        "graph_refs": [
+          "EVT-001-06"
+        ],
+        "linked": {
+          "characters": [
+            "su_yan"
+          ],
+          "events": [
+            "EVT-001-06"
+          ]
+        },
+        "exposure_policy": {
+          "can_use": true,
+          "can_reveal": false,
+          "can_intensify": true,
+          "can_transform": true
+        },
+        "usage": [],
+        "taboo": []
+      },
+      "new": {
+        "note": "CH-002：面板浮现文字【检测到认知活动：规则分析】，暗示系统在记录苏言的行为模式。进度条首次跳动（最左边），但变化幅度极小，苏言不确定是否看错。面板的'系统'属性得到进一步确认，但触发机制和进度条含义仍然未知。",
+        "graph_refs": [
+          "EVT-002-06"
+        ]
+      }
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "面板检测'认知活动'并触发进度条跳动的具体机制",
+      "graph_refs": [
+        "EVT-002-06"
+      ],
+      "note": "CH-002：面板浮现【检测到认知活动：规则分析】后最左进度条微微跳动。苏言无法确定是随机事件还是有触发条件——'今天发生了什么不同的事？分析、观察、与人交谈、发现规律……变量太多，无法确定。'",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-002-06"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "地牢囚犯之间的潜规则体系",
+      "graph_refs": [
+        "EVT-002-04",
+        "EVT-002-05"
+      ],
+      "note": "CH-002：苏言发现地牢中存在非官方秩序——食物交易系统、信息流动渠道、囚犯等级结构（活跃者>普通>沉默者>哭泣者）。这些规则决定了资源分配和生存策略。",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-002-04",
+          "EVT-002-05"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": true,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "planned": [
+      "update:DES-001",
+      "update:INFO-003",
+      "add:INFO-005",
+      "add:INFO-006"
+    ],
+    "created_ids": {
+      "0": "INFO-005",
+      "1": "INFO-006"
+    },
+    "warnings": [],
+    "errors": []
+  },
+  "updated_at": "2026-06-05T09:08:18Z"
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "chapter_id": "CH-002",
+  "domain": "cards",
+  "actions": [],
+  "validation": {
+    "ok": true,
+    "planned": [],
+    "created_ids": {},
+    "warnings": [],
+    "errors": []
+  },
+  "updated_at": "2026-06-05T09:08:18Z"
+}
