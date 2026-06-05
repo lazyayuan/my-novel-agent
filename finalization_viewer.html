@@ -1162,9 +1162,9 @@ function renderLedgerTab(p) {
 
 function renderOldNewDiff(old, newFields) {
   let html = '';
-  const allKeys = new Set([...Object.keys(old), ...Object.keys(newFields)]);
 
-  for (const key of allKeys) {
+  // Only iterate over keys present in new — keys absent in new are unchanged
+  for (const key of Object.keys(newFields)) {
     const oldVal = old[key];
     const newVal = newFields[key];
 
@@ -1219,7 +1219,7 @@ function renderAddFields(action) {
     if (skipFields.has(key)) continue;
     html += `<div class="diff-field">
       <div class="diff-field-name">${esc(key)}</div>
-      <div class="diff-line add">+ ${esc(typeof val === 'string' ? val : JSON.stringify(val))}</div>
+      <div class="diff-line add">${esc(typeof val === 'string' ? val : JSON.stringify(val))}</div>
     </div>`;
   }
   return html;
