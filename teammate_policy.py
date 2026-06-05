@@ -14,7 +14,6 @@ _FIXED_TEAMMATE_POLICY = {
             "read_file",
             "write_file",
             "edit_file",
-            "get_outline_brief",
             "get_ledger_brief",
             "shift_story_date",
             "compare_story_time",
@@ -39,7 +38,6 @@ _FIXED_TEAMMATE_POLICY = {
             "read_file",
             "write_file",
             "edit_file",
-            "get_outline_brief",
             "resolve_character_ids",
             "get_character_cards",
             "shift_story_date",
@@ -86,7 +84,6 @@ _FIXED_TEAMMATE_POLICY = {
 _LEAD_TOOL_NAMES = [
     "read_file",
     "get_ledger_brief",
-    "get_outline_brief",
     "shift_story_date",
     "compare_story_time",
     "calculate",

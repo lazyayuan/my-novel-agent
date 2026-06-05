@@ -34,7 +34,6 @@ from file_source_rules import validate_file_source_path
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
-from novel_outlines import get_outline_brief as build_outline_brief
 from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
 from novel_graph import build_graph_contract
@@ -1009,15 +1008,6 @@ def run_update_ledgers(chapter_id: str, actions: list) -> str:
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def run_get_outline_brief(recent_chapter_count: int = 10,
-                          recent_volume_count: int = 5) -> str:
-    return build_outline_brief(
-        WORKDIR,
-        recent_chapter_count=recent_chapter_count,
-        recent_volume_count=recent_volume_count,
-    )
-
-
 def run_resolve_character_ids(names: list) -> str:
     result = build_character_id_resolution(WORKDIR, names=names)
     return json.dumps(result, ensure_ascii=False, indent=2)
@@ -1355,18 +1345,6 @@ def _subagent_tool_schema(name: str) -> dict:
                 "required": ["question"],
             },
         }
-    if name == "get_outline_brief":
-        return {
-            "name": "get_outline_brief",
-            "description": "Load outline context: global outline, recent volume outlines, and recent chapter outlines.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "recent_chapter_count": {"type": "integer", "description": "Number of recent chapter outlines to load (descending by ID), default 10.", "default": 10, "minimum": 0},
-                    "recent_volume_count": {"type": "integer", "description": "Number of recent volume outlines to load (descending by ID), default 5.", "default": 5, "minimum": 0},
-                },
-            },
-        }
     raise ValueError(f"Unknown subagent tool schema: {name}")
 
 
@@ -1386,7 +1364,7 @@ def _subagent_profile(agent_type: str) -> dict:
         "graph_explorer": {
             "prompt_name": "graph_explorer",
             "agent_role": "graph_explorer",
-            "tool_names": ["graph_read_cypher", "get_outline_brief", "ask_user"],
+            "tool_names": ["graph_read_cypher", "ask_user"],
         },
     }
     return profiles.get(requested, profiles["Explore"])
@@ -1489,7 +1467,6 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
-        "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
         "ask_user": lambda **kw: run_ask_user(
             kw["question"],
             kw.get("context"),
@@ -3171,7 +3148,6 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
-    "get_outline_brief": lambda **kw: run_get_outline_brief(kw.get("recent_chapter_count", 10), kw.get("recent_volume_count", 5)),
     "resolve_character_ids": lambda **kw: run_resolve_character_ids(kw["names"]),
     "get_character_cards": lambda **kw: run_get_character_cards(kw["character_ids"]),
     "validate_character_card_updates": lambda **kw: run_validate_character_card_updates(kw["chapter_id"], kw["actions"]),
@@ -3250,11 +3226,6 @@ TOOLS = [
      }, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "章节完成后批量更新小说账本。",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"}, "actions": {"type": "array", "description": "账本操作列表，每个元素含 action/ledger_id/chapter_id 等字段。", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},
-    {"name": "get_outline_brief", "description": "加载大纲上下文：全局大纲、最近卷纲和最近章纲。",
-     "input_schema": {"type": "object", "properties": {
-         "recent_chapter_count": {"type": "integer", "description": "加载最近多少个章纲，按 ID 倒序排列，默认 10，须 >= 0。", "default": 10, "minimum": 0},
-         "recent_volume_count": {"type": "integer", "description": "加载最近多少个卷纲，按 ID 倒序排列，默认 5，须 >= 0。", "default": 5, "minimum": 0}
-     }}},
     {"name": "resolve_character_ids", "description": "将角色中文名或别名解析为 characters/base 下的角色 ID。",
      "input_schema": {"type": "object", "properties": {"names": {"type": "array", "description": "角色中文名或别名列表，如 [\"林沐辰\", \"老林\"]。", "items": {"type": "string"}}}, "required": ["names"]}},
     {"name": "get_character_cards", "description": "按角色 ID 读取 characters/base 下的 Markdown 角色卡。",
@@ -3401,9 +3372,6 @@ TOOL_META = {
     },
     "update_ledgers": {
         "formatter": lambda kwargs: f"更新账本: {kwargs.get('chapter_id', '')}",
-    },
-    "get_outline_brief": {
-        "formatter": lambda kwargs: "获取大纲摘要",
     },
     "resolve_character_ids": {
         "formatter": lambda kwargs: f"解析角色: {', '.join((kwargs.get('names') or [])[:3])}",

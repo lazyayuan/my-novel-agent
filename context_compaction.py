@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 
 GRAPH_EVIDENCE_TOOLS = {"ask_graph_explorer"}
-STORY_SOURCE_TOOLS = {"get_outline_brief", "get_ledger_brief", "get_character_cards"}
+STORY_SOURCE_TOOLS = {"get_ledger_brief", "get_character_cards"}
 COORDINATION_TOOLS = {
     "TodoWrite",
     "ask_user",
@@ -352,14 +352,6 @@ def _read_file_placeholder(tool_input: dict, content: str) -> str:
 
 
 def _story_source_placeholder(tool_name: str, tool_input: dict) -> str:
-    if tool_name == "get_outline_brief":
-        recent_ch = int(tool_input.get("recent_chapter_count") or 10)
-        recent_vol = int(tool_input.get("recent_volume_count") or 5)
-        return (
-            "[outline_brief compacted: "
-            f"recent_chapter_count={recent_ch}, recent_volume_count={recent_vol}; "
-            "rerun get_outline_brief if needed]"
-        )
     if tool_name == "get_ledger_brief":
         chapter = str(tool_input.get("current_chapter") or "?")
         ledger_types = tool_input.get("ledger_types")
