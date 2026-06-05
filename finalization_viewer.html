@@ -312,6 +312,7 @@ body {
   padding: 2px 8px; border-radius: 4px; margin: 2px 4px 2px 0;
 }
 .rel-item .rel-arrow { color: var(--text-muted); }
+.rel-item[onclick]:hover { opacity: 0.8; text-decoration: underline; }
 .rel-item .rel-type { font-weight: 600; }
 .rel-item .rel-target { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 10px; }
 .rel-structure { background: #484f5822; color: #8b949e; }
@@ -364,6 +365,54 @@ body {
 
 /* ── Drop zone ── */
 .drop-active { border: 2px dashed var(--accent) !important; }
+
+/* ── Modal ── */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0,0,0,0.6); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+}
+.modal-card {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px;
+  width: 90vw; max-width: 640px; max-height: 80vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+}
+.modal-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 20px; border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.modal-header .modal-title { font-size: 15px; font-weight: 700; color: var(--text); }
+.modal-close {
+  width: 28px; height: 28px; border-radius: 6px; border: none;
+  background: transparent; color: var(--text-dim); font-size: 16px;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.modal-close:hover { background: var(--bg-hover); color: var(--text); }
+.modal-body { padding: 16px 20px; overflow-y: auto; flex: 1; }
+
+/* ── KV Table (modal detail) ── */
+.kv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.kv-table tr { border-bottom: 1px solid #21262d; }
+.kv-table tr:last-child { border-bottom: none; }
+.kv-table td { padding: 6px 8px; vertical-align: top; }
+.kv-table .kv-key {
+  font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px;
+  color: var(--text-muted); white-space: nowrap; width: 160px; max-width: 160px;
+  word-break: break-all;
+}
+.kv-table .kv-val {
+  color: var(--text); font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px;
+  word-break: break-all; white-space: pre-wrap;
+}
+
+/* ── Detail button ── */
+.btn-detail {
+  font-size: 11px; padding: 1px 6px; border-radius: 4px;
+  background: var(--bg-card); color: var(--text-dim); border: 1px solid var(--border);
+  cursor: pointer; transition: all 0.15s; flex-shrink: 0;
+}
+.btn-detail:hover { background: var(--bg-hover); color: var(--accent); border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -401,6 +450,17 @@ body {
   </div>
 </div>
 
+<!-- Modal -->
+<div class="modal-overlay" id="modalOverlay" style="display:none" onclick="if(event.target===this)closeModal()">
+  <div class="modal-card">
+    <div class="modal-header">
+      <span class="modal-title" id="modalTitle">详情</span>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
 <input type="file" id="folderInput" webkitdirectory style="display:none" />
 
 <script>
@@ -411,6 +471,8 @@ let chapters = [];       // [{chapter_id, plan, domainFiles}]
 let currentChapter = null;
 let currentTab = 'ledger';
 let dirHandleCache = null;
+let _currentRelActions = [];  // stashed for modal lookups
+let _currentNodesById = {};   // stashed for modal lookups
 
 const STATUS_ICONS = {
   finalized: '✅', draft: '⏳', stale: '⚠️', draft_invalid: '❌',
@@ -423,6 +485,180 @@ const STATUS_CLASSES = {
   needs_finalization: 'missing', skipped: 'skipped', graph_pending: 'pending',
   ledger_failed: 'failed', card_failed: 'failed', invalid_draft: 'error',
 };
+
+// ══════════════════════════════════════════════════════════
+// Relationship Type → Chinese
+// ══════════════════════════════════════════════════════════
+const REL_CN = {
+  // 结构
+  'HAS_VOLUME': '包含卷',
+  'HAS_CHAPTER': '包含章节',
+  'HAS_SCENE': '包含场景',
+  'HAS_TIMELINE': '包含时间线',
+  'HAS_TIMEPOINT': '包含时间点',
+  'HAS_EVENT': '包含事件',
+  'HAS_BELIEF': '包含信念',
+  'HAS_TRUTH': '包含真相',
+  // 时间
+  'AT_TIME': '发生于',
+  'DURING': '期间',
+  'VALID_FROM': '生效于',
+  'VALID_TO': '失效于',
+  'FORMED_AT': '形成于',
+  'INVALIDATED_AT': '失效于',
+  'ESTABLISHED_AT': '确立于',
+  // 主体归属
+  'INVOLVES': '涉及',
+  'OF_CHARACTER': '属于角色',
+  'OF_ITEM': '属于物品',
+  'OF_FACTION': '属于势力',
+  'OF_LOCATION': '属于地点',
+  'OF_CONCEPT': '属于概念',
+  'OF_WORLD_RULE': '属于世界规则',
+  'OF_SUBJECT': '属于主体',
+  // 因果
+  'DIRECT_CAUSE': '直接导致',
+  'ENABLES': '促成',
+  'MOTIVATES': '驱动',
+  'ESCALATES': '升级',
+  'PREVENTS': '阻止',
+  // 认知
+  'BELIEVES': '相信',
+  'KNOWS_TRUTH': '知晓真相',
+  'DOES_NOT_KNOW': '不知',
+  'KNOWN_BY': '为…所知',
+  'HIDDEN_FROM': '隐藏于',
+  'KNOWS': '知晓',
+  // 信息来源
+  'ABOUT': '关于',
+  'SOURCE_EVENT': '来源事件',
+  'MENTIONS': '提及',
+  'USES_RULE': '使用规则',
+  'ESTABLISHES': '建立',
+  'CHANGES': '改变',
+  // 冲突/匹配
+  'CONTRADICTS': '矛盾',
+  'MATCHES': '匹配',
+  'MISLEADS': '误导',
+  // 可见性
+  'VISIBLE_TO': '可见于',
+  'VISIBLE_TO_READER': '对读者可见',
+  'REVEALED_BY': '被揭示于',
+  'REVEALS': '揭示',
+  // 账本
+  'REFS_LEDGER': '引用账本',
+  'CREATES_LEDGER': '创建账本条目',
+  'PAYS_OFF_LEDGER': '偿还账本',
+  'INTENSIFIES_LEDGER': '强化账本条目',
+  // 社交
+  'REPLACES': '替代',
+  'CREATED_BY': '由…创建',
+  'USED_BY': '由…使用',
+  'MEMBER_OF': '隶属于',
+  'ALLY_OF': '盟友',
+  'ENEMY_OF': '敌对',
+  'OWES': '亏欠',
+  'PROTECTS': '保护',
+  'SUSPECTS': '怀疑',
+  // 点位
+  'OCCURS_AT': '发生于',
+};
+
+function relLabel(type) {
+  return REL_CN[type] || type;
+}
+
+// ══════════════════════════════════════════════════════════
+// Modal
+// ══════════════════════════════════════════════════════════
+
+function showModal(title, bodyHtml) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = bodyHtml;
+  document.getElementById('modalOverlay').style.display = '';
+}
+
+function closeModal() {
+  document.getElementById('modalOverlay').style.display = 'none';
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModal();
+});
+
+function renderAllFields(obj, skipKeys) {
+  const skip = skipKeys || new Set();
+  let html = '<table class="kv-table">';
+  for (const [k, v] of Object.entries(obj)) {
+    if (skip.has(k)) continue;
+    let valStr;
+    if (v === null || v === undefined) {
+      valStr = '<span style="color:var(--text-muted)">null</span>';
+    } else if (typeof v === 'object') {
+      valStr = esc(JSON.stringify(v, null, 2));
+    } else {
+      valStr = esc(String(v));
+    }
+    html += `<tr><td class="kv-key">${esc(k)}</td><td class="kv-val">${valStr}</td></tr>`;
+  }
+  html += '</table>';
+  return html;
+}
+
+function showNodeDetail(id) {
+  const node = _currentNodesById[id];
+  if (!node) {
+    showModal('节点详情', `<p style="color:var(--text-muted)">未找到节点 ${esc(id)}</p>`);
+    return;
+  }
+  const skip = new Set(['_action']);
+  const kind = node.kind || '?';
+  const title = node.title || node.summary || node.question || node.label || id;
+  showModal(`${kind}: ${title}`, renderAllFields(node, skip));
+}
+
+function showRelDetail(idx) {
+  const action = _currentRelActions[idx];
+  if (!action) {
+    showModal('关系详情', '<p style="color:var(--text-muted)">未找到关系数据</p>');
+    return;
+  }
+  const type = action.type || '?';
+  const from = action.from_id || '?';
+  const to = action.to_id || '?';
+  const cnType = REL_CN[type] || type;
+
+  let body = '';
+
+  // Relationship fields
+  body += `<h3 style="font-size:13px;color:var(--accent);margin-bottom:10px">关系: ${esc(cnType)}</h3>`;
+  body += renderAllFields(action);
+
+  // Target node details
+  const targetNode = _currentNodesById[to];
+  if (targetNode) {
+    const kind = targetNode.kind || '?';
+    const title = targetNode.title || targetNode.summary || targetNode.question || to;
+    body += `<h3 style="font-size:13px;color:var(--accent);margin:16px 0 10px;padding-top:12px;border-top:1px solid var(--border)">目标节点: ${esc(kind)} ${esc(title)}</h3>`;
+    body += renderAllFields(targetNode, new Set(['_action']));
+  }
+
+  // Source node details
+  const sourceNode = _currentNodesById[from];
+  if (sourceNode) {
+    const kind = sourceNode.kind || '?';
+    const title = sourceNode.title || sourceNode.summary || sourceNode.question || from;
+    body += `<h3 style="font-size:13px;color:var(--accent);margin:16px 0 10px;padding-top:12px;border-top:1px solid var(--border)">来源节点: ${esc(kind)} ${esc(title)}</h3>`;
+    body += renderAllFields(sourceNode, new Set(['_action']));
+  }
+
+  showModal(`${esc(from)} ${cnType} ${esc(to)}`, body);
+}
+
+function showActionDetail(title, actionJson) {
+  const obj = typeof actionJson === 'string' ? JSON.parse(actionJson) : actionJson;
+  showModal(title, renderAllFields(obj));
+}
 
 // ══════════════════════════════════════════════════════════
 // IndexedDB Persistence
@@ -1115,13 +1351,17 @@ function renderGraphTab(p) {
     sceneTimepoints[sid].push(a);
   }
 
-  // Build relationship map: from_id → [{to_id, type}]
+  // Build relationship map: from_id → [{to_id, type, _action}]
   const relMap = {};
   for (const a of relActions) {
     const fromId = a.from_id || '';
     if (!relMap[fromId]) relMap[fromId] = [];
-    relMap[fromId].push({ to_id: a.to_id, type: a.type });
+    relMap[fromId].push({ to_id: a.to_id, type: a.type, _action: a });
   }
+
+  // Stash for modal detail lookups
+  _currentRelActions = relActions;
+  _currentNodesById = nodesById;
 
   // Summary
   let html = `<div class="summary-bar">
@@ -1166,6 +1406,8 @@ function renderGraphTab(p) {
         const tpNode = getMergedNode(tp);
         html += `<div class="graph-node time-node">`;
         html += renderGraphNodeHeader(tpNode, relMap);
+        const tpRels = renderNodeRels(tpNode.id, relMap);
+        if (tpRels) html += `<div class="graph-node-body open">${tpRels}</div>`;
         html += `</div>`;
       }
 
@@ -1177,10 +1419,12 @@ function renderGraphTab(p) {
         html += `</div>`;
       }
 
+      html += renderNodeRels(sceneNode.id, relMap);
       html += '</div>'; // scene body
       html += '</div>'; // scene node
     }
 
+    html += renderNodeRels(node.id, relMap);
     html += '</div>'; // chapter body
     html += '</div>'; // chapter node
   }
@@ -1262,10 +1506,11 @@ function renderGraphNodeHeader(node, relMap, showDetails) {
     <span class="node-id">${esc(id)}</span>
     <span class="node-title">${esc(title).slice(0, 60)}</span>
     <span class="node-meta">${metaHtml}</span>
+    <button class="btn-detail" onclick="event.stopPropagation();showNodeDetail('${esc(id)}')">🔍</button>
   </div>`;
 
+  // For leaf nodes (showDetails=true), render body with extra text + relationships
   if (showDetails) {
-    const rels = relMap[id] || [];
     html += `<div class="graph-node-body open">`;
     if (node.source_quote) {
       html += `<div class="source-quote">${esc(node.source_quote)}</div>`;
@@ -1273,21 +1518,31 @@ function renderGraphNodeHeader(node, relMap, showDetails) {
     if (node.summary) {
       html += `<div class="summary-text">${esc(node.summary)}</div>`;
     }
-    if (rels.length) {
-      html += `<div class="rel-list">`;
-      for (const rel of rels) {
-        const relClass = getRelClass(rel.type);
-        html += `<span class="rel-item ${relClass}">
-          <span class="rel-arrow">→</span>
-          <span class="rel-target">${esc(rel.to_id)}</span>
-          <span class="rel-type">${esc(rel.type)}</span>
-        </span>`;
-      }
-      html += `</div>`;
-    }
+    html += renderNodeRels(id, relMap);
     html += `</div>`;
   }
 
+  return html;
+}
+
+function findRelActionIdx(action) {
+  return _currentRelActions.indexOf(action);
+}
+
+function renderNodeRels(id, relMap) {
+  const outRels = relMap[id] || [];
+  if (!outRels.length) return '';
+  let html = `<div class="rel-list">`;
+  for (const rel of outRels) {
+    const relClass = getRelClass(rel.type);
+    const idx = findRelActionIdx(rel._action);
+    html += `<span class="rel-item ${relClass}" onclick="event.stopPropagation();showRelDetail(${idx})" style="cursor:pointer">
+      <span class="rel-arrow">→</span>
+      <span class="rel-type">${esc(relLabel(rel.type))}</span>
+      <span class="rel-target">${esc(rel.to_id)}</span>
+    </span>`;
+  }
+  html += `</div>`;
   return html;
 }
 
@@ -1300,21 +1555,57 @@ function renderCollapseGroup(title, icon, items, renderFn) {
     </div>
     <div class="collapse-group-body collapsed" id="${id}">`;
 
-  for (const item of items) {
-    html += `<div class="collapse-item">${renderFn(item)}</div>`;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    // Generate a label for the detail modal
+    const detailLabel = getDetailLabel(title, item);
+    const detailId = `cgdetail_${id}_${i}`;
+    // Stash action data on a global map for the button onclick
+    _collapseItemData[detailId] = item;
+    html += `<div class="collapse-item">${renderFn(item)}
+      <button class="btn-detail" onclick="event.stopPropagation();showActionDetail('${esc(detailLabel)}',_collapseItemData['${detailId}'])">🔍</button>
+    </div>`;
   }
 
   html += `</div></div>`;
   return html;
 }
 
+const _collapseItemData = {};
+
+function getDetailLabel(groupTitle, action) {
+  if (groupTitle === 'Beliefs') {
+    const b = action.belief || {};
+    return `Belief: ${b.id || '?'}`;
+  }
+  if (groupTitle === 'States') {
+    const s = action.state || {};
+    return `State: ${s.id || '?'}`;
+  }
+  if (groupTitle === 'Info Gaps') {
+    const ig = action.info_gap || {};
+    return `Info Gap: ${ig.id || '?'}`;
+  }
+  if (groupTitle === 'Ledger Refs') {
+    const ledger = action.ledger || {};
+    return `Ledger Ref: ${ledger.id || '?'}`;
+  }
+  return groupTitle;
+}
+
 function getRelClass(type) {
-  if (['HAS_SCENE', 'HAS_EVENT', 'HAS_TIMEPOINT'].includes(type)) return 'rel-structure';
-  if (['AT_TIME', 'OCCURS_AT'].includes(type)) return 'rel-spatiotemporal';
-  if (['INVOLVES'].includes(type)) return 'rel-character';
-  if (['DIRECT_CAUSE', 'ENABLES', 'MOTIVATES'].includes(type)) return 'rel-causal';
-  if (['INTENSIFIES_LEDGER', 'CREATES_LEDGER'].includes(type)) return 'rel-ledger';
-  if (['OF_CHARACTER', 'KNOWN_BY', 'ESTABLISHED_AT', 'VALID_FROM'].includes(type)) return 'rel-truth';
+  // 结构
+  if (['HAS_VOLUME','HAS_CHAPTER','HAS_SCENE','HAS_TIMELINE','HAS_TIMEPOINT','HAS_EVENT','HAS_BELIEF','HAS_TRUTH','REPLACES','CREATED_BY','USED_BY'].includes(type)) return 'rel-structure';
+  // 时空
+  if (['AT_TIME','DURING','VALID_FROM','VALID_TO','FORMED_AT','INVALIDATED_AT','ESTABLISHED_AT','OCCURS_AT'].includes(type)) return 'rel-spatiotemporal';
+  // 人物/关系
+  if (['INVOLVES','OF_CHARACTER','OF_ITEM','OF_FACTION','OF_LOCATION','OF_CONCEPT','OF_WORLD_RULE','OF_SUBJECT','MEMBER_OF','ALLY_OF','ENEMY_OF','KNOWS','OWES','PROTECTS','SUSPECTS'].includes(type)) return 'rel-character';
+  // 因果
+  if (['DIRECT_CAUSE','ENABLES','MOTIVATES','ESCALATES','PREVENTS'].includes(type)) return 'rel-causal';
+  // 账本
+  if (['REFS_LEDGER','CREATES_LEDGER','PAYS_OFF_LEDGER','INTENSIFIES_LEDGER'].includes(type)) return 'rel-ledger';
+  // 认知/真相
+  if (['BELIEVES','KNOWS_TRUTH','DOES_NOT_KNOW','KNOWN_BY','HIDDEN_FROM','ABOUT','SOURCE_EVENT','MENTIONS','USES_RULE','ESTABLISHES','CHANGES','CONTRADICTS','MATCHES','MISLEADS','VISIBLE_TO','VISIBLE_TO_READER','REVEALED_BY','REVEALS'].includes(type)) return 'rel-truth';
   return 'rel-structure';
 }
 
@@ -1389,6 +1680,8 @@ function wireUpInteractions() {
 }
 
 document.addEventListener('keydown', (e) => {
+  // Skip chapter navigation when modal is open
+  if (document.getElementById('modalOverlay').style.display !== 'none') return;
   if (e.key === 'ArrowDown' || e.key === 'j') {
     const items = document.querySelectorAll('.chapter-item');
     const active = document.querySelector('.chapter-item.active');

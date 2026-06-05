@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "chapter_id": "CH-001",
+  "domain": "ledger",
+  "actions": [
+    {
+      "op": "add",
+      "ledger": "desire",
+      "title": "苏言想知道面板五个进度条是什么",
+      "graph_refs": [
+        "EVT-001-06"
+      ],
+      "note": "CH-001 章末：面板首次激活，五个进度条全部 0%，无任何说明文字。苏言用'穿越任务'框架接受，但读者和他同步好奇这是什么机制、要做什么、奖励是什么。",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-001-06"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      },
+      "usage": [
+        "后续章节通过面板偶尔闪烁、进度条跳动来维持悬念。",
+        "直到第二卷才会出现第一次进度变化。"
+      ],
+      "taboo": [
+        "不要在第一卷内揭示进度条与五种情感的对应关系。"
+      ]
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "苏言穿越前到底发生了什么",
+      "graph_refs": [
+        "EVT-001-01"
+      ],
+      "note": "CH-001：苏言醒来时记忆模糊，只有'意外身亡、一道白光、然后黑暗'的残片。穿越的具体原因和机制完全未知。",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-001-01"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "语言奇迹的原理",
+      "graph_refs": [
+        "EVT-001-03"
+      ],
+      "note": "CH-001：苏言从未学过这个世界的语言，但能直接'知道'含义。原因不明，是穿越标配还是这个世界有特殊规则？",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-001-03"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "面板系统的来历和'情感缺失'状态的含义",
+      "graph_refs": [
+        "EVT-001-06"
+      ],
+      "note": "CH-001：面板浮现出【系统激活】【检测到宿主：苏言】【状态：情感缺失】等文字后消失。系统是什么、谁创造的、情感缺失是穿越代价还是预设状态——全部未知。",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-001-06"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    },
+    {
+      "op": "add",
+      "ledger": "info_gap",
+      "title": "苏言为什么被关在二岛地牢",
+      "graph_refs": [
+        "EVT-001-01"
+      ],
+      "note": "CH-001：苏言穿越醒来就在地牢，囚服加身，但不知道自己因何被捕。年轻囚犯问他'被冤枉还是喝多了被抓'，他也无法回答。",
+      "linked": {
+        "characters": [
+          "su_yan"
+        ],
+        "events": [
+          "EVT-001-01"
+        ]
+      },
+      "exposure_policy": {
+        "can_use": true,
+        "can_reveal": false,
+        "can_intensify": true,
+        "can_transform": true
+      }
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "planned": [
+      "add:DES-001",
+      "add:INFO-001",
+      "add:INFO-002",
+      "add:INFO-003",
+      "add:INFO-004"
+    ],
+    "created_ids": {
+      "0": "DES-001",
+      "1": "INFO-001",
+      "2": "INFO-002",
+      "3": "INFO-003",
+      "4": "INFO-004"
+    },
+    "warnings": [],
+    "errors": []
+  },
+  "updated_at": "2026-06-05T08:05:25Z"
+}
