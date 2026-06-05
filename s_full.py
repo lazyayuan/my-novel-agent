@@ -1124,19 +1124,13 @@ def run_ask_user(
 
 
 def run_ask_graph_explorer(
-    question: str,
+    questions: list,
     context: str,
-    character_ids: list = None,
-    ledger_ids: list = None,
     caller_name: str = "",
 ) -> str:
     config = GraphConfig.from_env()
     packet = {
-        "question": str(question or "").strip(),
-        "anchors": {
-            "character_ids": list(character_ids or []),
-            "ledger_ids": list(ledger_ids or []),
-        },
+        "questions": [str(q or "").strip() for q in (questions or []) if str(q or "").strip()],
         "caller_context": str(context or "").strip(),
         "graph_contract_summary": build_graph_contract(config.project_id, detail="summary"),
     }
@@ -2413,10 +2407,8 @@ class TeammateManager:
             )
         if tool_name == "ask_graph_explorer":
             return run_ask_graph_explorer(
-                question=tool_input["question"],
+                questions=tool_input["questions"],
                 context=tool_input["context"],
-                character_ids=tool_input.get("character_ids"),
-                ledger_ids=tool_input.get("ledger_ids"),
                 caller_name=name,
             )
         if tool_name == "ask_user":
@@ -3197,10 +3189,8 @@ TOOL_HANDLERS = {
     "TodoWrite":        lambda **kw: TODO.update(kw["todos"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore"), caller_name=kw.get("caller_name", "")),
     "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
-        question=kw["question"],
+        questions=kw["questions"],
         context=kw["context"],
-        character_ids=kw.get("character_ids"),
-        ledger_ids=kw.get("ledger_ids"),
         caller_name=kw.get("caller_name", ""),
     ),
     "ask_user": lambda **kw: run_ask_user(
@@ -3302,13 +3292,11 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"todos": {"type": "array", "description": "todo 条目列表，每个条目含 content、status、activeForm 三个字段。", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "任务描述。"}, "status": {"type": "string", "description": "状态：pending（未开始）、in_progress（进行中）、completed（已完成）。", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "status 为 in_progress 时的进行时动词短语，如「正在写大纲」。"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["todos"]}},
     {"name": "task", "description": "派生子代理执行独立探索或任务。",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string", "description": "子代理任务描述。"}, "agent_type": {"type": "string", "description": "代理类型。", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
-    {"name": "ask_graph_explorer", "description": "将不确定的图谱事实委托给只读图谱探索子代理。",
+    {"name": "ask_graph_explorer", "description": "将不确定的图谱事实委托给只读图谱探索子代理。一次性传入所有待查问题，context 必须清晰说明当前场景和查询目的。",
      "input_schema": {"type": "object", "properties": {
-         "question": {"type": "string", "description": "要调查的具体图谱问题。"},
-         "context": {"type": "string", "description": "调用方上下文或约束，说明为何需要此查询。"},
-         "character_ids": {"type": "array", "description": "聚焦图谱查询的角色 ID 列表。", "items": {"type": "string"}},
-         "ledger_ids": {"type": "array", "description": "优先查询的账本 ID 列表，如 [\"DES-001\"]。", "items": {"type": "string"}},
-     }, "required": ["question", "context"]}},
+         "questions": {"type": "array", "description": "要调查的图谱问题列表，一次性提交所有待查事实。", "items": {"type": "string"}},
+         "context": {"type": "string", "description": "调用方上下文：正在做什么、需要查什么、为什么需要查。必须足够清晰以避免查询失败。"},
+     }, "required": ["questions", "context"]}},
     {"name": "ask_user", "description": "向用户提出澄清问题并等待回答。",
      "input_schema": {"type": "object", "properties": {
          "question": {"type": "string", "description": "必须在继续前回答的问题。"},
@@ -3469,7 +3457,7 @@ TOOL_META = {
         "formatter": lambda kwargs: "委派子代理",
     },
     "ask_graph_explorer": {
-        "formatter": lambda kwargs: f"查询图谱: {str(kwargs.get('question', ''))[:40]}",
+        "formatter": lambda kwargs: f"查询图谱: {str(kwargs.get('questions', ''))[:40]}",
     },
     "ask_user": {
         "formatter": lambda kwargs: f"提问: {str(kwargs.get('question', ''))[:40]}",
