@@ -77,8 +77,8 @@ class ContextCompactionTests(unittest.TestCase):
 
         messages = [
             {"role": "user", "content": "准备故事状态"},
-            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_outline_brief", {"recent_chapter_count": 10, "recent_volume_count": 5})]},
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "outline data"}]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_character_cards", {"character_ids": ["CH-001"]})]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "character data"}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-2", "get_ledger_brief", {"current_chapter": "CH-002", "include_locked": True, "max_items_per_type": 10})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "ledger data"}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-3", "get_character_cards", {"character_ids": ["char_lin_muchen", "char_su_wanqing"]})]},
@@ -94,7 +94,7 @@ class ContextCompactionTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            "[outline_brief compacted: recent_chapter_count=10, recent_volume_count=5; rerun get_outline_brief if needed]",
+            "[character_cards compacted: character_ids=CH-001; rerun get_character_cards if needed]",
             result.messages[2]["content"][0]["content"],
         )
         self.assertEqual(
@@ -111,7 +111,7 @@ class ContextCompactionTests(unittest.TestCase):
 
         messages = [
             {"role": "user", "content": "查图并更新进度"},
-            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "ask_graph_explorer", {"question": "谁知道真相？"})]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "ask_graph_explorer", {"questions": ["谁知道真相？"], "context": "写作用"})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "graph-confirmed: ..."}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-2", "TodoWrite", {"items": [{"content": "补图谱"}]})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "todo updated"}]},

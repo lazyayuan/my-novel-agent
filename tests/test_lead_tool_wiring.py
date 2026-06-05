@@ -148,18 +148,6 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertNotIn('"dark_vector_activation"', card_block)
         self.assertNotIn('"include_dark_vectors"', card_block)
 
-    def test_get_outline_brief_schema_has_parameter_descriptions(self):
-        root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
-
-        outline_block = source.split('{"name": "get_outline_brief"', 1)[1].split(
-            '{"name": "resolve_character_ids"', 1
-        )[0]
-        self.assertIn('"recent_chapter_count": {"type": "integer", "description":', outline_block)
-        self.assertIn('"recent_volume_count": {"type": "integer", "description":', outline_block)
-        self.assertIn('"default": 10', outline_block)
-        self.assertIn('"minimum": 0', outline_block)
-
     def test_high_frequency_tools_have_parameter_descriptions(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
@@ -186,10 +174,8 @@ class LeadToolWiringTests(unittest.TestCase):
             "resolve_character_ids": ["names"],
             "get_character_cards": ["character_ids"],
             "ask_graph_explorer": [
-                "question",
+                "questions",
                 "context",
-                "character_ids",
-                "ledger_ids",
             ],
             "ask_user": ["question", "context", "options"],
             "task_create": ["subject", "context", "owner"],
@@ -252,11 +238,11 @@ class AskGraphExplorerLiveSmokeTests(unittest.TestCase):
 
 
         answer = s_full.run_ask_graph_explorer(
-            question=(
-                "林暮晨和苏晚晴是什么关系？苏晚晴现在在做什么工作."
-            ),
+            questions=[
+                "林暮晨和苏晚晴是什么关系？",
+                "苏晚晴现在在做什么工作？",
+            ],
             context="smoke test for graph explorer roundtrip",
-            ledger_ids=["DES-001"],
         )
 
         self.assertIsInstance(answer, str)
