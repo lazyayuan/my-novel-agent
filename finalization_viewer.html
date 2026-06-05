@@ -1082,32 +1082,34 @@ function renderGraphTab(p) {
   const infoGapActions = actions.filter(a => a.op === 'record_info_gap');
   const ledgerRefActions = actions.filter(a => a.op === 'link_ledger_ref');
 
-  // Build node map
+  // Build node map (merge node + node.new for complete properties)
   const nodesById = {};
   for (const a of nodeActions) {
     const node = a.node || a;
+    const newFields = a.new || {};
     const id = node.id || '';
-    nodesById[id] = { ...node, _action: a };
+    nodesById[id] = { ...node, ...newFields, _action: a };
   }
 
   // Build hierarchy: Chapter → Scene → Event/TimePoint
-  const chapters_nodes = nodeActions.filter(a => (a.node || a).kind === 'Chapter');
-  const scenes = nodeActions.filter(a => (a.node || a).kind === 'Scene');
-  const events = nodeActions.filter(a => (a.node || a).kind === 'Event');
-  const timepoints = nodeActions.filter(a => (a.node || a).kind === 'TimePoint');
-  const truths = nodeActions.filter(a => (a.node || a).kind === 'Truth');
+  const getMergedNode = (a) => ({ ...(a.node || {}), ...(a.new || {}) });
+  const chapters_nodes = nodeActions.filter(a => getMergedNode(a).kind === 'Chapter');
+  const scenes = nodeActions.filter(a => getMergedNode(a).kind === 'Scene');
+  const events = nodeActions.filter(a => getMergedNode(a).kind === 'Event');
+  const timepoints = nodeActions.filter(a => getMergedNode(a).kind === 'TimePoint');
+  const truths = nodeActions.filter(a => getMergedNode(a).kind === 'Truth');
 
   // Build scene → events/timepoints map
   const sceneEvents = {};
   const sceneTimepoints = {};
   for (const a of events) {
-    const node = a.node || a;
+    const node = getMergedNode(a);
     const sid = node.scene_id || node.source_scene || '';
     if (!sceneEvents[sid]) sceneEvents[sid] = [];
     sceneEvents[sid].push(a);
   }
   for (const a of timepoints) {
-    const node = a.node || a;
+    const node = getMergedNode(a);
     const sid = node.scene_id || '';
     if (!sceneTimepoints[sid]) sceneTimepoints[sid] = [];
     sceneTimepoints[sid].push(a);
@@ -1136,7 +1138,7 @@ function renderGraphTab(p) {
 
   // Chapter nodes
   for (const ch of chapters_nodes) {
-    const node = ch.node || ch;
+    const node = getMergedNode(ch);
     // Chapter: header + body as siblings (both inside graph-node wrapper)
     html += `<div class="graph-node chapter-node">`;
     html += renderGraphNodeHeader(node, relMap);
@@ -1144,24 +1146,24 @@ function renderGraphTab(p) {
 
     // Scenes under this chapter
     const chapterScenes = scenes.filter(a => {
-      const n = a.node || a;
+      const n = getMergedNode(a);
       return n.chapter_id === node.id || n.source_chapter === node.id;
-    }).sort((a, b) => ((a.node || a).order || 0) - ((b.node || b).order || 0));
+    }).sort((a, b) => (getMergedNode(a).order || 0) - (getMergedNode(b).order || 0));
 
     for (const sc of chapterScenes) {
-      const sceneNode = sc.node || sc;
+      const sceneNode = getMergedNode(sc);
       html += `<div class="graph-node scene-node">`;
       html += renderGraphNodeHeader(sceneNode, relMap);
 
       // Events and timepoints under this scene
-      const myEvents = (sceneEvents[sceneNode.id] || []).sort((a, b) => ((a.node || a).order || 0) - ((b.node || b).order || 0));
+      const myEvents = (sceneEvents[sceneNode.id] || []).sort((a, b) => (getMergedNode(a).order || 0) - (getMergedNode(b).order || 0));
       const myTps = sceneTimepoints[sceneNode.id] || [];
 
       html += '<div class="graph-node-body open">';
 
       // Timepoints first
       for (const tp of myTps) {
-        const tpNode = tp.node || tp;
+        const tpNode = getMergedNode(tp);
         html += `<div class="graph-node time-node">`;
         html += renderGraphNodeHeader(tpNode, relMap);
         html += `</div>`;
@@ -1169,7 +1171,7 @@ function renderGraphTab(p) {
 
       // Events
       for (const ev of myEvents) {
-        const evNode = ev.node || ev;
+        const evNode = getMergedNode(ev);
         html += `<div class="graph-node event-node">`;
         html += renderGraphNodeHeader(evNode, relMap, true);
         html += `</div>`;
@@ -1186,7 +1188,7 @@ function renderGraphTab(p) {
   // Truths (not under scenes)
   if (truths.length) {
     for (const tr of truths) {
-      const trNode = tr.node || tr;
+      const trNode = getMergedNode(tr);
       html += `<div class="graph-node" style="border-left-color:var(--yellow)">`;
       html += renderGraphNodeHeader(trNode, relMap, true);
       html += `</div>`;

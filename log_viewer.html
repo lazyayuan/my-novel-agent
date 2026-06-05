@@ -1195,11 +1195,11 @@ function toggleBlock(btn) {
   if (block.classList.contains('expanded')) {
     block.classList.remove('expanded');
     block.classList.add('collapsed-fade');
-    btn.textContent = btn.textContent.replace('▲ 收起', '▼ 展开');
+    btn.textContent = btn.textContent.replace(/^▲ /, '▼ ');
   } else {
     block.classList.add('expanded');
     block.classList.remove('collapsed-fade');
-    btn.textContent = btn.textContent.replace('▼ 展开', '▲ 收起');
+    btn.textContent = btn.textContent.replace(/^▼ /, '▲ ');
   }
 }
 
@@ -1550,7 +1550,9 @@ function getEventDisplay(e) {
       return {
         iconClass: 'tool', icon: '🔧',
         label: `工具调用: <b>${escHtml(d.tool_name || '?')}</b>`,
-        detail: d.tool_input ? `<pre class="collapsed-fade">${escHtml(JSON.stringify(d.tool_input, null, 2))}</pre>` : ''
+        detail: d.tool_input
+          ? `<span class="expand-btn" onclick="toggleBlock(this)">▼ 参数</span><pre class="collapsed-fade">${escHtml(JSON.stringify(d.tool_input, null, 2))}</pre>`
+          : ''
       };
 
     case 'tool_end': {
@@ -1562,7 +1564,7 @@ function getEventDisplay(e) {
       if (d.output_meta) {
         det += ` · ${d.output_meta.chars || '?'} chars`;
         if (d.output_meta.preview) {
-          det += `<pre class="collapsed-fade">${escHtml(d.output_meta.preview)}</pre>`;
+          det += `<br><span class="expand-btn" onclick="toggleBlock(this)">▼ 输出</span><pre class="collapsed-fade">${escHtml(d.output_meta.preview)}</pre>`;
         }
       }
       return {
@@ -1678,7 +1680,7 @@ document.getElementById('btnCollapseAll').addEventListener('click', () => {
     el.classList.add('collapsed-fade');
   });
   document.querySelectorAll('.expand-btn, .think-toggle').forEach(el => {
-    el.textContent = el.textContent.replace('▲ 收起', '▼ 展开');
+    el.textContent = el.textContent.replace(/^▲ /, '▼ ');
   });
 });
 document.getElementById('btnExpandAll').addEventListener('click', () => {
@@ -1688,7 +1690,7 @@ document.getElementById('btnExpandAll').addEventListener('click', () => {
     el.classList.remove('collapsed-fade');
   });
   document.querySelectorAll('.expand-btn, .think-toggle').forEach(el => {
-    el.textContent = el.textContent.replace('▼ 展开', '▲ 收起');
+    el.textContent = el.textContent.replace(/^▼ /, '▲ ');
   });
 });
 

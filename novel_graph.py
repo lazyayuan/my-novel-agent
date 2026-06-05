@@ -917,7 +917,14 @@ def _timepoint_from_action(action: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     node = action.get("node") or {}
     if node.get("kind") != "TimePoint":
         return None
-    return dict(node)
+    merged = dict(node)
+    # old/new format: merge new fields so validation sees calendar_date etc.
+    new = action.get("new")
+    if isinstance(new, dict):
+        for key, value in new.items():
+            if key not in merged:
+                merged[key] = value
+    return merged
 
 
 def _graph_action_warnings(action: Dict[str, Any]) -> List[str]:
