@@ -6,6 +6,7 @@ sections:
   - lead_story_context
   - lead_coordination
   - novel
+  - novel_graph
   - skills
   - tool_rules
   - humanizer

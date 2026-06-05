@@ -5,6 +5,7 @@ sections:
   - read_file_sources
   - subagent_delegation
   - novel_ledgers
+  - novel_graph
   - owned_tasking
   - tool_rules
   - update_ledgers

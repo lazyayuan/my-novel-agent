@@ -4,6 +4,7 @@ sections:
   - core
   - read_file_sources
   - novel_outlines
+  - novel_graph
   - character_cards
   - subagent_delegation
   - owned_tasking
