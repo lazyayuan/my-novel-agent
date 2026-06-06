@@ -3,7 +3,6 @@ name: teammate
 sections:
   - core
   - read_file_sources
-  - novel_context
   - subagent_delegation
   - tasking
   - tool_rules
@@ -16,3 +15,5 @@ dynamic:
 You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`, at `{{workdir}}`.
 Use `idle` when done with current work.
 You may auto-claim pending tasks when appropriate.
+
+{{novel_context}}

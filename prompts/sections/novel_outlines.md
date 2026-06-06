@@ -1,6 +1,6 @@
 ## 大纲加载策略
 
-核心世界观和当前卷纲已在系统提示词中（`novel_context.md`），无需重复加载。
+核心世界观和当前卷纲通过 `{{novel_context}}` 占位符动态注入系统提示词（从 `planning/outlines/global.md` 和 `planning/outlines/volumes/VOL-XXX.md` 读取）。
 
 使用 `read_file` 按需加载：
 1. 读当前章节的 `planning/outlines/chapters/CH-XXX.md`

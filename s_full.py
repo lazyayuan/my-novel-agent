@@ -2629,6 +2629,9 @@ class TeammateManager:
                                 agent_name=name,
                                 agent_role=role,
                                 team_name=team_name,
+                                runtime_context={
+                                    "novel_context": _get_novel_context(),
+                                },
                             )
                             round_index += 1
                             round_log_ctx = {**base_log_ctx, "round_index": round_index}
@@ -3617,6 +3620,49 @@ def tools_for_prompt(context: dict = None) -> list:
     return TOOLS
 
 
+def _load_novel_context() -> str:
+    """动态加载核心世界观和当前卷纲，用于注入系统提示词。"""
+    parts = []
+
+    # 加载核心世界观
+    global_outline = WORKDIR / "planning" / "outlines" / "global.md"
+    if global_outline.exists():
+        parts.append(global_outline.read_text(encoding="utf-8").strip())
+
+    # 加载当前卷纲（第一卷，后续可根据进度动态切换）
+    vol_path = WORKDIR / "planning" / "outlines" / "volumes" / "VOL-001.md"
+    if vol_path.exists():
+        parts.append(vol_path.read_text(encoding="utf-8").strip())
+
+    return "\n\n---\n\n".join(parts)
+
+
+# 缓存大纲上下文，避免每次 build 都读取文件
+_novel_context_cache: str | None = None
+_novel_context_mtime: float = 0
+
+
+def _get_novel_context() -> str:
+    """获取大纲上下文，带缓存。"""
+    global _novel_context_cache, _novel_context_mtime
+
+    global_outline = WORKDIR / "planning" / "outlines" / "global.md"
+    vol_path = WORKDIR / "planning" / "outlines" / "volumes" / "VOL-001.md"
+
+    # 检查文件修改时间
+    current_mtime = 0
+    if global_outline.exists():
+        current_mtime += global_outline.stat().st_mtime
+    if vol_path.exists():
+        current_mtime += vol_path.stat().st_mtime
+
+    if _novel_context_cache is None or current_mtime != _novel_context_mtime:
+        _novel_context_cache = _load_novel_context()
+        _novel_context_mtime = current_mtime
+
+    return _novel_context_cache
+
+
 PROMPTS = PromptRuntime(
     workdir=WORKDIR,
     tools_provider=tools_for_prompt,
@@ -4033,6 +4079,9 @@ def agent_loop(messages: list, turn_query: str = ""):
             agent_name="lead",
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
+            runtime_context={
+                "novel_context": _get_novel_context(),
+            },
         )
         if memory_block:
             system_prompt = system_prompt + "\n\n" + memory_block

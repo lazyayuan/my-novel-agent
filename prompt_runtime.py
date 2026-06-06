@@ -22,6 +22,7 @@ _SUPPORTED_PLACEHOLDERS = {
     "agent_role",
     "team_name",
     "current_date",
+    "novel_context",
 }
 
 
