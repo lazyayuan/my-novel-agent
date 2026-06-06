@@ -2126,7 +2126,7 @@ class MessageBus:
         msg = {"type": msg_type, "from": sender, "content": content,
                "timestamp": time.time()}
         if extra: msg.update(extra)
-        with open(INBOX_DIR / f"{to}.jsonl", "a") as f:
+        with open(INBOX_DIR / f"{to}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(msg, ensure_ascii=False) + "\n")
         self._inbox_wake.set()
         return f"Sent {msg_type} to {to}"
