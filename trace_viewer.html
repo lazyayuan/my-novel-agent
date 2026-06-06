@@ -483,6 +483,10 @@
 
         // 更新过滤器选项
         function updateFilters() {
+            // 保存当前选中状态
+            const prevSession = state.currentSession;
+            const prevAgent = state.currentAgent;
+
             // Session 过滤器
             elements.sessionFilter.innerHTML = '<option value="">所有 Session</option>';
             for (const session of state.sessions) {
@@ -493,6 +497,18 @@
             elements.agentFilter.innerHTML = '<option value="">所有 Agent</option>';
             for (const agent of state.agents) {
                 elements.agentFilter.innerHTML += `<option value="${agent}">${agent}</option>`;
+            }
+
+            // 恢复之前的选中状态（如果选项仍然存在）
+            if (prevSession && state.sessions.has(prevSession)) {
+                elements.sessionFilter.value = prevSession;
+            } else {
+                state.currentSession = '';
+            }
+            if (prevAgent && state.agents.has(prevAgent)) {
+                elements.agentFilter.value = prevAgent;
+            } else {
+                state.currentAgent = '';
             }
         }
 
