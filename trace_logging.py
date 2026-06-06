@@ -65,7 +65,7 @@ class TraceLogger:
         self._file.close()
         self._file = None
 
-    def _write_event(self, event: str, data: Dict[str, Any]) -> None:
+    def _write_event(self, event: str, data: Dict[str, Any], agent: Optional[str] = None) -> None:
         """写入一条 JSONL 记录"""
         if not self._file:
             return
@@ -82,8 +82,50 @@ class TraceLogger:
             "data": data,
         }
 
+        if agent:
+            record["agent"] = agent
+
         self._file.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._file.flush()
+
+    def log_request(self, agent: str, request_id: str, payload: Dict[str, Any]) -> None:
+        """记录完整的 API 请求
+
+        Args:
+            agent: agent 名称 (lead/plan_agent/writer_agent/subagent)
+            request_id: 请求唯一 ID
+            payload: 完整请求 payload，包含 system_prompt, tools, messages, metadata
+        """
+        if not self.enabled:
+            return
+
+        self._write_event("trace_request", {
+            "request_id": request_id,
+            "model": payload.get("model", "unknown"),
+            "system_prompt": payload.get("system_prompt", ""),
+            "tools": payload.get("tools", []),
+            "messages": payload.get("messages", []),
+            "metadata": payload.get("metadata", {}),
+        }, agent=agent)
+
+    def log_response(self, agent: str, request_id: str, response: Dict[str, Any]) -> None:
+        """记录 API 响应和 usage
+
+        Args:
+            agent: agent 名称
+            request_id: 请求唯一 ID（与 log_request 对应）
+            response: 响应数据，包含 stop_reason, usage, content_summary, duration_ms
+        """
+        if not self.enabled:
+            return
+
+        self._write_event("trace_response", {
+            "request_id": request_id,
+            "stop_reason": response.get("stop_reason", "unknown"),
+            "usage": response.get("usage", {}),
+            "content_summary": response.get("content_summary", {}),
+            "duration_ms": response.get("duration_ms", 0),
+        }, agent=agent)
 
 
 if __name__ == "__main__":
