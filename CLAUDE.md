@@ -35,6 +35,7 @@ python -m unittest tests.test_prompt_runtime -v
 python -m unittest tests.test_hook_runtime -v
 python -m unittest tests.test_chapter_finalization -v
 python -m unittest tests.test_runtime_logging -v
+python -m unittest tests.test_trace_logging -v
 python -m unittest tests.test_teammate_policy -v
 python -m unittest tests.test_lead_tool_wiring -v
 ```
@@ -51,7 +52,37 @@ $env:RUN_LIVE_SMOKE='1'; python -m unittest tests.test_novel_graph.Neo4jLiveSmok
 - 模型配置优先级：`config/models.json` > `MODEL_ID` 环境变量。
 - `config/models.json` 需满足：`default_model` 命中 `models[].id`，`context_window` 为正整数。
 - Neo4j：`NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `NEO4J_PROJECT_ID`
-- 可选：`ANTHROPIC_BASE_URL`、`NOVEL_AGENT_LOG`、`NOVEL_AGENT_LOG_MAX_CHARS`
+- 可选：`ANTHROPIC_BASE_URL`、`NOVEL_AGENT_LOG`、`NOVEL_AGENT_LOG_MAX_CHARS`、`NOVEL_AGENT_TRACE`
+
+## Trace 可观测性
+
+项目支持完整的请求级追踪，用于诊断缓存命中率问题。
+
+### 启用 Trace
+
+```powershell
+$env:NOVEL_AGENT_TRACE='1'; python s_full.py
+```
+
+Trace 数据保存在 `.traces/` 目录，格式与 `.logs/` 类似。
+
+### 查看 Trace
+
+在浏览器中打开 `trace_viewer.html`，选择 `.traces/` 目录即可可视化分析。
+
+### 功能
+
+- Session 分组浏览
+- Agent 维度分解统计
+- 缓存命中率趋势图
+- 请求详情查看（System Prompt / Tools / Messages）
+- 请求间 Diff 对比
+
+### 测试
+
+```powershell
+python -m unittest tests.test_trace_logging -v
+```
 
 ## 架构
 
@@ -71,6 +102,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
   │     mcp_runtime.py         MCP server 子进程管理
   │     hook_runtime.py        Shell hook（PreToolUse/PostToolUse/SessionStart）
   │     runtime_logging.py     JSONL 结构化日志
+  │     trace_logging.py       追踪日志（完整请求 payload，用于缓存分析）
   │     context_compaction.py  上下文窗口压缩
   │     teammate_policy.py     lead/队友工具边界与写路径限制
   │     openviking_memory.py   可选会话记忆（语义搜索）
