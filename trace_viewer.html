@@ -899,21 +899,26 @@
             event.target.classList.add('active');
         }
 
-        // 渲染 Diff
+        // 渲染 Diff（与同 agent 的上一条请求对比）
         function renderDiff(requestId) {
-            const requests = state.traces.filter(t => t.event === 'trace_request');
-            const currentIdx = requests.findIndex(t => t.data?.request_id === requestId);
+            const allRequests = state.traces.filter(t => t.event === 'trace_request');
+            const currentRequest = allRequests.find(t => t.data?.request_id === requestId);
+
+            if (!currentRequest) return;
+
+            const agent = currentRequest.agent || 'unknown';
+            const agentRequests = allRequests.filter(t => (t.agent || 'unknown') === agent);
+            const currentIdx = agentRequests.findIndex(t => t.data?.request_id === requestId);
 
             if (currentIdx <= 0) {
                 document.getElementById('diffContent').innerHTML =
-                    '<p style="color: #888;">这是第一个请求，无法对比</p>';
+                    `<p style="color: #888;">这是 ${agent} 的第一个请求，无法对比</p>`;
                 return;
             }
 
-            const prevRequest = requests[currentIdx - 1];
-            const currentRequest = requests[currentIdx];
+            const prevRequest = agentRequests[currentIdx - 1];
 
-            let diffHtml = '<h3>与上一次请求对比</h3>';
+            let diffHtml = `<h3>${agent} 与上一次请求对比</h3>`;
 
             // System Prompt diff
             const prevSystem = prevRequest.data?.system_prompt || '';
