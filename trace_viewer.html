@@ -342,6 +342,7 @@
                 <button class="tab" onclick="switchTab('messages', event)">Messages</button>
                 <button class="tab" onclick="switchTab('response', event)">Response</button>
                 <button class="tab" onclick="switchTab('diff', event)">Diff</button>
+                <button class="tab" onclick="switchTab('raw', event)">Raw JSON</button>
             </div>
 
             <div id="tabSystem" class="tab-content active">
@@ -362,6 +363,10 @@
 
             <div id="tabDiff" class="tab-content">
                 <div id="diffContent"></div>
+            </div>
+
+            <div id="tabRaw" class="tab-content">
+                <div id="rawContent" class="code-block"></div>
             </div>
         </div>
     </div>
@@ -866,6 +871,12 @@
             } else {
                 document.getElementById('responseContent').textContent = '(无响应数据)';
             }
+
+            // 渲染 Raw JSON（完整的请求和响应原始数据）
+            const rawObj = { request: request.data || {} };
+            if (response) rawObj.response = response.data || {};
+            document.getElementById('rawContent').textContent =
+                JSON.stringify(rawObj, null, 2);
 
             // 渲染 Diff（与前一个请求对比）
             renderDiff(requestId);
