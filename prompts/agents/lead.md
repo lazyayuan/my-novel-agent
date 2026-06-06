@@ -3,6 +3,7 @@ name: lead
 sections:
   - core
   - read_file_sources
+  - novel_context
   - lead_story_context
   - lead_coordination
   - novel

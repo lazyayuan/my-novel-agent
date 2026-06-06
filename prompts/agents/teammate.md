@@ -3,6 +3,7 @@ name: teammate
 sections:
   - core
   - read_file_sources
+  - novel_context
   - subagent_delegation
   - tasking
   - tool_rules
