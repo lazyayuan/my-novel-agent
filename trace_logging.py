@@ -127,6 +127,35 @@ class TraceLogger:
             "duration_ms": response.get("duration_ms", 0),
         }, agent=agent)
 
+    def log_context_compaction(
+        self,
+        agent: str,
+        before_tokens: int,
+        after_tokens: int,
+        tier: int,
+        summary: str = "",
+    ) -> None:
+        """记录上下文压缩事件
+
+        Args:
+            agent: agent 名称
+            before_tokens: 压缩前 token 数
+            after_tokens: 压缩后 token 数
+            tier: 压缩级别 (1/2/3)
+            summary: 压缩摘要
+        """
+        if not self.enabled:
+            return
+
+        self._write_event("trace_context_compaction", {
+            "before_tokens": before_tokens,
+            "after_tokens": after_tokens,
+            "reduction_tokens": before_tokens - after_tokens,
+            "reduction_pct": round((before_tokens - after_tokens) / before_tokens * 100, 1) if before_tokens > 0 else 0,
+            "tier": tier,
+            "summary": summary,
+        }, agent=agent)
+
 
 if __name__ == "__main__":
     # 简单的手动测试

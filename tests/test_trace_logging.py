@@ -161,5 +161,42 @@ class TestTraceLoggerRequestResponse(unittest.TestCase):
             self.assertEqual(len(events), 0)
 
 
+class TestTraceLoggerCompaction(unittest.TestCase):
+    """上下文压缩事件测试"""
+
+    def test_log_context_compaction(self):
+        """记录上下文压缩事件"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            logger = TraceLogger(enabled=True, log_dir=tmpdir)
+            logger.start_session("test-session", "test-model")
+
+            logger.log_context_compaction(
+                agent="lead",
+                before_tokens=480000,
+                after_tokens=120000,
+                tier=3,
+                summary="压缩了 360k tokens 的历史消息",
+            )
+
+            logger.end_session(0)
+
+            # 读取事件
+            events = []
+            for path in Path(tmpdir).rglob("*.jsonl"):
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if line.strip():
+                            events.append(json.loads(line))
+
+            compaction_events = [e for e in events if e["event"] == "trace_context_compaction"]
+            self.assertEqual(len(compaction_events), 1)
+
+            event = compaction_events[0]
+            self.assertEqual(event["agent"], "lead")
+            self.assertEqual(event["data"]["before_tokens"], 480000)
+            self.assertEqual(event["data"]["after_tokens"], 120000)
+            self.assertEqual(event["data"]["tier"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
