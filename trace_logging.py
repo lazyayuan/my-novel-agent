@@ -8,6 +8,26 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 
+def _json_serializer(obj: Any) -> Any:
+    """自定义 JSON 序列化器，处理 Anthropic API 对象类型"""
+    # 处理 Anthropic 的 Block 类型（ThinkingBlock, TextBlock, ToolUseBlock 等）
+    if hasattr(obj, "type"):
+        result = {"type": obj.type}
+        if hasattr(obj, "text"):
+            result["text"] = obj.text
+        if hasattr(obj, "name"):
+            result["name"] = obj.name
+        if hasattr(obj, "input"):
+            result["input"] = obj.input
+        if hasattr(obj, "id"):
+            result["id"] = obj.id
+        if hasattr(obj, "thinking"):
+            result["thinking"] = obj.thinking
+        return result
+    # 处理其他不可序列化的对象
+    return str(obj)
+
+
 class TraceLogger:
     """记录完整的请求 payload 用于缓存分析
 
@@ -85,7 +105,7 @@ class TraceLogger:
         if agent:
             record["agent"] = agent
 
-        self._file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self._file.write(json.dumps(record, ensure_ascii=False, default=_json_serializer) + "\n")
         self._file.flush()
 
     def log_request(self, agent: str, request_id: str, payload: Dict[str, Any]) -> None:
