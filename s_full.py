@@ -3634,7 +3634,16 @@ def _load_novel_context() -> str:
     if vol_path.exists():
         parts.append(vol_path.read_text(encoding="utf-8").strip())
 
-    return "\n\n---\n\n".join(parts)
+    if not parts:
+        return ""
+
+    return (
+        "# 当前小说写作上下文\n\n"
+        "以下是当前正在写作的小说《云阁会期》的核心世界观和当前卷纲。"
+        "请在写作过程中严格遵循这些设定。\n\n"
+        "---\n\n"
+        + "\n\n---\n\n".join(parts)
+    )
 
 
 # 缓存大纲上下文，避免每次 build 都读取文件
