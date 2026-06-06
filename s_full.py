@@ -55,6 +55,7 @@ from novel_workspace import NovelWorkspaceManager
 from runtime_logging import list_session_logs
 from runtime_logging import render_session_view
 from runtime_logging import RuntimeLogger
+from trace_logging import TraceLogger
 from story_time import calculate as story_calculate
 from story_time import compare_story_time as story_compare_story_time
 from story_time import shift_story_date as story_shift_story_date
@@ -108,6 +109,7 @@ PROMPTS = None
 HOOKS = None
 FINALIZATION = None
 LOGGER = None
+TRACE = None
 MEMORY_RUNTIME = None
 MCP_RUNTIME = None
 PROGRESS = None
@@ -1900,6 +1902,19 @@ def auto_compact(messages: list) -> list:
             )
             raw_text = "".join(block.text for block in getattr(response, "content", []) if hasattr(block, "text"))
             summary = extract_summary_text_fn(raw_text)
+
+            # Trace: 记录上下文压缩事件
+            if TRACE and TRACE.enabled:
+                before_tokens = sum(len(json.dumps(m, default=str)) for m in summary_messages) // 4
+                after_tokens = len(summary) // 4
+                TRACE.log_context_compaction(
+                    agent=scope_agent,
+                    before_tokens=before_tokens,
+                    after_tokens=after_tokens,
+                    tier=3,
+                    summary=summary[:200] if summary else "",
+                )
+
             return [
                 {"role": "user", "content": f"<compressed_context>{summary}</compressed_context>"},
                 *protected_tail,
@@ -3573,8 +3588,11 @@ def _log_openviking_error(phase: str, error: str, **extra):
 
 
 def _start_repl_session(*, session_id: str = "") -> dict:
-    global LOGGER
+    global LOGGER, TRACE
     LOGGER = RuntimeLogger.from_env(WORKDIR, session_id=session_id or None)
+    TRACE = TraceLogger()  # 从 NOVEL_AGENT_TRACE 环境变量读取配置
+    if TRACE.enabled:
+        TRACE.start_session(session_id=LOGGER.session_id, model=current_model_id())
     session_hook_result = HOOKS.run_hooks("SessionStart", {"agent_name": "lead", "agent_kind": "lead"})
     log_event(
         "session_start",
@@ -4094,11 +4112,55 @@ def agent_loop(messages: list, turn_query: str = ""):
             _mot,
             scope=usage_scope,
         )
+        # Trace: 记录请求
+        trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+        if TRACE and TRACE.enabled:
+            TRACE.log_request(
+                agent="lead",
+                request_id=trace_request_id,
+                payload={
+                    "model": model_id,
+                    "system_prompt": system_prompt,
+                    "tools": lead_tool_schemas,
+                    "messages": messages,
+                    "metadata": {
+                        "system_prompt_len": len(system_prompt),
+                        "tool_count": len(lead_tool_schemas),
+                        "message_count": len(messages),
+                    },
+                },
+            )
+        trace_start_time = time.time()
+
         response = stream_messages_create(
             model=model_id, system=system_prompt, messages=messages,
             tools=lead_tool_schemas, max_tokens=_mot, print_stream=_resolve_stream_enabled("lead"),
             agent="lead",
         )
+
+        # Trace: 记录响应
+        if TRACE and TRACE.enabled:
+            elapsed_ms = int((time.time() - trace_start_time) * 1000)
+            TRACE.log_response(
+                agent="lead",
+                request_id=trace_request_id,
+                response={
+                    "stop_reason": getattr(response, "stop_reason", "unknown"),
+                    "usage": {
+                        "input_tokens": getattr(response.usage, "input_tokens", 0),
+                        "output_tokens": getattr(response.usage, "output_tokens", 0),
+                        "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0),
+                        "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0),
+                    },
+                    "content_summary": {
+                        "text_blocks": sum(1 for b in response.content if b.type == "text"),
+                        "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
+                        "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
+                    },
+                    "duration_ms": elapsed_ms,
+                },
+            )
+
         usage_snapshot = snapshot_usage(response)
         observe_context_actual_fn(
             "lead",
@@ -4745,6 +4807,8 @@ if __name__ == "__main__":
                 except (EOFError, KeyboardInterrupt):
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
+                    if TRACE and TRACE.enabled:
+                        TRACE.end_session(0)
                     break
                 # Timeout (prompt returned None): check inbox and process
                 if query is None:
@@ -4771,6 +4835,8 @@ if __name__ == "__main__":
                 if query.strip().lower() in ("q", "exit", ""):
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "user_exit"})
+                    if TRACE and TRACE.enabled:
+                        TRACE.end_session(0)
                     break
                 if not query.strip().startswith("/"):
                     direct_answer = _submit_pending_answer(query, source="direct_input")
