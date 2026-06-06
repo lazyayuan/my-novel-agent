@@ -1631,12 +1631,27 @@ function getEventDisplay(e) {
         detail: ''
       };
 
-    case 'agent_inbox_messages':
+    case 'agent_inbox_messages': {
+      let det = d.count != null ? `消息数: ${d.count}` : '';
+      if (Array.isArray(d.messages) && d.messages.length > 0) {
+        det += `<div class="tool-chain">`;
+        for (const m of d.messages) {
+          const from = m.from || '?';
+          const type = m.type || 'message';
+          const content = m.content || '';
+          det += `<div class="tool-item">
+            <span class="tool-name">${escHtml(from)} (${escHtml(type)})</span>
+            <pre class="collapsed-fade">${escHtml(content)}</pre>
+          </div>`;
+        }
+        det += `</div>`;
+      }
       return {
         iconClass: 'agent', icon: '📥',
         label: `Agent 收件箱: <b>${escHtml(d.agent_name || '?')}</b>`,
-        detail: d.count != null ? `消息数: ${d.count}` : ''
+        detail: det
       };
+    }
 
     default:
       return {

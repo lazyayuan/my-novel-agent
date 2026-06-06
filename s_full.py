@@ -4020,7 +4020,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         inbox = BUS.read_inbox("lead")
         if inbox:
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2)}</inbox>"})
-            log_event("lead_inbox_messages", "lead_loop", {"count": len(inbox), "messages": inbox})
+            log_event("agent_inbox_messages", "lead_loop", {"agent_name": "lead", "count": len(inbox), "messages": inbox})
             progress_emit_fn(
                 "lead",
                 "消息",
