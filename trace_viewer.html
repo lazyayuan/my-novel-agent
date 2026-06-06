@@ -541,8 +541,8 @@
                 totalInput += usage.input_tokens || 0;
             }
 
-            const cacheHitRate = totalInput > 0
-                ? Math.round(totalCacheRead / totalInput * 100)
+            const cacheHitRate = (totalInput + totalCacheRead) > 0
+                ? Math.round(totalCacheRead / (totalInput + totalCacheRead) * 100)
                 : 0;
 
             elements.statsGrid.innerHTML = `
@@ -554,7 +554,7 @@
                 <div class="stat-card">
                     <h3>缓存命中率</h3>
                     <div class="value ${cacheHitRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheHitRate}%</div>
-                    <div class="label">cache_read / input</div>
+                    <div class="label">cache_read / (input + cache_read)</div>
                 </div>
                 <div class="stat-card">
                     <h3>缓存读取</h3>
@@ -597,8 +597,8 @@
             let html = '<table><tr><th>Agent</th><th>请求数</th><th>Cache %</th></tr>';
 
             for (const [agent, stats] of Object.entries(agentStats)) {
-                const cacheRate = stats.totalInput > 0
-                    ? Math.round(stats.totalCacheRead / stats.totalInput * 100)
+                const cacheRate = (stats.totalInput + stats.totalCacheRead) > 0
+                    ? Math.round(stats.totalCacheRead / (stats.totalInput + stats.totalCacheRead) * 100)
                     : 0;
 
                 html += `
@@ -640,7 +640,7 @@
                 const cacheRead = usage.cache_read_input_tokens || 0;
                 return {
                     index: idx + 1,
-                    rate: input > 0 ? Math.round(cacheRead / input * 100) : 0,
+                    rate: (input + cacheRead) > 0 ? Math.round(cacheRead / (input + cacheRead) * 100) : 0,
                     agent: r.agent,
                 };
             });
@@ -772,8 +772,8 @@
                 const usage = resp?.data?.usage || {};
                 const inputTokens = usage.input_tokens || 0;
                 const cacheRead = usage.cache_read_input_tokens || 0;
-                const cacheRate = inputTokens > 0
-                    ? Math.round(cacheRead / inputTokens * 100)
+                const cacheRate = (inputTokens + cacheRead) > 0
+                    ? Math.round(cacheRead / (inputTokens + cacheRead) * 100)
                     : 0;
 
                 const time = new Date(req.epoch_ms).toLocaleTimeString();
