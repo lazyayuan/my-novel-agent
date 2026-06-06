@@ -71,16 +71,16 @@ class NovelLedgerTests(unittest.TestCase):
         self.assertIn("age: 4 chapters", brief)
         self.assertIn("idle: 2 chapters", brief)
 
-    def test_brief_sorts_by_urgency_and_truncates(self):
+    def test_brief_sorts_by_urgency(self):
         oldest_id = self.add_ledger("CH-001", "desire", "Oldest")
         fresh_id = self.add_ledger("CH-002", "desire", "Fresh")
         middle_id = self.add_ledger("CH-003", "desire", "Middle")
         self.assertTrue(update_ledgers(self.root, "CH-009", [{"op": "update", "id": fresh_id, "note": "touch it late"}])["ok"])
 
-        brief = get_ledger_brief(self.root, "CH-010", ledger_types=["desire"], max_items_per_type=2)
+        brief = get_ledger_brief(self.root, "CH-010", ledger_types=["desire"])
         self.assertIn(oldest_id, brief)
         self.assertIn(middle_id, brief)
-        self.assertNotIn(fresh_id, brief)
+        self.assertIn(fresh_id, brief)
         self.assertLess(brief.index(oldest_id), brief.index(middle_id))
 
     def test_update_ledgers_supports_add_update_archive_lock_unlock(self):

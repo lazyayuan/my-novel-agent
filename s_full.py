@@ -995,13 +995,12 @@ def run_edit(path: str, old_string: str, new_string: str,
 
 
 def run_get_ledger_brief(current_chapter: str, ledger_types: list = None,
-                         include_locked: bool = True, max_items_per_type: int = 10) -> str:
+                         include_locked: bool = True) -> str:
     return build_ledger_brief(
         LEDGER_ROOT,
         current_chapter=current_chapter,
         ledger_types=ledger_types,
         include_locked=include_locked,
-        max_items_per_type=max_items_per_type,
     )
 
 
@@ -1592,6 +1591,26 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                     )
                     break
 
+            # Trace: 记录 subagent 请求
+            trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+            if TRACE and TRACE.enabled:
+                TRACE.log_request(
+                    agent=agent_name,
+                    request_id=trace_request_id,
+                    payload={
+                        "model": model_id,
+                        "system_prompt": system_prompt,
+                        "tools": sub_tools,
+                        "messages": sub_msgs,
+                        "metadata": {
+                            "system_prompt_len": len(system_prompt),
+                            "tool_count": len(sub_tools),
+                            "message_count": len(sub_msgs),
+                        },
+                    },
+                )
+            trace_start_time = time.time()
+
             resp = stream_messages_create(
                 model=model_id,
                 system=system_prompt,
@@ -1601,6 +1620,30 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 print_stream=_resolve_stream_enabled(agent_name),
                 agent=agent_name,
             )
+
+            # Trace: 记录 subagent 响应
+            if TRACE and TRACE.enabled:
+                elapsed_ms = int((time.time() - trace_start_time) * 1000)
+                TRACE.log_response(
+                    agent=agent_name,
+                    request_id=trace_request_id,
+                    response={
+                        "stop_reason": getattr(resp, "stop_reason", "unknown"),
+                        "usage": {
+                            "input_tokens": getattr(resp.usage, "input_tokens", 0),
+                            "output_tokens": getattr(resp.usage, "output_tokens", 0),
+                            "cache_creation_input_tokens": getattr(resp.usage, "cache_creation_input_tokens", 0),
+                            "cache_read_input_tokens": getattr(resp.usage, "cache_read_input_tokens", 0),
+                        },
+                        "content_summary": {
+                            "text_blocks": sum(1 for b in resp.content if b.type == "text"),
+                            "thinking_blocks": sum(1 for b in resp.content if b.type == "thinking"),
+                            "tool_use_blocks": sum(1 for b in resp.content if b.type == "tool_use"),
+                        },
+                        "duration_ms": elapsed_ms,
+                    },
+                )
+
             usage_snapshot = snapshot_usage(resp)
             observe_context_actual_fn(
                 agent_name,
@@ -2091,7 +2134,7 @@ class MessageBus:
     def read_inbox(self, name: str) -> list:
         path = INBOX_DIR / f"{name}.jsonl"
         if not path.exists(): return []
-        msgs = [json.loads(l) for l in path.read_text(encoding='utf-8').strip().splitlines() if l]
+        msgs = [json.loads(l) for l in path.read_text(encoding='utf-8', errors='replace').strip().splitlines() if l]
         path.write_text("", encoding='utf-8')
         return msgs
 
@@ -2100,7 +2143,7 @@ class MessageBus:
         path = INBOX_DIR / f"{name}.jsonl"
         if not path.exists():
             return []
-        text = path.read_text(encoding='utf-8').strip()
+        text = path.read_text(encoding='utf-8', errors='replace').strip()
         if not text:
             return []
         return [json.loads(l) for l in text.splitlines() if l]
@@ -2756,10 +2799,54 @@ class TeammateManager:
                                 _mot,
                                 scope=usage_scope,
                             )
+                            # Trace: 记录 teammate 请求
+                            trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+                            if TRACE and TRACE.enabled:
+                                TRACE.log_request(
+                                    agent=name,
+                                    request_id=trace_request_id,
+                                    payload={
+                                        "model": model_id,
+                                        "system_prompt": sys_prompt,
+                                        "tools": tools,
+                                        "messages": messages,
+                                        "metadata": {
+                                            "system_prompt_len": len(sys_prompt),
+                                            "tool_count": len(tools),
+                                            "message_count": len(messages),
+                                        },
+                                    },
+                                )
+                            trace_start_time = time.time()
+
                             response = stream_messages_create(
                                 model=model_id, system=sys_prompt, messages=messages,
                                 tools=tools, max_tokens=_mot, print_stream=_resolve_stream_enabled(name),
                                 agent=name)
+
+                            # Trace: 记录 teammate 响应
+                            if TRACE and TRACE.enabled:
+                                elapsed_ms = int((time.time() - trace_start_time) * 1000)
+                                TRACE.log_response(
+                                    agent=name,
+                                    request_id=trace_request_id,
+                                    response={
+                                        "stop_reason": getattr(response, "stop_reason", "unknown"),
+                                        "usage": {
+                                            "input_tokens": getattr(response.usage, "input_tokens", 0),
+                                            "output_tokens": getattr(response.usage, "output_tokens", 0),
+                                            "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0),
+                                            "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0),
+                                        },
+                                        "content_summary": {
+                                            "text_blocks": sum(1 for b in response.content if b.type == "text"),
+                                            "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
+                                            "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
+                                        },
+                                        "duration_ms": elapsed_ms,
+                                    },
+                                )
+
                             usage_snapshot = snapshot_usage(response)
                             observe_context_actual_fn(
                                 name,
@@ -3161,7 +3248,7 @@ TOOL_HANDLERS = {
     "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
     "write_file":       lambda **kw: run_write(kw["path"], kw["content"]),
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
-    "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True), kw.get("max_items_per_type", 10)),
+    "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
     "resolve_character_ids": lambda **kw: run_resolve_character_ids(kw["names"]),
     "get_character_cards": lambda **kw: run_get_character_cards(kw["character_ids"]),
@@ -3236,8 +3323,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "current_chapter": {"type": "string", "description": "当前章节 ID，CH-### 格式，如 CH-002。"},
          "ledger_types": {"type": "array", "description": "账本类型过滤，省略则返回所有类型。可选值: desire / cost / info_gap。", "items": {"type": "string", "enum": ["desire", "cost", "info_gap"]}},
-         "include_locked": {"type": "boolean", "description": "是否同时返回锁定账本，默认 true。", "default": True},
-         "max_items_per_type": {"type": "integer", "description": "每个类型/状态分区最多返回的条目数，默认 10。", "default": 10, "minimum": 1}
+         "include_locked": {"type": "boolean", "description": "是否同时返回锁定账本，默认 true。", "default": True}
      }, "required": ["current_chapter"]}},
     {"name": "update_ledgers", "description": "章节完成后批量更新小说账本。",
      "input_schema": {"type": "object", "properties": {"chapter_id": {"type": "string", "description": "章节 ID，CH-### 格式。"}, "actions": {"type": "array", "description": "账本操作列表，每个元素含 action/ledger_id/chapter_id 等字段。", "items": {"type": "object"}}}, "required": ["chapter_id", "actions"]}},

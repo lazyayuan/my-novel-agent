@@ -320,7 +320,6 @@ def get_ledger_brief(
     current_chapter: str,
     ledger_types: Optional[Iterable[str]] = None,
     include_locked: bool = True,
-    max_items_per_type: int = 10,
 ) -> str:
     parse_chapter_id(current_chapter)
     states = ["active", "locked"] if include_locked else ["active"]
@@ -344,7 +343,7 @@ def get_ledger_brief(
             section_records = sorted(section_records, key=lambda record: ledger_sort_key(record, current_chapter))
             lines.append(f"## {ledger_title(ledger_type)} / {status.capitalize()}")
             lines.append("")
-            for record in section_records[:max_items_per_type]:
+            for record in section_records:
                 lines.extend(format_brief_item(record, current_chapter))
                 lines.append("")
     return "\n".join(lines).strip()

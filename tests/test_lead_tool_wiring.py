@@ -170,7 +170,7 @@ class LeadToolWiringTests(unittest.TestCase):
         expected = {
             "read_file": ["path", "limit"],
             "write_file": ["path", "content"],
-            "get_ledger_brief": ["current_chapter", "ledger_types", "include_locked", "max_items_per_type"],
+            "get_ledger_brief": ["current_chapter", "ledger_types", "include_locked"],
             "resolve_character_ids": ["names"],
             "get_character_cards": ["character_ids"],
             "ask_graph_explorer": [

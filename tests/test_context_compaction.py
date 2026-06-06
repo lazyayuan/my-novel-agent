@@ -79,7 +79,7 @@ class ContextCompactionTests(unittest.TestCase):
             {"role": "user", "content": "准备故事状态"},
             {"role": "assistant", "content": [_ToolUseBlock("tool-1", "get_character_cards", {"character_ids": ["CH-001"]})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "character data"}]},
-            {"role": "assistant", "content": [_ToolUseBlock("tool-2", "get_ledger_brief", {"current_chapter": "CH-002", "include_locked": True, "max_items_per_type": 10})]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-2", "get_ledger_brief", {"current_chapter": "CH-002", "include_locked": True})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "ledger data"}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-3", "get_character_cards", {"character_ids": ["char_lin_muchen", "char_su_wanqing"]})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-3", "content": "card data"}]},
@@ -98,7 +98,7 @@ class ContextCompactionTests(unittest.TestCase):
             result.messages[2]["content"][0]["content"],
         )
         self.assertEqual(
-            "[ledger_brief compacted: current_chapter=CH-002, ledger_types=all, include_locked=true, max_items_per_type=10; rerun get_ledger_brief if needed]",
+            "[ledger_brief compacted: current_chapter=CH-002, ledger_types=all, include_locked=true; rerun get_ledger_brief if needed]",
             result.messages[4]["content"][0]["content"],
         )
         self.assertEqual(

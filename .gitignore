@@ -68,6 +68,14 @@ venv.bak/
 .vscode/
 .idea/
 *.swp
+
+# Novel Agent runtime
+.tasks/
+.team/
+.transcripts/
+.logs/
+.traces/
+.novels/
 *.swo
 
 # Local runtime observability

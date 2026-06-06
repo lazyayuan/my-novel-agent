@@ -360,11 +360,10 @@ def _story_source_placeholder(tool_name: str, tool_input: dict) -> str:
         else:
             ledger_type_text = "all"
         include_locked = "true" if bool(tool_input.get("include_locked", True)) else "false"
-        max_items = int(tool_input.get("max_items_per_type") or 10)
         return (
             "[ledger_brief compacted: "
             f"current_chapter={chapter}, ledger_types={ledger_type_text}, "
-            f"include_locked={include_locked}, max_items_per_type={max_items}; "
+            f"include_locked={include_locked}; "
             "rerun get_ledger_brief if needed]"
         )
     if tool_name == "get_character_cards":
