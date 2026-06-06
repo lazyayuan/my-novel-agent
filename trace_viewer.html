@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Trace Viewer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #e0e0e0;
+            line-height: 1.6;
+        }
+
+        .header {
+            background: #16213e;
+            padding: 16px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #0f3460;
+        }
+
+        .header h1 {
+            font-size: 20px;
+            color: #e94560;
+        }
+
+        .controls {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+
+        button {
+            background: #0f3460;
+            color: #e0e0e0;
+            border: 1px solid #533483;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        button:hover {
+            background: #533483;
+        }
+
+        select {
+            background: #16213e;
+            color: #e0e0e0;
+            border: 1px solid #0f3460;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+
+        .main {
+            display: flex;
+            height: calc(100vh - 60px);
+        }
+
+        .sidebar {
+            width: 250px;
+            background: #16213e;
+            border-right: 1px solid #0f3460;
+            overflow-y: auto;
+            padding: 16px;
+        }
+
+        .content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .stat-card {
+            background: #16213e;
+            padding: 16px;
+            border-radius: 8px;
+            border: 1px solid #0f3460;
+        }
+
+        .stat-card h3 {
+            font-size: 14px;
+            color: #888;
+            margin-bottom: 8px;
+        }
+
+        .stat-card .value {
+            font-size: 28px;
+            font-weight: bold;
+            color: #e94560;
+        }
+
+        .stat-card .label {
+            font-size: 12px;
+            color: #666;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #16213e;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        th {
+            background: #0f3460;
+            padding: 12px 16px;
+            text-align: left;
+            font-size: 13px;
+            color: #888;
+        }
+
+        td {
+            padding: 12px 16px;
+            border-bottom: 1px solid #1a1a2e;
+            font-size: 14px;
+        }
+
+        tr:hover {
+            background: #1a1a3e;
+        }
+
+        .cache-hit {
+            color: #4caf50;
+        }
+
+        .cache-miss {
+            color: #f44336;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: #666;
+        }
+
+        .empty-state h2 {
+            margin-bottom: 12px;
+        }
+
+        /* Detail Modal */
+        .detail-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            z-index: 1000;
+            overflow-y: auto;
+        }
+
+        .detail-content {
+            background: #16213e;
+            margin: 40px auto;
+            padding: 24px;
+            max-width: 1200px;
+            border-radius: 8px;
+            border: 1px solid #0f3460;
+        }
+
+        .detail-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid #0f3460;
+        }
+
+        .detail-header h2 {
+            font-size: 18px;
+        }
+
+        .close-btn {
+            background: #e94560;
+            border: none;
+            color: white;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        .tabs {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+
+        .tab {
+            background: #0f3460;
+            color: #888;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        .tab.active {
+            background: #533483;
+            color: #e0e0e0;
+        }
+
+        .tab-content {
+            display: none;
+        }
+
+        .tab-content.active {
+            display: block;
+        }
+
+        .code-block {
+            background: #1a1a2e;
+            padding: 16px;
+            border-radius: 4px;
+            overflow-x: auto;
+            font-family: "Fira Code", monospace;
+            font-size: 13px;
+            line-height: 1.5;
+            max-height: 400px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+
+        .diff-added {
+            background: rgba(76, 175, 80, 0.2);
+            color: #4caf50;
+        }
+
+        .diff-removed {
+            background: rgba(244, 67, 54, 0.2);
+            color: #f44336;
+        }
+
+        .tool-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .tool-tag {
+            background: #0f3460;
+            padding: 4px 12px;
+            border-radius: 16px;
+            font-size: 13px;
+        }
+
+        .message-item {
+            margin-bottom: 12px;
+            padding: 12px;
+            background: #1a1a2e;
+            border-radius: 4px;
+        }
+
+        .message-role {
+            color: #888;
+            font-size: 12px;
+            margin-bottom: 4px;
+        }
+
+        .message-content {
+            font-family: monospace;
+            white-space: pre-wrap;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+
+        /* Chart */
+        #chartContainer {
+            background: #16213e;
+            padding: 16px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+        }
+
+        #chartContainer h3 {
+            margin-bottom: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🔍 Agent Trace Viewer</h1>
+        <div class="controls">
+            <input type="file" id="dirInput" webkitdirectory directory multiple>
+            <button id="refreshBtn">🔄 刷新</button>
+            <select id="sessionFilter">
+                <option value="">所有 Session</option>
+            </select>
+            <select id="agentFilter">
+                <option value="">所有 Agent</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="main">
+        <div class="sidebar">
+            <h3>📊 Agent 统计</h3>
+            <div id="agentStats"></div>
+        </div>
+
+        <div class="content">
+            <div id="statsGrid" class="stats-grid"></div>
+            <div id="chartContainer">
+                <h3>📈 缓存命中率趋势</h3>
+                <canvas id="cacheChart" height="200"></canvas>
+            </div>
+            <div id="requestTable"></div>
+        </div>
+    </div>
+
+    <!-- Detail Modal -->
+    <div id="detailModal" class="detail-modal">
+        <div class="detail-content">
+            <div class="detail-header">
+                <h2 id="detailTitle">请求详情</h2>
+                <button class="close-btn" onclick="closeDetail()">✕ 关闭</button>
+            </div>
+
+            <div class="tabs">
+                <button class="tab active" onclick="switchTab('system', event)">System Prompt</button>
+                <button class="tab" onclick="switchTab('tools', event)">Tools</button>
+                <button class="tab" onclick="switchTab('messages', event)">Messages</button>
+                <button class="tab" onclick="switchTab('response', event)">Response</button>
+                <button class="tab" onclick="switchTab('diff', event)">Diff</button>
+            </div>
+
+            <div id="tabSystem" class="tab-content active">
+                <div id="systemPromptContent" class="code-block"></div>
+            </div>
+
+            <div id="tabTools" class="tab-content">
+                <div id="toolsContent"></div>
+            </div>
+
+            <div id="tabMessages" class="tab-content">
+                <div id="messagesContent"></div>
+            </div>
+
+            <div id="tabResponse" class="tab-content">
+                <div id="responseContent" class="code-block"></div>
+            </div>
+
+            <div id="tabDiff" class="tab-content">
+                <div id="diffContent"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 状态管理
+        const state = {
+            traces: [],
+            sessions: new Set(),
+            agents: new Set(),
+            currentSession: '',
+            currentAgent: '',
+        };
+
+        // DOM 元素
+        const elements = {
+            dirInput: document.getElementById('dirInput'),
+            refreshBtn: document.getElementById('refreshBtn'),
+            sessionFilter: document.getElementById('sessionFilter'),
+            agentFilter: document.getElementById('agentFilter'),
+            statsGrid: document.getElementById('statsGrid'),
+            requestTable: document.getElementById('requestTable'),
+            agentStats: document.getElementById('agentStats'),
+        };
+
+        // 初始化
+        function init() {
+            elements.dirInput.addEventListener('change', handleDirectorySelect);
+            elements.refreshBtn.addEventListener('click', handleRefresh);
+            elements.sessionFilter.addEventListener('change', handleSessionFilter);
+            elements.agentFilter.addEventListener('change', handleAgentFilter);
+
+            // Canvas 响应式
+            window.addEventListener('resize', resizeCanvas);
+        }
+
+        // 处理目录选择
+        function handleDirectorySelect(event) {
+            const files = Array.from(event.target.files);
+            loadTraces(files);
+        }
+
+        // 处理刷新
+        function handleRefresh() {
+            if (elements.dirInput.files.length > 0) {
+                loadTraces(Array.from(elements.dirInput.files));
+            }
+        }
+
+        // 加载 trace 文件
+        async function loadTraces(files) {
+            // 显示加载状态
+            elements.requestTable.innerHTML = `
+                <div class="empty-state">
+                    <h2>⏳ 加载中...</h2>
+                    <p>正在解析 ${files.length} 个文件</p>
+                </div>
+            `;
+
+            state.traces = [];
+            state.sessions.clear();
+            state.agents.clear();
+
+            const jsonlFiles = files.filter(f => f.name.endsWith('.jsonl'));
+
+            if (jsonlFiles.length === 0) {
+                elements.requestTable.innerHTML = `
+                    <div class="empty-state">
+                        <h2>📭 未找到 .jsonl 文件</h2>
+                        <p>请选择 .traces/ 目录</p>
+                    </div>
+                `;
+                return;
+            }
+
+            let errorCount = 0;
+
+            for (const file of jsonlFiles) {
+                try {
+                    const text = await file.text();
+                    const lines = text.split('\n').filter(l => l.trim());
+
+                    for (const line of lines) {
+                        try {
+                            const event = JSON.parse(line);
+                            state.traces.push(event);
+
+                            if (event.session_id) {
+                                state.sessions.add(event.session_id);
+                            }
+                            if (event.agent) {
+                                state.agents.add(event.agent);
+                            }
+                        } catch (e) {
+                            errorCount++;
+                        }
+                    }
+                } catch (e) {
+                    console.error(`Failed to read file ${file.name}:`, e);
+                }
+            }
+
+            if (errorCount > 0) {
+                console.warn(`解析了 ${errorCount} 行失败的数据`);
+            }
+
+            // 按时间排序
+            state.traces.sort((a, b) => a.epoch_ms - b.epoch_ms);
+
+            updateFilters();
+            resizeCanvas();
+            render();
+        }
+
+        // 更新过滤器选项
+        function updateFilters() {
+            // Session 过滤器
+            elements.sessionFilter.innerHTML = '<option value="">所有 Session</option>';
+            for (const session of state.sessions) {
+                elements.sessionFilter.innerHTML += `<option value="${session}">${session}</option>`;
+            }
+
+            // Agent 过滤器
+            elements.agentFilter.innerHTML = '<option value="">所有 Agent</option>';
+            for (const agent of state.agents) {
+                elements.agentFilter.innerHTML += `<option value="${agent}">${agent}</option>`;
+            }
+        }
+
+        // 处理过滤器变化
+        function handleSessionFilter(event) {
+            state.currentSession = event.target.value;
+            render();
+        }
+
+        function handleAgentFilter(event) {
+            state.currentAgent = event.target.value;
+            render();
+        }
+
+        // 过滤 traces
+        function getFilteredTraces() {
+            return state.traces.filter(t => {
+                if (state.currentSession && t.session_id !== state.currentSession) {
+                    return false;
+                }
+                if (state.currentAgent && t.agent !== state.currentAgent) {
+                    return false;
+                }
+                return true;
+            });
+        }
+
+        // 渲染
+        function render() {
+            const filtered = getFilteredTraces();
+            renderStats(filtered);
+            renderAgentStats(filtered);
+            renderCacheChart(filtered);
+            renderRequestTable(filtered);
+        }
+
+        // 渲染统计卡片
+        function renderStats(traces) {
+            const requests = traces.filter(t => t.event === 'trace_request');
+            const responses = traces.filter(t => t.event === 'trace_response');
+
+            // 计算缓存统计
+            let totalCacheRead = 0;
+            let totalCacheCreate = 0;
+            let totalInput = 0;
+
+            for (const resp of responses) {
+                const usage = resp.data?.usage || {};
+                totalCacheRead += usage.cache_read_input_tokens || 0;
+                totalCacheCreate += usage.cache_creation_input_tokens || 0;
+                totalInput += usage.input_tokens || 0;
+            }
+
+            const cacheHitRate = totalInput > 0
+                ? Math.round(totalCacheRead / totalInput * 100)
+                : 0;
+
+            elements.statsGrid.innerHTML = `
+                <div class="stat-card">
+                    <h3>总请求数</h3>
+                    <div class="value">${requests.length}</div>
+                    <div class="label">API 调用</div>
+                </div>
+                <div class="stat-card">
+                    <h3>缓存命中率</h3>
+                    <div class="value ${cacheHitRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheHitRate}%</div>
+                    <div class="label">cache_read / input</div>
+                </div>
+                <div class="stat-card">
+                    <h3>缓存读取</h3>
+                    <div class="value">${formatTokens(totalCacheRead)}</div>
+                    <div class="label">tokens</div>
+                </div>
+                <div class="stat-card">
+                    <h3>缓存创建</h3>
+                    <div class="value">${formatTokens(totalCacheCreate)}</div>
+                    <div class="label">tokens</div>
+                </div>
+            `;
+        }
+
+        // 渲染 Agent 统计
+        function renderAgentStats(traces) {
+            const responses = traces.filter(t => t.event === 'trace_response');
+            const agentStats = {};
+
+            for (const resp of responses) {
+                const agent = resp.agent || 'unknown';
+                if (!agentStats[agent]) {
+                    agentStats[agent] = {
+                        requests: 0,
+                        totalInput: 0,
+                        totalCacheRead: 0,
+                        totalDuration: 0,
+                    };
+                }
+
+                const stats = agentStats[agent];
+                const usage = resp.data?.usage || {};
+
+                stats.requests++;
+                stats.totalInput += usage.input_tokens || 0;
+                stats.totalCacheRead += usage.cache_read_input_tokens || 0;
+                stats.totalDuration += resp.data?.duration_ms || 0;
+            }
+
+            let html = '<table><tr><th>Agent</th><th>请求数</th><th>Cache %</th></tr>';
+
+            for (const [agent, stats] of Object.entries(agentStats)) {
+                const cacheRate = stats.totalInput > 0
+                    ? Math.round(stats.totalCacheRead / stats.totalInput * 100)
+                    : 0;
+
+                html += `
+                    <tr>
+                        <td>${agent}</td>
+                        <td>${stats.requests}</td>
+                        <td class="${cacheRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheRate}%</td>
+                    </tr>
+                `;
+            }
+
+            html += '</table>';
+            elements.agentStats.innerHTML = html;
+        }
+
+        // 渲染缓存命中率趋势图
+        function renderCacheChart(traces) {
+            const canvas = document.getElementById('cacheChart');
+            const ctx = canvas.getContext('2d');
+
+            // 获取响应事件
+            const responses = traces
+                .filter(t => t.event === 'trace_response')
+                .sort((a, b) => a.epoch_ms - b.epoch_ms);
+
+            if (responses.length === 0) {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#888';
+                ctx.font = '14px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('暂无数据', canvas.width / 2, canvas.height / 2);
+                return;
+            }
+
+            // 计算每个请求的缓存命中率
+            const data = responses.map((r, idx) => {
+                const usage = r.data?.usage || {};
+                const input = usage.input_tokens || 0;
+                const cacheRead = usage.cache_read_input_tokens || 0;
+                return {
+                    index: idx + 1,
+                    rate: input > 0 ? Math.round(cacheRead / input * 100) : 0,
+                    agent: r.agent,
+                };
+            });
+
+            // Canvas 设置
+            const width = canvas.width;
+            const height = canvas.height;
+            const padding = { top: 20, right: 20, bottom: 40, left: 50 };
+            const chartWidth = width - padding.left - padding.right;
+            const chartHeight = height - padding.top - padding.bottom;
+
+            // 清空画布
+            ctx.clearRect(0, 0, width, height);
+
+            // 绘制背景
+            ctx.fillStyle = '#1a1a2e';
+            ctx.fillRect(0, 0, width, height);
+
+            // 绘制网格线
+            ctx.strokeStyle = '#0f3460';
+            ctx.lineWidth = 0.5;
+
+            for (let i = 0; i <= 4; i++) {
+                const y = padding.top + (chartHeight / 4) * i;
+                ctx.beginPath();
+                ctx.moveTo(padding.left, y);
+                ctx.lineTo(width - padding.right, y);
+                ctx.stroke();
+
+                // Y 轴标签
+                ctx.fillStyle = '#888';
+                ctx.font = '11px sans-serif';
+                ctx.textAlign = 'right';
+                ctx.fillText((100 - i * 25) + '%', padding.left - 8, y + 4);
+            }
+
+            // 绘制数据点和连线
+            if (data.length > 0) {
+                const xStep = chartWidth / (data.length - 1 || 1);
+
+                // 绘制连线
+                ctx.beginPath();
+                ctx.strokeStyle = '#e94560';
+                ctx.lineWidth = 2;
+
+                data.forEach((d, idx) => {
+                    const x = padding.left + idx * xStep;
+                    const y = padding.top + chartHeight * (1 - d.rate / 100);
+
+                    if (idx === 0) {
+                        ctx.moveTo(x, y);
+                    } else {
+                        ctx.lineTo(x, y);
+                    }
+                });
+
+                ctx.stroke();
+
+                // 绘制数据点
+                data.forEach((d, idx) => {
+                    const x = padding.left + idx * xStep;
+                    const y = padding.top + chartHeight * (1 - d.rate / 100);
+
+                    ctx.beginPath();
+                    ctx.arc(x, y, 4, 0, Math.PI * 2);
+                    ctx.fillStyle = d.rate > 50 ? '#4caf50' : '#f44336';
+                    ctx.fill();
+                    ctx.strokeStyle = '#16213e';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                });
+
+                // X 轴标签（每隔几个显示）
+                const labelInterval = Math.max(1, Math.floor(data.length / 10));
+                data.forEach((d, idx) => {
+                    if (idx % labelInterval === 0) {
+                        const x = padding.left + idx * xStep;
+                        ctx.fillStyle = '#888';
+                        ctx.font = '11px sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.fillText('#' + d.index, x, height - 10);
+                    }
+                });
+            }
+        }
+
+        // Canvas 响应式
+        function resizeCanvas() {
+            const canvas = document.getElementById('cacheChart');
+            const container = canvas.parentElement;
+            canvas.width = container.clientWidth - 32; // 减去 padding
+            renderCacheChart(getFilteredTraces());
+        }
+
+        // 渲染请求表格
+        function renderRequestTable(traces) {
+            const requests = traces.filter(t => t.event === 'trace_request');
+
+            if (requests.length === 0) {
+                elements.requestTable.innerHTML = `
+                    <div class="empty-state">
+                        <h2>📭 暂无数据</h2>
+                        <p>选择 .traces/ 目录并点击刷新</p>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = `
+                <table>
+                    <tr>
+                        <th>#</th>
+                        <th>Agent</th>
+                        <th>时间</th>
+                        <th>Input</th>
+                        <th>Cache %</th>
+                        <th>操作</th>
+                    </tr>
+            `;
+
+            // 找到对应的 response
+            const responseMap = {};
+            for (const resp of traces.filter(t => t.event === 'trace_response')) {
+                responseMap[resp.data?.request_id] = resp;
+            }
+
+            requests.forEach((req, idx) => {
+                const resp = responseMap[req.data?.request_id];
+                const usage = resp?.data?.usage || {};
+                const inputTokens = usage.input_tokens || 0;
+                const cacheRead = usage.cache_read_input_tokens || 0;
+                const cacheRate = inputTokens > 0
+                    ? Math.round(cacheRead / inputTokens * 100)
+                    : 0;
+
+                const time = new Date(req.epoch_ms).toLocaleTimeString();
+
+                html += `
+                    <tr>
+                        <td>${idx + 1}</td>
+                        <td>${req.agent || '-'}</td>
+                        <td>${time}</td>
+                        <td>${formatTokens(inputTokens)}</td>
+                        <td class="${cacheRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheRate}%</td>
+                        <td><button onclick="showDetail('${req.data?.request_id}')">详情</button></td>
+                    </tr>
+                `;
+            });
+
+            html += '</table>';
+            elements.requestTable.innerHTML = html;
+        }
+
+        // 格式化 token 数量
+        function formatTokens(tokens) {
+            if (tokens >= 1000) {
+                return (tokens / 1000).toFixed(1) + 'k';
+            }
+            return tokens.toString();
+        }
+
+        // 显示详情
+        function showDetail(requestId) {
+            const request = state.traces.find(
+                t => t.event === 'trace_request' && t.data?.request_id === requestId
+            );
+            const response = state.traces.find(
+                t => t.event === 'trace_response' && t.data?.request_id === requestId
+            );
+
+            if (!request) {
+                alert('未找到请求数据');
+                return;
+            }
+
+            // 更新标题
+            document.getElementById('detailTitle').textContent =
+                `请求详情 — ${request.agent} — ${new Date(request.epoch_ms).toLocaleTimeString()}`;
+
+            // 渲染 System Prompt
+            document.getElementById('systemPromptContent').textContent =
+                request.data?.system_prompt || '(空)';
+
+            // 渲染 Tools
+            const tools = request.data?.tools || [];
+            let toolsHtml = `<p>共 ${tools.length} 个工具：</p><div class="tool-list">`;
+            for (const tool of tools) {
+                const name = tool.name || tool.function?.name || 'unknown';
+                toolsHtml += `<span class="tool-tag">${name}</span>`;
+            }
+            toolsHtml += '</div>';
+            document.getElementById('toolsContent').innerHTML = toolsHtml;
+
+            // 渲染 Messages
+            const messages = request.data?.messages || [];
+            let messagesHtml = `<p>共 ${messages.length} 条消息：</p>`;
+            for (let i = 0; i < messages.length; i++) {
+                const msg = messages[i];
+                const role = msg.role || 'unknown';
+                const content = typeof msg.content === 'string'
+                    ? msg.content
+                    : JSON.stringify(msg.content, null, 2);
+
+                messagesHtml += `
+                    <div class="message-item">
+                        <div class="message-role">[${i + 1}] ${role}</div>
+                        <div class="message-content">${escapeHtml(content)}</div>
+                    </div>
+                `;
+            }
+            document.getElementById('messagesContent').innerHTML = messagesHtml;
+
+            // 渲染 Response
+            if (response) {
+                const responseData = {
+                    stop_reason: response.data?.stop_reason,
+                    usage: response.data?.usage,
+                    content_summary: response.data?.content_summary,
+                    duration_ms: response.data?.duration_ms,
+                };
+                document.getElementById('responseContent').textContent =
+                    JSON.stringify(responseData, null, 2);
+            } else {
+                document.getElementById('responseContent').textContent = '(无响应数据)';
+            }
+
+            // 渲染 Diff（与前一个请求对比）
+            renderDiff(requestId);
+
+            // 显示模态框
+            document.getElementById('detailModal').style.display = 'block';
+        }
+
+        // 关闭详情
+        function closeDetail() {
+            document.getElementById('detailModal').style.display = 'none';
+        }
+
+        // 切换 Tab
+        function switchTab(tabName, event) {
+            // 隐藏所有 tab content
+            document.querySelectorAll('.tab-content').forEach(el => {
+                el.classList.remove('active');
+            });
+
+            // 移除所有 tab active 状态
+            document.querySelectorAll('.tab').forEach(el => {
+                el.classList.remove('active');
+            });
+
+            // 显示选中的 tab
+            document.getElementById('tab' + tabName.charAt(0).toUpperCase() + tabName.slice(1))
+                .classList.add('active');
+
+            // 设置 active tab
+            event.target.classList.add('active');
+        }
+
+        // 渲染 Diff
+        function renderDiff(requestId) {
+            const requests = state.traces.filter(t => t.event === 'trace_request');
+            const currentIdx = requests.findIndex(t => t.data?.request_id === requestId);
+
+            if (currentIdx <= 0) {
+                document.getElementById('diffContent').innerHTML =
+                    '<p style="color: #888;">这是第一个请求，无法对比</p>';
+                return;
+            }
+
+            const prevRequest = requests[currentIdx - 1];
+            const currentRequest = requests[currentIdx];
+
+            let diffHtml = '<h3>与上一次请求对比</h3>';
+
+            // System Prompt diff
+            const prevSystem = prevRequest.data?.system_prompt || '';
+            const currSystem = currentRequest.data?.system_prompt || '';
+
+            if (prevSystem === currSystem) {
+                diffHtml += '<p>✅ System Prompt: 无变化</p>';
+            } else {
+                diffHtml += '<p>⚠️ System Prompt: 有变化</p>';
+                diffHtml += '<div class="code-block">';
+                diffHtml += generateDiff(prevSystem, currSystem);
+                diffHtml += '</div>';
+            }
+
+            // Tools diff
+            const prevTools = (prevRequest.data?.tools || []).map(t => t.name || t.function?.name).sort();
+            const currTools = (currentRequest.data?.tools || []).map(t => t.name || t.function?.name).sort();
+
+            if (JSON.stringify(prevTools) === JSON.stringify(currTools)) {
+                diffHtml += '<p>✅ Tools: 无变化</p>';
+            } else {
+                diffHtml += '<p>⚠️ Tools: 有变化</p>';
+                const added = currTools.filter(t => !prevTools.includes(t));
+                const removed = prevTools.filter(t => !currTools.includes(t));
+                if (added.length > 0) {
+                    diffHtml += `<p class="diff-added">+ 新增: ${added.join(', ')}</p>`;
+                }
+                if (removed.length > 0) {
+                    diffHtml += `<p class="diff-removed">- 移除: ${removed.join(', ')}</p>`;
+                }
+            }
+
+            // Messages diff
+            const prevMsgCount = (prevRequest.data?.messages || []).length;
+            const currMsgCount = (currentRequest.data?.messages || []).length;
+
+            diffHtml += `<p>Messages: ${prevMsgCount} → ${currMsgCount} 条</p>`;
+
+            document.getElementById('diffContent').innerHTML = diffHtml;
+        }
+
+        // 生成简单的 diff
+        function generateDiff(oldText, newText) {
+            const oldLines = oldText.split('\n');
+            const newLines = newText.split('\n');
+            let html = '';
+
+            const maxLen = Math.max(oldLines.length, newLines.length);
+            for (let i = 0; i < maxLen; i++) {
+                if (i >= oldLines.length) {
+                    html += `<span class="diff-added">+ ${escapeHtml(newLines[i])}</span>\n`;
+                } else if (i >= newLines.length) {
+                    html += `<span class="diff-removed">- ${escapeHtml(oldLines[i])}</span>\n`;
+                } else if (oldLines[i] !== newLines[i]) {
+                    html += `<span class="diff-removed">- ${escapeHtml(oldLines[i])}</span>\n`;
+                    html += `<span class="diff-added">+ ${escapeHtml(newLines[i])}</span>\n`;
+                } else {
+                    html += `  ${escapeHtml(oldLines[i])}\n`;
+                }
+            }
+
+            return html;
+        }
+
+        // HTML 转义
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // 启动
+        init();
+    </script>
+</body>
+</html>
