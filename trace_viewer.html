@@ -822,8 +822,9 @@
             }
 
             // 更新标题
+            const sessionId = request.session_id || '';
             document.getElementById('detailTitle').textContent =
-                `请求详情 — ${request.agent} — ${new Date(request.epoch_ms).toLocaleTimeString()}`;
+                `请求详情 — ${request.agent} — ${new Date(request.epoch_ms).toLocaleTimeString()} — ${sessionId}`;
 
             // 渲染 System Prompt
             document.getElementById('systemPromptContent').textContent =
@@ -910,7 +911,7 @@
             event.target.classList.add('active');
         }
 
-        // 渲染 Diff（与同 agent 的上一条请求对比）
+        // 渲染 Diff（与同 agent、同 session 的上一条请求对比）
         function renderDiff(requestId) {
             const allRequests = state.traces.filter(t => t.event === 'trace_request');
             const currentRequest = allRequests.find(t => t.data?.request_id === requestId);
@@ -918,18 +919,21 @@
             if (!currentRequest) return;
 
             const agent = currentRequest.agent || 'unknown';
-            const agentRequests = allRequests.filter(t => (t.agent || 'unknown') === agent);
+            const sessionId = currentRequest.session_id || '';
+            const agentRequests = allRequests.filter(t =>
+                (t.agent || 'unknown') === agent && (t.session_id || '') === sessionId
+            );
             const currentIdx = agentRequests.findIndex(t => t.data?.request_id === requestId);
 
             if (currentIdx <= 0) {
                 document.getElementById('diffContent').innerHTML =
-                    `<p style="color: #888;">这是 ${agent} 的第一个请求，无法对比</p>`;
+                    `<p style="color: #888;">这是 ${agent} 在此 session 中的第一个请求，无法对比</p>`;
                 return;
             }
 
             const prevRequest = agentRequests[currentIdx - 1];
 
-            let diffHtml = `<h3>${agent} 与上一次请求对比</h3>`;
+            let diffHtml = `<h3>${agent} 与上一次请求对比 <span style="font-size:12px;color:#888;">(session: ${sessionId})</span></h3>`;
 
             // System Prompt diff
             const prevSystem = prevRequest.data?.system_prompt || '';
