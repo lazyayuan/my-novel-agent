@@ -2347,6 +2347,37 @@ class TeammateManager:
         started_txt = f" started={','.join(started)}" if started else " started=none"
         return f"Fixed teammates ensured.{started_txt}{reset_txt}"
 
+    def restart_fixed_teammates(self) -> str:
+        """关闭所有正在运行的 fixed teammate 线程并重新启动，清空对话历史。"""
+        shutdown_names = []
+        still_alive = []
+
+        # 1. 向所有在运行的 fixed teammate 发送 shutdown_request
+        for name in fixed_teammate_names():
+            if self._is_thread_running(name):
+                self.bus.send("lead", name, "Session restart — clearing history.", "shutdown_request")
+                shutdown_names.append(name)
+
+        # 2. 等待线程退出（最多 10 秒）
+        for name in shutdown_names:
+            thread = self.threads.get(name)
+            if thread and thread.is_alive():
+                thread.join(timeout=10)
+                if thread.is_alive():
+                    still_alive.append(name)
+
+        # 3. 清理已退出的线程引用
+        for name in shutdown_names:
+            if name not in still_alive:
+                self.threads.pop(name, None)
+
+        # 4. 重新启动 fixed teammates（清空历史）
+        restarted = self.ensure_fixed_teammates()
+
+        shutdown_txt = f" shutdown={','.join(shutdown_names)}" if shutdown_names else " shutdown=none"
+        alive_txt = f" still_alive={','.join(still_alive)}" if still_alive else ""
+        return f"Teammate restart complete.{shutdown_txt}{alive_txt} | {restarted}"
+
     def _claim_task_for_member(self, name: str, task_id: int) -> str:
         task = self.task_mgr.load_task(task_id)
         if not can_claim_task(name, task):
@@ -4672,6 +4703,10 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         log_event("session_end", "repl", {"reason": "session_new"})
         history.clear()
         _start_repl_session()
+        # 重启所有 fixed teammate，清空它们的对话历史
+        team_restart_result = TEAM.restart_fixed_teammates()
+        safe_print_text(f"[team] {team_restart_result}")
+        log_event("teammates_restarted", "team", {"result": team_restart_result})
         output = _render_session_current()
         safe_print_text(output)
         log_event("repl_command", "repl", {"command": "/session new", "output": output})
