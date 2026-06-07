@@ -4,6 +4,7 @@ sections:
   - core
   - read_file_sources
   - subagent_delegation
+  - novel
   - novel_ledgers
   - novel_graph
   - owned_tasking

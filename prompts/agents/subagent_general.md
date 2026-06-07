@@ -3,6 +3,7 @@ name: subagent_general
 sections:
   - core
   - read_file_sources
+  - novel
   - tool_rules
   - humanizer
 dynamic:

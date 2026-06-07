@@ -3,6 +3,7 @@ name: graph_explorer
 sections:
   - tool_rules
   - humanizer
+  - novel
 dynamic:
   - tools
   - runtime_context

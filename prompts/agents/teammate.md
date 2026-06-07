@@ -4,6 +4,7 @@ sections:
   - core
   - read_file_sources
   - subagent_delegation
+  - novel
   - tasking
   - tool_rules
   - humanizer

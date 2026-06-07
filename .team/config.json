@@ -4,7 +4,7 @@
     {
       "name": "plan_agent",
       "role": "planner",
-      "status": "idle"
+      "status": "working"
     },
     {
       "name": "writer_agent",

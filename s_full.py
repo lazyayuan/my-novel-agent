@@ -3242,8 +3242,8 @@ def _handle_read_inbox() -> str:
     """read_inbox handler: return messages immediately, no blocking."""
     msgs = BUS.read_inbox("lead")
     if msgs:
-        return json.dumps(msgs, indent=2)
-    return json.dumps({"messages": []}, indent=2)
+        return json.dumps(msgs, indent=2, ensure_ascii=False)
+    return json.dumps({"messages": []}, indent=2, ensure_ascii=False)
 
 
 TOOL_HANDLERS = {
@@ -4074,7 +4074,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         # s10: check lead inbox
         inbox = BUS.read_inbox("lead")
         if inbox:
-            messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2)}</inbox>"})
+            messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2, ensure_ascii=False)}</inbox>"})
             log_event("agent_inbox_messages", "lead_loop", {"agent_name": "lead", "count": len(inbox), "messages": inbox})
             progress_emit_fn(
                 "lead",
@@ -4771,7 +4771,7 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
         log_event("repl_command", "repl", {"command": "/team", "output": team_output})
         return "continue"
     if cmd == "/inbox":
-        inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2)
+        inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2, ensure_ascii=False)
         print(inbox_output)
         log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
         return "continue"
