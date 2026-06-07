@@ -75,7 +75,7 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('"graph_explorer": {', source)
         self.assertIn('"prompt_name": "graph_explorer"', source)
         self.assertIn('"graph_read_cypher"', source)
-        self.assertIn('return run_subagent(prompt, agent_type="graph_explorer", caller_name=caller_name)', source)
+        self.assertIn("GRAPH_EXPLORER.query(prompt)", source)
         self.assertIn("caller_name: str = \"\"", source)
 
         profile_block = source.split('"graph_explorer": {', 1)[1].split("},", 1)[0]

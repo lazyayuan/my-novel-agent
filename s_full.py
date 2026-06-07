@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 
 from anthropic import Anthropic
 from character_cards import get_character_cards as build_character_cards
@@ -1114,6 +1114,197 @@ def run_ask_user(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
+# === SECTION: graph_explorer_persistent_thread ===
+
+class GraphExplorerThread:
+    """持久单例图谱查询线程。
+
+    与短生命周期的 run_subagent 不同，此线程在一次查询完成后继续存活，
+    在两次查询之间保留 schema 采样结果等跨查询知识，等待下一次查询。
+    """
+
+    def __init__(self):
+        self._query_queue: Queue = Queue()
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+
+    # ── 公开 API ──────────────────────────────────────────────
+
+    def start(self):
+        """启动持久查询线程（幂等：已在运行则跳过）。"""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._query_queue = Queue()
+        self._stopped = False
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="graph-explorer"
+        )
+        self._thread.start()
+        log_event(
+            "graph_explorer_thread_start",
+            "team",
+            {"thread_name": "graph-explorer"},
+        )
+
+    def stop(self, timeout: float = 10.0) -> None:
+        """关闭查询线程，等待最多 *timeout* 秒。"""
+        self._stopped = True
+        self._query_queue.put(None)  # 唤醒 idle 状态下的线程
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        log_event(
+            "graph_explorer_thread_stop",
+            "team",
+            {"thread_name": "graph-explorer", "was_alive": thread is not None},
+        )
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def query(self, prompt: str, timeout: float = 120.0) -> str:
+        """同步查询。阻塞直到结果就绪或超时。"""
+        if not self.is_running():
+            self.start()
+        result_queue: Queue = Queue()
+        self._query_queue.put((prompt, result_queue))
+        try:
+            return result_queue.get(timeout=timeout)
+        except Empty:
+            return "Error: 图谱探索查询超时，请重试。"
+
+    # ── 内部实现 ──────────────────────────────────────────────
+
+    def _run(self):
+        # ---- 一次性初始化 ----
+        profile = _subagent_profile("graph_explorer")
+        agent_role: str = str(profile["agent_role"])
+        prompt_name: str = str(profile["prompt_name"])
+        agent_name = "graph_explorer"
+
+        tool_names: list = list(profile.get("tool_names", []))
+        _tools = [_subagent_tool_schema(name) for name in tool_names]
+
+        _handlers = {
+            "graph_read_cypher": lambda **kw: run_graph_read_cypher(
+                kw["cypher"], kw.get("params"), kw.get("limit"),
+            ),
+            "ask_user": lambda **kw: run_ask_user(
+                kw["question"],
+                kw.get("context"),
+                kw.get("options"),
+                caller_name=agent_name,
+            ),
+        }
+
+        _system_prompt = PROMPTS.build(
+            prompt_name,
+            agent_name=agent_name,
+            agent_role=agent_role,
+            team_name=TEAM.config.get("team_name", "default"),
+            runtime_context={
+                "subagent_caller_name": "",
+                "subagent_caller_is_fixed": False,
+                "subagent_requested_profile": agent_role,
+            },
+        )
+
+        _model_id = current_model_id()
+        _max_tokens = max_output_tokens_for_model(_model_id)
+        _do_stream = _resolve_stream_enabled(agent_name)
+
+        messages: list = []  # 跨查询持久化的对话历史
+
+        # ---- 主循环 ----
+        while not self._stopped:
+            try:
+                item = self._query_queue.get(timeout=1.0)
+            except Empty:
+                continue
+
+            if item is None or self._stopped:
+                break
+
+            query_prompt, result_queue = item
+            messages.append({"role": "user", "content": query_prompt})
+
+            try:
+                result = self._process_one_query(
+                    messages, _system_prompt, _tools, _handlers,
+                    agent_name, _model_id, _max_tokens, _do_stream,
+                )
+            except Exception as exc:
+                log_event(
+                    "graph_explorer_query_error",
+                    "team",
+                    {"error": str(exc)},
+                )
+                result = f"图谱查询出错: {exc}"
+
+            result_queue.put(result)
+
+    @staticmethod
+    def _process_one_query(
+        messages: list,
+        system_prompt: str,
+        tools: list,
+        handlers: dict,
+        agent_name: str,
+        model_id: str,
+        max_tokens: int,
+        do_stream: bool,
+    ) -> str:
+        """单次查询的多轮 tool-use 循环。最多 30 轮。"""
+        for _ in range(30):
+            resp = stream_messages_create(
+                model=model_id,
+                system=system_prompt,
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                print_stream=do_stream,
+                agent=agent_name,
+            )
+
+            messages.append({"role": "assistant", "content": resp.content})
+
+            if resp.stop_reason != "tool_use":
+                return (
+                    "".join(
+                        b.text for b in resp.content if hasattr(b, "text")
+                    )
+                    or "(图谱探索器未返回文字摘要)"
+                )
+
+            # 处理工具调用
+            results: list = []
+            for block in resp.content:
+                if block.type != "tool_use":
+                    continue
+                tool_input = dict(block.input or {})
+                handler = handlers.get(
+                    block.name, lambda **kw: "Unknown tool"
+                )
+                try:
+                    output = str(handler(**tool_input))
+                except Exception as exc:
+                    output = (
+                        f"工具 {block.name} 调用失败: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": str(output)[:50000],
+                    }
+                )
+
+            messages.append({"role": "user", "content": results})
+
+        return "(图谱探索器超出最大轮次)"
+
+
 def run_ask_graph_explorer(
     questions: list,
     context: str,
@@ -1130,7 +1321,7 @@ def run_ask_graph_explorer(
         "Use graph evidence first, then return concise findings and unknowns.\n"
         f"{json.dumps(packet, ensure_ascii=False, indent=2)}"
     )
-    return run_subagent(prompt, agent_type="graph_explorer", caller_name=caller_name)
+    return GRAPH_EXPLORER.query(prompt)
 
 
 def apply_graph_actions(actions: list) -> dict:
@@ -3177,6 +3368,7 @@ TASK_MGR = TaskManager()
 BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
+GRAPH_EXPLORER = GraphExplorerThread()
 USER_QUESTIONS = UserQuestionManager()
 
 
@@ -4707,6 +4899,10 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         team_restart_result = TEAM.restart_fixed_teammates()
         safe_print_text(f"[team] {team_restart_result}")
         log_event("teammates_restarted", "team", {"result": team_restart_result})
+        # 重启 graph_explorer 持久线程，清空查询历史
+        GRAPH_EXPLORER.stop()
+        GRAPH_EXPLORER.start()
+        safe_print_text("[team] graph_explorer 持久线程已重启")
         output = _render_session_current()
         safe_print_text(output)
         log_event("repl_command", "repl", {"command": "/session new", "output": output})
@@ -4971,6 +5167,8 @@ if __name__ == "__main__":
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
+    GRAPH_EXPLORER.start()
+    print("[team] graph_explorer 持久线程已启动")
     history = []
     repl_prompt = create_repl_prompt()
     lead_poller = None
