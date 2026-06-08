@@ -969,7 +969,8 @@
                         <th>#</th>
                         <th>Agent</th>
                         <th>时间</th>
-                        <th>Input</th>
+                        <th>缓存未命中</th>
+                        <th>缓存命中</th>
                         <th>Cache %</th>
                         <th>操作</th>
                     </tr>
@@ -998,6 +999,7 @@
                         <td>${req.agent || '-'}</td>
                         <td>${time}</td>
                         <td>${formatTokens(inputTokens)}</td>
+                        <td>${formatTokens(cacheRead)}</td>
                         <td class="${cacheRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheRate}%</td>
                         <td><button onclick="showDetail('${req.data?.request_id}')">详情</button></td>
                     </tr>
