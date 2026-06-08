@@ -368,6 +368,9 @@
             </div>
 
             <div id="tabRaw" class="tab-content">
+                <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
+                    <button onclick="copyRawJson()" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制</button>
+                </div>
                 <div id="rawContent" class="code-block"></div>
             </div>
         </div>
@@ -1095,6 +1098,26 @@
 
             // 显示模态框
             document.getElementById('detailModal').style.display = 'block';
+        }
+
+        // 复制 Raw JSON
+        function copyRawJson() {
+            const rawContent = document.getElementById('rawContent');
+            if (!rawContent) return;
+
+            const text = rawContent.textContent;
+            navigator.clipboard.writeText(text).then(() => {
+                // 短暂显示复制成功
+                const btn = event.target;
+                const originalText = btn.textContent;
+                btn.textContent = '✅ 已复制';
+                setTimeout(() => {
+                    btn.textContent = originalText;
+                }, 1500);
+            }).catch(err => {
+                console.error('复制失败:', err);
+                alert('复制失败，请手动选择复制');
+            });
         }
 
         // 关闭详情
