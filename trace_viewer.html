@@ -974,6 +974,7 @@
                         <th>时间</th>
                         <th>缓存未命中</th>
                         <th>缓存命中</th>
+                        <th>新增输入</th>
                         <th>Cache %</th>
                         <th>操作</th>
                     </tr>
@@ -985,13 +986,17 @@
                 responseMap[resp.data?.request_id] = resp;
             }
 
+            let prevTotalInput = 0;
+
             requests.forEach((req, idx) => {
                 const resp = responseMap[req.data?.request_id];
                 const usage = resp?.data?.usage || {};
                 const inputTokens = usage.input_tokens || 0;
                 const cacheRead = usage.cache_read_input_tokens || 0;
-                const cacheRate = (inputTokens + cacheRead) > 0
-                    ? Math.round(cacheRead / (inputTokens + cacheRead) * 100)
+                const totalInput = inputTokens + cacheRead;
+                const newInput = idx === 0 ? totalInput : totalInput - prevTotalInput;
+                const cacheRate = totalInput > 0
+                    ? Math.round(cacheRead / totalInput * 100)
                     : 0;
 
                 const time = new Date(req.epoch_ms).toLocaleTimeString();
@@ -1003,10 +1008,13 @@
                         <td>${time}</td>
                         <td>${formatTokens(inputTokens)}</td>
                         <td>${formatTokens(cacheRead)}</td>
+                        <td>${formatTokens(newInput)}</td>
                         <td class="${cacheRate > 50 ? 'cache-hit' : 'cache-miss'}">${cacheRate}%</td>
                         <td><button onclick="showDetail('${req.data?.request_id}')">详情</button></td>
                     </tr>
                 `;
+
+                prevTotalInput = totalInput;
             });
 
             html += '</table>';
