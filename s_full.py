@@ -1228,16 +1228,27 @@ class GraphExplorerThread:
             query_prompt, result_queue = item
             messages.append({"role": "user", "content": query_prompt})
 
+            # per-query 日志上下文
+            agent_run_id = f"ge-{uuid.uuid4().hex[:10]}"
+            base_log_ctx = build_agent_log_context(
+                agent_name,
+                "subagent",
+                agent_role=agent_role,
+                agent_run_id=agent_run_id,
+                prompt_name=prompt_name,
+            )
+
             try:
                 result = self._process_one_query(
                     messages, _system_prompt, _tools, _handlers,
                     agent_name, _model_id, _max_tokens, _do_stream,
+                    base_log_ctx,
                 )
             except Exception as exc:
                 log_event(
-                    "graph_explorer_query_error",
-                    "team",
-                    {"error": str(exc)},
+                    "agent_loop_error",
+                    "subagent",
+                    {**base_log_ctx, "error": str(exc)},
                 )
                 result = f"图谱查询出错: {exc}"
 
@@ -1253,54 +1264,168 @@ class GraphExplorerThread:
         model_id: str,
         max_tokens: int,
         do_stream: bool,
+        base_log_ctx: dict,
     ) -> str:
         """单次查询的多轮 tool-use 循环。最多 30 轮。"""
-        for _ in range(30):
-            resp = stream_messages_create(
-                model=model_id,
-                system=system_prompt,
-                messages=messages,
-                tools=tools,
-                max_tokens=max_tokens,
-                print_stream=do_stream,
-                agent=agent_name,
-            )
+        log_event(
+            "agent_loop_start",
+            "subagent",
+            {**base_log_ctx, "tool_count": len(tools), "max_rounds": 30},
+        )
+        resp = None
+        termination_reason = "no_response"
+        try:
+            for round_index in range(1, 31):
+                round_log_ctx = {**base_log_ctx, "round_index": round_index}
 
-            messages.append({"role": "assistant", "content": resp.content})
-
-            if resp.stop_reason != "tool_use":
-                return (
-                    "".join(
-                        b.text for b in resp.content if hasattr(b, "text")
-                    )
-                    or "(图谱探索器未返回文字摘要)"
-                )
-
-            # 处理工具调用
-            results: list = []
-            for block in resp.content:
-                if block.type != "tool_use":
-                    continue
-                tool_input = dict(block.input or {})
-                handler = handlers.get(
-                    block.name, lambda **kw: "Unknown tool"
-                )
-                try:
-                    output = str(handler(**tool_input))
-                except Exception as exc:
-                    output = (
-                        f"工具 {block.name} 调用失败: "
-                        f"{type(exc).__name__}: {exc}"
-                    )
-                results.append(
+                # ── model_request 日志 ──
+                log_event(
+                    "model_request",
+                    "subagent",
                     {
+                        **round_log_ctx,
+                        "model": model_id,
+                        "message_count": len(messages),
+                        "system_prompt_len": len(system_prompt),
+                        "tool_count": len(tools),
+                        "max_tokens": max_tokens,
+                    },
+                )
+
+                # ── Trace: 记录请求 ──
+                trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+                if TRACE and TRACE.enabled:
+                    TRACE.log_request(
+                        agent=agent_name,
+                        request_id=trace_request_id,
+                        payload={
+                            "model": model_id,
+                            "system_prompt": system_prompt,
+                            "tools": tools,
+                            "messages": messages,
+                            "metadata": {
+                                "system_prompt_len": len(system_prompt),
+                                "tool_count": len(tools),
+                                "message_count": len(messages),
+                            },
+                        },
+                    )
+                trace_start_time = time.time()
+
+                resp = stream_messages_create(
+                    model=model_id,
+                    system=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    print_stream=do_stream,
+                    agent=agent_name,
+                )
+
+                # ── Trace: 记录响应 ──
+                if TRACE and TRACE.enabled:
+                    elapsed_ms = int((time.time() - trace_start_time) * 1000)
+                    TRACE.log_response(
+                        agent=agent_name,
+                        request_id=trace_request_id,
+                        response={
+                            "stop_reason": getattr(resp, "stop_reason", "unknown"),
+                            "usage": {
+                                "input_tokens": getattr(resp.usage, "input_tokens", 0),
+                                "output_tokens": getattr(resp.usage, "output_tokens", 0),
+                                "cache_creation_input_tokens": getattr(resp.usage, "cache_creation_input_tokens", 0),
+                                "cache_read_input_tokens": getattr(resp.usage, "cache_read_input_tokens", 0),
+                            },
+                            "content_summary": {
+                                "text_blocks": sum(1 for b in resp.content if b.type == "text"),
+                                "thinking_blocks": sum(1 for b in resp.content if b.type == "thinking"),
+                                "tool_use_blocks": sum(1 for b in resp.content if b.type == "tool_use"),
+                            },
+                            "duration_ms": elapsed_ms,
+                        },
+                    )
+
+                # ── model_response 日志 ──
+                usage_snapshot = snapshot_usage(resp)
+                log_event(
+                    "model_response",
+                    "subagent",
+                    {
+                        **round_log_ctx,
+                        "model": model_id,
+                        "stop_reason": getattr(resp, "stop_reason", None),
+                        "usage": usage_snapshot,
+                    },
+                )
+
+                messages.append({"role": "assistant", "content": resp.content})
+
+                if resp.stop_reason != "tool_use":
+                    termination_reason = "completed"
+                    return (
+                        "".join(
+                            b.text for b in resp.content if hasattr(b, "text")
+                        )
+                        or "(图谱探索器未返回文字摘要)"
+                    )
+
+                # ── 处理工具调用 ──
+                results: list = []
+                for block in resp.content:
+                    if block.type != "tool_use":
+                        continue
+                    tool_input = dict(block.input or {})
+                    tool_started_at = time.time()
+                    log_event(
+                        "tool_start",
+                        "subagent",
+                        {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input},
+                    )
+                    status = "ok"
+                    handler = handlers.get(
+                        block.name, lambda **kw: "Unknown tool"
+                    )
+                    try:
+                        output = str(handler(**tool_input))
+                    except Exception as exc:
+                        status = "error"
+                        output = (
+                            f"工具 {block.name} 调用失败: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                    log_event(
+                        "tool_end",
+                        "subagent",
+                        {
+                            **round_log_ctx,
+                            "tool_name": block.name,
+                            "status": status,
+                            "duration_ms": int((time.time() - tool_started_at) * 1000),
+                            **tool_output_log_fields(block.name, output, status),
+                        },
+                    )
+                    tool_result = {
                         "type": "tool_result",
                         "tool_use_id": block.id,
                         "content": str(output)[:50000],
                     }
-                )
+                    if status == "error":
+                        tool_result["is_error"] = True
+                    results.append(tool_result)
 
-            messages.append({"role": "user", "content": results})
+                messages.append({"role": "user", "content": results})
+
+            termination_reason = "max_rounds"
+        finally:
+            log_event(
+                "agent_shutdown",
+                "subagent",
+                {
+                    **base_log_ctx,
+                    "reason": termination_reason,
+                    "had_response": resp is not None,
+                },
+            )
 
         return "(图谱探索器超出最大轮次)"
 
