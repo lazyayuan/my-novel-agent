@@ -369,7 +369,7 @@
 
             <div id="tabRaw" class="tab-content">
                 <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
-                    <button onclick="copyRawJson()" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制</button>
+                    <button onclick="copyRawJson(this)" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制</button>
                 </div>
                 <div id="rawContent" class="code-block"></div>
             </div>
@@ -1113,14 +1113,13 @@
         }
 
         // 复制 Raw JSON
-        function copyRawJson() {
+        function copyRawJson(btn) {
             const rawContent = document.getElementById('rawContent');
             if (!rawContent) return;
 
             const text = rawContent.textContent;
             navigator.clipboard.writeText(text).then(() => {
                 // 短暂显示复制成功
-                const btn = event.target;
                 const originalText = btn.textContent;
                 btn.textContent = '✅ 已复制';
                 setTimeout(() => {
