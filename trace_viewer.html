@@ -1001,7 +1001,7 @@
 
                 // 判断缓存未命中和新增输入的差距是否超过5%
                 const diff = Math.abs(inputTokens - newInput);
-                const isSignificantDiff = inputTokens > 0 && (diff / inputTokens) > 0.05;
+                const isSignificantDiff = inputTokens > 0 && (diff / inputTokens) > 0.2;
 
                 const time = new Date(req.epoch_ms).toLocaleTimeString();
 
