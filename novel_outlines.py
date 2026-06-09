@@ -63,6 +63,13 @@ def _read_text(path: Path) -> Optional[str]:
     return path.read_text(encoding="utf-8").strip()
 
 
+def ensure_outline_dirs(workdir: Path) -> None:
+    """确保大纲目录结构存在。"""
+    outlines_root = Path(workdir) / "planning" / "outlines"
+    for sub in ("", "volumes", "chapters"):
+        (outlines_root / sub).mkdir(parents=True, exist_ok=True)
+
+
 def _scan_outlines(directory: Path, id_re: "re.Pattern[str]", count: int) -> List[Dict[str, str]]:
     """扫描目录下的大纲文件，按 ID 倒序返回最近 count 个。"""
     if count <= 0 or not directory.is_dir():
@@ -89,6 +96,7 @@ def get_outline_brief(
     if int(recent_volume_count) < 0:
         raise ValueError("recent_volume_count must be >= 0")
 
+    ensure_outline_dirs(workdir)
     outlines_root = Path(workdir) / "planning" / "outlines"
     lines = ["# Outline Brief", ""]
 
