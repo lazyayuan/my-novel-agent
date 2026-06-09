@@ -1355,6 +1355,7 @@ class GraphExplorerThread:
                         "model": model_id,
                         "stop_reason": getattr(resp, "stop_reason", None),
                         "usage": usage_snapshot,
+                        "content": getattr(resp, "content", None),
                     },
                 )
 
