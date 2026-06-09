@@ -5283,7 +5283,7 @@ def _dummy_context():
 
 
 # === SECTION: repl ===
-if __name__ == "__main__":
+def main():
     _start_repl_session()
     stale_ids = TASK_MGR.reset_stale_tasks()
     if stale_ids:
@@ -5410,4 +5410,8 @@ if __name__ == "__main__":
     finally:
         if lead_poller:
             lead_poller.stop()
+
+
+if __name__ == "__main__":
+    main()
 
