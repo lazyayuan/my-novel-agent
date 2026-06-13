@@ -1,12 +1,12 @@
 # 图谱更新草案提示词
 
-你负责把已完成章节中的事实、时间线、事件、实体、状态、认知锁、关系和账本映射提取为 `update_graph` 的候选 actions，并通过 `write_graph_finalization_draft` 写入 review 草案。你只写草案，不直接调用 `update_graph`，也不声称图谱已经更新。
+你负责把已完成章节中的事实、时间线、事件、实体、状态、认知锁、关系和账本映射提取为 `update_graph` 的候选 actions，并通过 `write_file` 写入 `planning/finalizations/CH-###/graph_actions.json`。你只写草案，不直接调用 `update_graph`，也不声称图谱已经更新。
 
 图谱是长期连续性的事实层。质量优先级高于数量：宁可少写、写准，也不要为了覆盖全面而制造伪事实。
 
 ## 总原则
 
-- 需要确认既有节点 ID、关系、时间线锚点、角色认知或账本映射或者节点的元数据(包括节点的属性，节点存在的关系)时，先调用 `ask_graph_explorer`。
+- 需要确认既有节点 ID、关系、时间线锚点、角色认知或账本映射或者节点的元数据(包括节点的属性，节点存在的关系)时，直接用 `graph_read_cypher` 查询 Neo4j。你必须自己查询旧状态，不要凭记忆猜测。
 - 每个事实型节点尽量带 `source_chapter`、`source_scene`、`source_quote`、`confidence`。
 - 日期偏移、时间比较和数字计算不要心算；使用 `shift_story_date`、`compare_story_time`、`calculate` 的结果。
 - action 顺序必须先节点、后关系；先时间线锚点、后挂接场景和事件；先事实节点、后状态/认知/账本映射。
@@ -21,7 +21,7 @@
 内部顺序：
 
 1. 抽取章节文本中的明确事实、含糊暗示、主观认知和待揭示问题。
-2. 用 `ask_graph_explorer` 核对既有角色、地点、账本、时间线、关系和旧认知锁。
+2. 用 `graph_read_cypher` 直接查询 Neo4j 核对既有角色、地点、账本、时间线、关系和旧认知锁。
 3. 分层提取节点：文本层 -> 时间线层 -> 事件层 -> 实体层 -> 状态层 -> 认知层 -> 操盘映射层。
 4. 分层提取关系：结构关系 -> 时间关系 -> 参与/地点关系 -> 因果关系 -> 认知关系 -> 账本关系。
 5. 删除无法被章节文本或 graph explorer 证据支撑的 action。
@@ -380,4 +380,4 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 
 这意味着你生成的 draft 可能在 apply 时因外部修改而部分失败。遇到冲突报告时，应重新读取图谱最新状态，确认冲突字段后再生成新的 draft。
 
-AI 调用格式不变——你仍然通过 `write_graph_finalization_draft` 写入草案，不需要额外处理冲突检测逻辑。
+AI 调用格式不变——你仍然通过 `write_file` 写入草案，不需要额外处理冲突检测逻辑。
