@@ -292,7 +292,7 @@ Return JSON only.
         self.assertIn("Return JSON only.", prompt)
         self.assertIn("Role: finalizer", prompt)
 
-    def test_repository_graph_explorer_prompt_includes_hard_graph_guidance(self):
+    def test_repository_graph_agent_prompt_includes_hard_graph_guidance(self):
         repo_root = Path(__file__).resolve().parents[1]
         runtime = PromptRuntime(
             workdir=repo_root,
@@ -300,12 +300,12 @@ Return JSON only.
             prompts_dir=repo_root / "prompts",
             tools_provider=lambda ctx: [
                 {"name": "graph_read_cypher", "description": "Read-only cypher.", "input_schema": {"properties": {}}},
-                {"name": "ask_graph_explorer", "description": "Delegate graph checks.", "input_schema": {"properties": {}}},
+                {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
             ],
             skills_provider=lambda: [],
         )
 
-        graph_prompt = runtime.build("graph_explorer", agent_name="subagent-graph-explorer", agent_role="graph_explorer")
+        graph_prompt = runtime.build("graph_agent", agent_name="graph_agent", agent_role="graph_agent")
         plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
 
         self.assertIn("graph-confirmed", graph_prompt)
@@ -335,7 +335,7 @@ Return JSON only.
             "lead",
             "plan_agent",
             "writer_agent",
-            "finalize_agent",
+            "graph_agent",
             "teammate",
             "subagent_explore",
             "subagent_general",
@@ -361,34 +361,20 @@ Return JSON only.
             prompts_dir=repo_root / "prompts",
             tools_provider=lambda ctx: [
                 {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
+                {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
                 {
-                    "name": "write_ledger_finalization_draft",
-                    "description": "Write ledger draft.",
-                    "input_schema": {"properties": {}},
-                },
-                {
-                    "name": "write_character_card_finalization_draft",
-                    "description": "Write card draft.",
-                    "input_schema": {"properties": {}},
-                },
-                {
-                    "name": "write_graph_finalization_draft",
-                    "description": "Write graph draft.",
-                    "input_schema": {"properties": {}},
-                },
-                {
-                    "name": "ask_graph_explorer",
-                    "description": "Delegate graph checks.",
-                    "input_schema": {"properties": {}},
-                },
-                {
-                    "name": "resolve_character_ids",
-                    "description": "Resolve character ids.",
+                    "name": "graph_read_cypher",
+                    "description": "Read-only cypher.",
                     "input_schema": {"properties": {}},
                 },
                 {
                     "name": "get_ledger_brief",
                     "description": "Read ledger brief.",
+                    "input_schema": {"properties": {}},
+                },
+                {
+                    "name": "resolve_character_ids",
+                    "description": "Resolve character ids.",
                     "input_schema": {"properties": {}},
                 },
             ],
@@ -403,14 +389,16 @@ Return JSON only.
                 self.assertIn("内部推理", section)
                 self.assertIn("禁止", section)
 
-        finalize_prompt = runtime.build("finalize_agent", agent_name="finalize_agent", agent_role="finalizer")
-        self.assertIn("write_ledger_finalization_draft", finalize_prompt)
-        self.assertIn("write_character_card_finalization_draft", finalize_prompt)
-        self.assertIn("write_graph_finalization_draft", finalize_prompt)
-        self.assertIn("完整 Markdown", finalize_prompt)
-        self.assertIn("分层提取", finalize_prompt)
+        graph_prompt = runtime.build("graph_agent", agent_name="graph_agent", agent_role="graph_agent")
+        self.assertIn("write_file", graph_prompt)
+        self.assertIn("graph_read_cypher", graph_prompt)
+        self.assertNotIn("write_ledger_finalization_draft", graph_prompt)
+        self.assertNotIn("write_character_card_finalization_draft", graph_prompt)
+        self.assertNotIn("write_graph_finalization_draft", graph_prompt)
+        self.assertIn("完整 Markdown", graph_prompt)
+        self.assertIn("分层提取", graph_prompt)
         for marker in ("文本层", "事件层", "实体层", "状态层", "认知层", "操盘映射层"):
-            self.assertIn(marker, finalize_prompt)
+            self.assertIn(marker, graph_prompt)
         for marker in (
             "TL-MAIN",
             "calendar_date",
@@ -425,7 +413,7 @@ Return JSON only.
             "record_info_gap",
             "link_ledger_ref",
         ):
-            self.assertIn(marker, finalize_prompt)
+            self.assertIn(marker, graph_prompt)
 
     def test_repository_subagent_delegation_section_inclusion_rules(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -440,13 +428,13 @@ Return JSON only.
         section_marker = "`task` 是模型可见的委派工具"
         plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
         writer_prompt = runtime.build("writer_agent", agent_name="writer_agent", agent_role="writer")
-        finalize_prompt = runtime.build("finalize_agent", agent_name="finalize_agent", agent_role="finalizer")
+        graph_prompt = runtime.build("graph_agent", agent_name="graph_agent", agent_role="graph_agent")
         teammate_prompt = runtime.build("teammate", agent_name="worker-1", agent_role="teammate")
         lead_prompt = runtime.build("lead", agent_name="lead", agent_role="lead")
 
         self.assertIn(section_marker, plan_prompt)
         self.assertIn(section_marker, writer_prompt)
-        self.assertIn(section_marker, finalize_prompt)
+        self.assertIn(section_marker, graph_prompt)
         self.assertIn(section_marker, teammate_prompt)
         self.assertNotIn(section_marker, lead_prompt)
 

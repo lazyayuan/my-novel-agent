@@ -161,17 +161,18 @@ class ChapterFinalizationTests(unittest.TestCase):
         )
         self.assertFalse((self.root / "planning" / "finalizations" / "CH-002").exists())
 
-    def test_build_finalization_task_request_targets_finalize_agent(self):
+    def test_build_finalization_task_request_targets_graph_agent(self):
         self.assertTrue(hasattr(chapter_finalization, "build_finalization_task_request"))
 
         request = chapter_finalization.build_finalization_task_request("CH-002", "chapters/chapter_2.md")
 
-        self.assertEqual("finalize_agent", request["owner"])
+        self.assertEqual("graph_agent", request["owner"])
         self.assertIn("CH-002", request["subject"])
         self.assertIn("chapters/chapter_2.md", request["context"])
-        self.assertIn("write_ledger_finalization_draft", request["context"])
-        self.assertIn("write_character_card_finalization_draft", request["context"])
-        self.assertIn("write_graph_finalization_draft", request["context"])
+        self.assertIn("write_file", request["context"])
+        self.assertNotIn("write_ledger_finalization_draft", request["context"])
+        self.assertNotIn("write_character_card_finalization_draft", request["context"])
+        self.assertNotIn("write_graph_finalization_draft", request["context"])
         self.assertIn("/finalize_apply CH-002", request["context"])
 
     def test_write_domain_drafts_create_review_folder_without_extractor(self):
