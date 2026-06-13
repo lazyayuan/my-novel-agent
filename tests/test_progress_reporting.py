@@ -29,6 +29,7 @@ def _load_progress_symbols():
         "hashlib": __import__("hashlib"),
         "re": __import__("re"),
         "os": __import__("os"),
+        "sys": __import__("sys"),
         "TOOL_META": {},
     }
     exec(code, namespace)
@@ -240,14 +241,14 @@ class ProgressReporterTests(unittest.TestCase):
             emit_fn=lines.append,
         )
 
-        reporter.emit_tool_start("finalize_agent", "write_ledger_finalization_draft")
+        reporter.emit_tool_start("plan_agent", "write_file")
 
         self.assertEqual(0, len(lines))
 
     def test_emit_tool_start_enabled_for_non_lead_via_env(self):
         ProgressReporter, _ = _load_progress_symbols()
         import os as _os
-        key = "NOVEL_AGENT_PROGRESS_FINALIZE_AGENT"
+        key = "NOVEL_AGENT_PROGRESS_GRAPH_AGENT"
         old = _os.environ.get(key)
         try:
             _os.environ[key] = "true"
@@ -258,9 +259,9 @@ class ProgressReporterTests(unittest.TestCase):
                 now_fn=lambda: 1.0,
                 emit_fn=lines.append,
             )
-            reporter.emit_tool_start("finalize_agent", "TodoWrite")
+            reporter.emit_tool_start("graph_agent", "TodoWrite")
             self.assertEqual(1, len(lines))
-            self.assertIn("[finalize_agent]", lines[0])
+            self.assertIn("[graph_agent]", lines[0])
         finally:
             if old is None:
                 _os.environ.pop(key, None)

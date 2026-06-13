@@ -3377,7 +3377,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "subject": {"type": "string", "description": "简短任务标题。"},
          "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
-         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/finalize_agent。"},
+         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/graph_agent。"},
          "blocked_by": {"type": "array", "description": "前置依赖任务 ID 列表。这些任务完成后，本任务才会解除阻塞。", "items": {"type": "integer"}}
      }, "required": ["subject", "context"]}},
     {"name": "task_get", "description": "按 ID 获取任务详情。",

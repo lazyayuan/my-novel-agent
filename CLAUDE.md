@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-Python 3.9+ 多 agent 小说写作系统，基于 Anthropic API (Claude) 驱动。REPL 交互，lead agent 协调固定队友（plan_agent / writer_agent / finalize_agent）和子代理，Neo4j 图谱存储故事知识，三账本（desire/cost/info_gap）追踪叙事要素，章节终稿闸门确保数据一致性。
+Python 3.9+ 多 agent 小说写作系统，基于 Anthropic API (Claude) 驱动。REPL 交互，lead agent 协调固定队友（plan_agent / writer_agent / graph_agent）和子代理，Neo4j 图谱存储故事知识，三账本（desire/cost/info_gap）追踪叙事要素，章节终稿闸门确保数据一致性。
 
 主入口 `s_full.py`（必须在仓库根目录运行）。`src/` 目录未启用，所有实现在根目录。
 
@@ -129,21 +129,20 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 ### Graph
 - 每个节点必须有 `GraphNode`、`project_id`、`id`、`kind`、`uid`（`uid = "{project_id}:{id}"`）
 - 图谱变更走 `update_graph()`，禁止向 REPL 暴露原始 Cypher 写入
-- lead/队友查图事实只能通过 `ask_graph_explorer`；`graph_read_cypher` 仅 graph_explorer 可用
+- lead/队友查图事实只能通过 `ask_graph_explorer`；`graph_read_cypher` 仅 graph_agent 可用
 - 日期偏移/比较/算术走 `shift_story_date` / `compare_story_time` / `calculate`，不让模型心算
 - Timeline v1 仅主时间线，新 TimePoint 必须使用小说内绝对日期
 
 ### Chapter Finalization
-- `/chapter_done CH-### chapters/chapter_N.md` → 校验引用 → 创建 finalize_agent 任务
+- `/chapter_done CH-### chapters/chapter_N.md` → 校验引用 → 创建 graph_agent 任务
 - `/finalize_apply CH-###` → 重载 JSON → 校验 chapter hash → 重预检 → 按序落盘：ledger → character card → graph
 - hash 失配必须拒绝，标记 stale
 
 ## 协作边界
 
 - **lead**：仅协调者，禁止直接文件写、shell、起子代理、claim task、`graph_read_cypher` 等
-- **固定队友**（plan_agent/writer_agent）：受限写路径（`chapters/`、`planning/`），可委派子代理但受原有限制
-- **finalize_agent**：通过分域草案工具生成 finalization draft
-- **graph_explorer**：只读 Cypher 查询，唯一有 `graph_read_cypher` 的角色
+- **固定队友**（plan_agent/writer_agent/graph_agent）：受限写路径（`chapters/`、`planning/`），可委派子代理但受原有限制
+- **graph_agent**：图谱读写 + 章节终稿落盘，唯一有 `graph_read_cypher` 的角色
 
 ## 进度播报格式
 

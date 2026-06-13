@@ -103,7 +103,7 @@ python s_full.py
   - `models[].context_window` 为正整数
 - 可选：`subagent_token_budgets`，用于按 profile 配置单次子代理预算。
   - `default` 必填且为正整数
-  - 可选覆盖键：`Explore` / `general-purpose` / `graph_explorer`
+  - 可选覆盖键：`Explore` / `general-purpose` / `graph_agent`
   - 不允许未知键
 - 可选：`ANTHROPIC_BASE_URL`（设置后会清理 `ANTHROPIC_AUTH_TOKEN`）。
 - 图谱配置：`NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `NEO4J_PROJECT_ID`
@@ -151,8 +151,8 @@ python s_full.py
 - 禁止向 REPL 暴露原始 Cypher 写入工具
 - 图谱变更走 `update_graph(...)`，预检走 `validate_graph_actions(...)`
 - lead/固定队友查图事实只能通过 `ask_graph_explorer`
-- `graph_read_cypher` 仅 graph explorer 可见
-- `get_graph_context(...)` / `lookup_graph(...)` 不是 lead/固定队友/graph explorer 的公开模型工具
+- `graph_read_cypher` 仅 graph_agent 可见
+- `get_graph_context(...)` / `lookup_graph(...)` 不是 lead/固定队友/graph_agent 的公开模型工具
 - Timeline v1 仅主时间线（`Timeline` / `TimePoint` / `TimeSpan`），主线新 `TimePoint` 必须使用小说内绝对日期：`timeline_id`、`calendar_date`、`day_part`、`precision`、`display`
 - `Timeline` 可保存 `current_timepoint_id` / `current_date` 作为已写到的主线时间游标
 - 日期偏移、时间比较和算术计算走 `shift_story_date` / `compare_story_time` / `calculate`，不要让模型心算
@@ -160,8 +160,8 @@ python s_full.py
 - 缺少 `source_quote`、`confidence` 或细粒度锚点通常只作为预检 warning，非法 kind/relationship/主线日期格式仍为硬错误
 
 ### Chapter Finalization
-- `/chapter_done CH-### chapters/chapter_N.md` 只校验章节引用并创建 owner 为 `finalize_agent` 的任务
-- `finalize_agent` 通过分域草案工具生成或覆盖 `planning/finalizations/CH-###/finalization.json` 与分域 action 草案文件
+- `/chapter_done CH-### chapters/chapter_N.md` 只校验章节引用并创建 owner 为 `graph_agent` 的任务
+- `graph_agent` 通过分域草案工具生成或覆盖 `planning/finalizations/CH-###/finalization.json` 与分域 action 草案文件
 - `/finalize_apply CH-###` 必须：重新加载 JSON -> 校验 chapter hash -> 重新预检 -> 再按顺序落盘
 - 应用顺序：ledger -> character card -> graph
 - 章节改动导致 hash 失配时必须拒绝并标记 stale

@@ -221,7 +221,7 @@ class ModelRuntime:
         if not isinstance(raw, dict):
             raise ModelConfigError("config/models.json: 'subagent_token_budgets' must be an object")
 
-        allowed_keys = {"default", "Explore", "general-purpose", "graph_explorer"}
+        allowed_keys = {"default", "Explore", "general-purpose", "graph_agent"}
         unknown_keys = sorted(str(key) for key in raw.keys() if str(key) not in allowed_keys)
         if unknown_keys:
             raise ModelConfigError(
@@ -233,7 +233,7 @@ class ModelRuntime:
             raise ModelConfigError("config/models.json: 'subagent_token_budgets.default' is required")
 
         budgets: dict[str, int] = {}
-        for key in ("default", "Explore", "general-purpose", "graph_explorer"):
+        for key in ("default", "Explore", "general-purpose", "graph_agent"):
             if key not in raw:
                 continue
             value = raw.get(key)
