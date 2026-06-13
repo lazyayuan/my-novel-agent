@@ -332,12 +332,12 @@ class ChapterFinalizationManager:
         if row["status"] == "stale":
             return (
                 f"{chapter_id} finalization draft is stale because the chapter file changed. "
-                f"Run /chapter_done {chapter_id} {chapter_path} to assign finalize_agent a regeneration task "
+                f"Run /chapter_done {chapter_id} {chapter_path} to assign graph_agent a regeneration task "
                 "before starting the next chapter."
             )
         return (
             f"{chapter_id} is not finalized ({row['status']}). "
-            f"Run /chapter_done {chapter_id} {chapter_path} to assign finalize_agent the review draft, "
+            f"Run /chapter_done {chapter_id} {chapter_path} to assign graph_agent the review draft, "
             f"then review planning/finalizations/{chapter_id}/{FINALIZATION_PLAN_FILENAME} and run "
             f"/finalize_apply {chapter_id} before starting the next chapter."
         )

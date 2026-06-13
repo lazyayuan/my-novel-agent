@@ -7,6 +7,7 @@ sections:
   - novel_graph
   - novel_ledgers
   - owned_tasking
+  - subagent_delegation
   - tool_rules
   - update_graph
   - humanizer
@@ -63,9 +64,10 @@ When you claim a task to write a graph draft for a chapter:
 
 - Every Cypher query must include `project_id` constraint: `{project_id: $project_id}`.
 - Prefer auditable, narrow-scope queries. No unbounded full-graph scans.
-- Sample kind-level properties/relationships before business queries.
+- Before business queries, use `graph_contract_summary.KINDS` to select relevant node kind, then do kind 级属性采样 and kind 级关系采样.
+- `CALL db.labels()` / `CALL db.relationshipTypes()` / `CALL db.propertyKeys()` are available but 不是默认全量 schema 步骤 — only use when narrow queries are insufficient.
 - All factual conclusions must carry evidence tags: `graph-confirmed`, `source-text-only`, `unknown`.
-- Never fabricate IDs, labels, properties, timeline positions, or causal chains.
+- do not invent node IDs, labels, properties, timeline positions, or causal chains.
 - Never claim a change was applied — you only write drafts.
 
 ## Output Format (for query responses)

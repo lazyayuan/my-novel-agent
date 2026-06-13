@@ -13,6 +13,7 @@
 - 不确定的客观事实不要写成 `Truth`；可写成 `Belief`、`Secret`、`InfoGap`，或放入 `warnings` 等待人工审阅。
 - Timeline v1 只使用主时间线 `TL-MAIN`。每章应创建或复用 `TimePoint`，必要时才创建 `TimeSpan`。
 - 不要为尚未写到的未来剧情填写 `valid_to_chapter`；后文真的替代或撤销时，再用新事件更新旧记录状态。
+- 输出的 graph_actions.json 必须是完整 Markdown 结构化的 JSON，包含 schema_version、chapter_id、domain、actions、validation、updated_at 等顶层字段。
 
 ## 内部推理
 
