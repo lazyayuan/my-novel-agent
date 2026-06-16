@@ -3272,6 +3272,7 @@ TOOL_HANDLERS = {
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
+    "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
     "shift_story_date": lambda **kw: run_shift_story_date(kw["base_date"], kw["offset_days"], kw.get("day_part")),
     "compare_story_time": lambda **kw: run_compare_story_time(kw["a"], kw["b"]),
     "calculate":        lambda **kw: run_calculate(kw["expression"]),
