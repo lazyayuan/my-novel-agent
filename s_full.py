@@ -1961,10 +1961,10 @@ class TaskManager:
         task = {"id": self._next_id(), "subject": subject, "context": context,
                 "status": "pending", "owner": owner_name, "blockedBy": blocked_by or []}
         self._save(task)
-        return json.dumps(task, indent=2)
+        return json.dumps(task, ensure_ascii=False, indent=2)
 
     def get(self, tid: int) -> str:
-        return json.dumps(self._load(tid), indent=2)
+        return json.dumps(self._load(tid), ensure_ascii=False, indent=2)
 
     def update(self, tid: int, status: str = None,
                add_blocked_by: list = None, remove_blocked_by: list = None) -> str:
@@ -1989,7 +1989,7 @@ class TaskManager:
         if remove_blocked_by:
             task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]
         self._save(task)
-        return json.dumps(task, indent=2)
+        return json.dumps(task, ensure_ascii=False, indent=2)
 
     def list_all(self) -> str:
         tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
@@ -2200,7 +2200,7 @@ class TeammateManager:
         return {"team_name": "default", "members": []}
 
     def _save(self):
-        self.config_path.write_text(json.dumps(self.config, indent=2), encoding='utf-8')
+        self.config_path.write_text(json.dumps(self.config, ensure_ascii=False, indent=2), encoding='utf-8')
 
     def _find(self, name: str) -> dict:
         for m in self.config["members"]:
