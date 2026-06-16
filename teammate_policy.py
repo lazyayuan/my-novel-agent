@@ -40,6 +40,7 @@ _FIXED_TEAMMATE_POLICY = {
             "edit_file",
             "resolve_character_ids",
             "get_character_cards",
+            "get_ledger_brief",
             "shift_story_date",
             "compare_story_time",
             "calculate",
