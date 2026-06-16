@@ -31,7 +31,6 @@ class TeammatePolicyTests(unittest.TestCase):
     def test_lead_tools_exclude_direct_execution_and_mutation(self):
         lead_tools = lead_tool_names()
         excluded = {
-            "bash",
             "write_file",
             "edit_file",
             "task",
@@ -54,14 +53,14 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertTrue(excluded.isdisjoint(lead_tools))
         self.assertNotIn("task", lead_tools)
 
-    def test_fixed_teammate_tools_exclude_bash(self):
+    def test_fixed_teammate_tools_include_bash(self):
         plan_tools = fixed_teammate_tool_names("plan_agent")
         writer_tools = fixed_teammate_tool_names("writer_agent")
         graph_tools = fixed_teammate_tool_names("graph_agent")
 
-        self.assertNotIn("bash", plan_tools)
-        self.assertNotIn("bash", writer_tools)
-        self.assertNotIn("bash", graph_tools)
+        self.assertIn("bash", plan_tools)
+        self.assertIn("bash", writer_tools)
+        self.assertIn("bash", graph_tools)
         self.assertNotIn("ask_graph_explorer", plan_tools)
         self.assertNotIn("ask_graph_explorer", writer_tools)
         self.assertNotIn("ask_graph_explorer", graph_tools)

@@ -11,6 +11,7 @@ _FIXED_TEAMMATE_POLICY = {
         "role": "planner",
         "prompt": "plan_agent",
         "tools": [
+            "bash",
             "read_file",
             "write_file",
             "edit_file",
@@ -34,6 +35,7 @@ _FIXED_TEAMMATE_POLICY = {
         "role": "writer",
         "prompt": "writer_agent",
         "tools": [
+            "bash",
             "read_file",
             "write_file",
             "edit_file",
@@ -57,6 +59,7 @@ _FIXED_TEAMMATE_POLICY = {
         "role": "graph_agent",
         "prompt": "graph_agent",
         "tools": [
+            "bash",
             "read_file",
             "write_file",
             "edit_file",
@@ -79,6 +82,7 @@ _FIXED_TEAMMATE_POLICY = {
 }
 
 _LEAD_TOOL_NAMES = [
+    "bash",
     "read_file",
     "get_ledger_brief",
     "shift_story_date",
