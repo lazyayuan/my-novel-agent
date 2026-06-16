@@ -121,5 +121,16 @@ class TestReplyTarget(unittest.TestCase):
         self.assertIsNone(bus.get_reply_target("graph_agent"))
 
 
+class TestSendMessageToolSchema(unittest.TestCase):
+    def test_send_message_schema_has_blocking(self):
+        from s_full import TOOLS
+        sm = next(t for t in TOOLS if t["name"] == "send_message")
+        props = sm["input_schema"]["properties"]
+        self.assertIn("blocking", props)
+        self.assertEqual(props["blocking"]["type"], "boolean")
+        self.assertIn("timeout", props)
+        self.assertEqual(props["timeout"]["type"], "integer")
+
+
 if __name__ == "__main__":
     unittest.main()

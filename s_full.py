@@ -2442,7 +2442,18 @@ class TeammateManager:
                 pass  # 播报失败不影响正常流程
             return str(result)
         if tool_name == "send_message":
-            return self.bus.send(name, tool_input["to"], tool_input["content"])
+            extra = {}
+            reply_to = self.bus.get_reply_target(name)
+            if reply_to:
+                extra["reply_to"] = reply_to
+            if tool_input.get("blocking"):
+                result = self.bus.send_blocking(
+                    name, tool_input["to"], tool_input["content"],
+                    timeout=tool_input.get("timeout", 60)
+                )
+                return json.dumps(result, ensure_ascii=False)
+            else:
+                return self.bus.send(name, tool_input["to"], tool_input["content"], extra=extra)
         if tool_name == "claim_task":
             return self._claim_task_for_member(name, int(tool_input["task_id"]))
         if tool_name == "task_update":
@@ -2623,6 +2634,9 @@ class TeammateManager:
                                 {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
                             )
                         for msg in inbox:
+                            incoming_msg_id = msg.get("_msg_id")
+                            if incoming_msg_id:
+                                self.bus.set_reply_target(name, incoming_msg_id)
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -3057,6 +3071,9 @@ class TeammateManager:
                             {**base_log_ctx, "phase": "idle", "count": len(inbox), "messages": inbox},
                         )
                         for msg in inbox:
+                            incoming_msg_id = msg.get("_msg_id")
+                            if incoming_msg_id:
+                                self.bus.set_reply_target(name, incoming_msg_id)
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -3319,7 +3336,11 @@ TOOL_HANDLERS = {
     "task_list":        lambda **kw: TASK_MGR.list_all(),
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
-    "send_message":     lambda **kw: BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message")),
+    "send_message":     lambda **kw: (
+        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], kw.get("timeout", 60)), ensure_ascii=False)
+        if kw.get("blocking")
+        else BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message"))
+    ),
     "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
@@ -3434,11 +3455,13 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "队友名称。"}, "role": {"type": "string", "description": "队友角色。"}, "prompt": {"type": "string", "description": "初始指令。"}}, "required": ["name", "role", "prompt"]}},
     {"name": "list_teammates", "description": "列出所有队友。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "send_message", "description": "向队友发送消息。",
+    {"name": "send_message", "description": "向队友发送消息。blocking=true 时等待对方回复。",
      "input_schema": {"type": "object", "properties": {
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
-         "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"}
+         "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
+         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。", "default": False},
+         "timeout": {"type": "integer", "description": "blocking=true 时的超时秒数，默认 60。", "default": 60}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
@@ -3537,7 +3560,7 @@ TOOL_META = {
         "formatter": lambda kwargs: f"提问: {str(kwargs.get('question', ''))[:40]}",
     },
     "send_message": {
-        "formatter": lambda kwargs: f"发送消息给 {kwargs.get('to', '')}",
+        "formatter": lambda kwargs: f"发送消息给 {kwargs.get('to', '')}" + (" [blocking]" if kwargs.get("blocking") else ""),
     },
     "read_inbox": {
         "formatter": lambda kwargs: "检查收件箱",
