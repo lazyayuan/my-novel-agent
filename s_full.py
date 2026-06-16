@@ -3351,6 +3351,12 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "update_graph", "description": "执行受控图谱更新。支持的操作: upsert_node / upsert_relationship / replace_current_state / record_belief / record_info_gap / link_ledger_ref。",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，每个元素为一个操作对象，含 op 字段指定操作类型。", "items": {"type": "object"}}}, "required": ["actions"]}},
+    {"name": "graph_read_cypher", "description": "执行受控只读 Cypher 查询图谱数据，项目作用域隔离。",
+     "input_schema": {"type": "object", "properties": {
+         "cypher": {"type": "string", "description": "只读 Cypher 查询语句。"},
+         "params": {"type": "object", "description": "查询参数字典。"},
+         "limit": {"type": "integer", "description": "可选最大返回行数。"}
+     }, "required": ["cypher"]}},
     {"name": "shift_story_date", "description": "按天数偏移计算小说内日期。",
      "input_schema": {"type": "object", "properties": {
          "base_date": {"type": "string", "description": "基准日期，YYYY-MM-DD 格式，如 2003-04-01。"},

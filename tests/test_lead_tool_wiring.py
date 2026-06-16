@@ -57,7 +57,7 @@ class LeadToolWiringTests(unittest.TestCase):
 
         tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
         self.assertIn('"name": "ask_user"', tools_block)
-        self.assertNotIn('"name": "graph_read_cypher"', tools_block)
+        self.assertIn('"name": "graph_read_cypher"', tools_block)
         self.assertNotIn('"name": "get_graph_contract"', tools_block)
         self.assertNotIn('"name": "get_graph_context"', tools_block)
         self.assertNotIn('"name": "lookup_graph"', tools_block)
