@@ -2085,8 +2085,9 @@ class MessageBus:
         self._reply_targets = {}     # teammate_name -> current_incoming_msg_id
 
     def send(self, sender: str, to: str, content: str,
-             msg_type: str = "message", extra: dict = None) -> str:
-        msg_id = uuid.uuid4().hex[:12]
+             msg_type: str = "message", extra: dict = None, msg_id: str = None) -> str:
+        if msg_id is None:
+            msg_id = uuid.uuid4().hex[:12]
         msg = {"_msg_id": msg_id, "type": msg_type, "from": sender,
                "content": content, "timestamp": time.time()}
         if extra: msg.update(extra)
@@ -2102,13 +2103,13 @@ class MessageBus:
         return f"Sent {msg_type} to {to} [msg_id={msg_id}]"
 
     def send_blocking(self, sender: str, to: str, content: str,
-                      timeout: int = 60) -> dict:
-        result_str = self.send(sender, to, content)
-        msg_id = result_str.split("[msg_id=")[-1].rstrip("]") if "[msg_id=" in result_str else ""
+                      timeout: float = 60) -> dict:
+        msg_id = uuid.uuid4().hex[:12]
         event = threading.Event()
         with self._reply_lock:
             self._pending_replies[msg_id] = event
         try:
+            self.send(sender, to, content, msg_id=msg_id)
             if event.wait(timeout=timeout):
                 with self._reply_lock:
                     return self._reply_results.pop(msg_id)
