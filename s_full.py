@@ -2079,16 +2079,54 @@ class MessageBus:
     def __init__(self):
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
         self._inbox_wake = threading.Event()
+        self._reply_lock = threading.Lock()
+        self._pending_replies = {}   # msg_id -> threading.Event
+        self._reply_results = {}     # msg_id -> reply_msg dict
+        self._reply_targets = {}     # teammate_name -> current_incoming_msg_id
 
     def send(self, sender: str, to: str, content: str,
              msg_type: str = "message", extra: dict = None) -> str:
-        msg = {"type": msg_type, "from": sender, "content": content,
-               "timestamp": time.time()}
+        msg_id = uuid.uuid4().hex[:12]
+        msg = {"_msg_id": msg_id, "type": msg_type, "from": sender,
+               "content": content, "timestamp": time.time()}
         if extra: msg.update(extra)
         with open(INBOX_DIR / f"{to}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        reply_to = msg.get("reply_to")
+        if reply_to:
+            with self._reply_lock:
+                if reply_to in self._pending_replies:
+                    self._reply_results[reply_to] = msg
+                    self._pending_replies[reply_to].set()
         self._inbox_wake.set()
-        return f"Sent {msg_type} to {to}"
+        return f"Sent {msg_type} to {to} [msg_id={msg_id}]"
+
+    def send_blocking(self, sender: str, to: str, content: str,
+                      timeout: int = 60) -> dict:
+        result_str = self.send(sender, to, content)
+        msg_id = result_str.split("[msg_id=")[-1].rstrip("]") if "[msg_id=" in result_str else ""
+        event = threading.Event()
+        with self._reply_lock:
+            self._pending_replies[msg_id] = event
+        try:
+            if event.wait(timeout=timeout):
+                with self._reply_lock:
+                    return self._reply_results.pop(msg_id)
+            else:
+                return {"error": f"Timeout waiting for reply from {to}", "msg_id": msg_id}
+        finally:
+            with self._reply_lock:
+                self._pending_replies.pop(msg_id, None)
+                self._reply_results.pop(msg_id, None)
+
+    def set_reply_target(self, name: str, msg_id: str):
+        self._reply_targets[name] = msg_id
+
+    def get_reply_target(self, name: str) -> str:
+        return self._reply_targets.get(name)
+
+    def clear_reply_target(self, name: str):
+        self._reply_targets.pop(name, None)
 
     def read_inbox(self, name: str) -> list:
         path = INBOX_DIR / f"{name}.jsonl"
