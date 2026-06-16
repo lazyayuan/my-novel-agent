@@ -129,7 +129,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 ### Graph
 - 每个节点必须有 `GraphNode`、`project_id`、`id`、`kind`、`uid`（`uid = "{project_id}:{id}"`）
 - 图谱变更走 `update_graph()`，禁止向 REPL 暴露原始 Cypher 写入
-- lead/队友查图事实只能通过 `ask_graph_explorer`；`graph_read_cypher` 仅 graph_agent 可用
+- lead/队友查图事实通过 `send_message(blocking=true, to="graph_agent")` 查询；`graph_read_cypher` 仅 graph_agent 可用
 - 日期偏移/比较/算术走 `shift_story_date` / `compare_story_time` / `calculate`，不让模型心算
 - Timeline v1 仅主时间线，新 TimePoint 必须使用小说内绝对日期
 

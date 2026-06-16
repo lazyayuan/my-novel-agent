@@ -5,7 +5,14 @@ import re
 from dataclasses import dataclass
 
 
-GRAPH_EVIDENCE_TOOLS = {"ask_graph_explorer"}
+GRAPH_EVIDENCE_TOOLS: set[str] = set()  # legacy; graph evidence now flows via send_message to graph_agent
+
+
+def _is_graph_evidence(tool_name: str, tool_input: dict) -> bool:
+    """Check if a tool call is a graph evidence query (send_message to graph_agent)."""
+    if tool_name == "send_message" and str(tool_input.get("to", "")) == "graph_agent":
+        return True
+    return tool_name in GRAPH_EVIDENCE_TOOLS
 STORY_SOURCE_TOOLS = {"get_ledger_brief", "get_character_cards"}
 COORDINATION_TOOLS = {
     "TodoWrite",
@@ -207,7 +214,7 @@ def _compact_message(message: dict, *, tier: int, tool_meta: dict) -> tuple[dict
         tool_input = dict((tool_meta.get(tool_use_id) or {}).get("input") or {})
         original_text = str(_part_value(part, "content") or "")
         new_text = None
-        if tool_name in GRAPH_EVIDENCE_TOOLS:
+        if _is_graph_evidence(tool_name, tool_input):
             stats["graph_evidence_preserved"] += 1
             continue
         if tool_name in COORDINATION_TOOLS:
@@ -407,14 +414,18 @@ def _is_priority_summary_message(message: dict, tool_meta: dict) -> bool:
             if _block_type(block) != "tool_use":
                 continue
             name = str(_block_value(block, "name") or "")
-            if name in GRAPH_EVIDENCE_TOOLS or name in COORDINATION_TOOLS:
+            block_input = dict(_block_value(block, "input") or {})
+            if _is_graph_evidence(name, block_input) or name in COORDINATION_TOOLS:
                 return True
         return False
     if role == "user" and isinstance(content, list):
         for part in content:
             if _part_type(part) != "tool_result":
                 continue
-            tool_name = str((tool_meta.get(_part_value(part, "tool_use_id")) or {}).get("name") or "")
-            if tool_name in GRAPH_EVIDENCE_TOOLS or tool_name in COORDINATION_TOOLS:
+            tool_id = _part_value(part, "tool_use_id")
+            tool_entry = tool_meta.get(tool_id) or {}
+            tool_name = str(tool_entry.get("name") or "")
+            tool_input = dict(tool_entry.get("input") or {})
+            if _is_graph_evidence(tool_name, tool_input) or tool_name in COORDINATION_TOOLS:
                 return True
     return False

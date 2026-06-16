@@ -150,7 +150,7 @@ python s_full.py
 - project reset 仅清除当前 `project_id` 的 `GraphNode`
 - 禁止向 REPL 暴露原始 Cypher 写入工具
 - 图谱变更走 `update_graph(...)`，预检走 `validate_graph_actions(...)`
-- lead/固定队友查图事实只能通过 `ask_graph_explorer`
+- lead/固定队友查图事实通过 `send_message(blocking=true, to="graph_agent")` 查询
 - `graph_read_cypher` 仅 graph_agent 可见
 - `get_graph_context(...)` / `lookup_graph(...)` 不是 lead/固定队友/graph_agent 的公开模型工具
 - Timeline v1 仅主时间线（`Timeline` / `TimePoint` / `TimeSpan`），主线新 `TimePoint` 必须使用小说内绝对日期：`timeline_id`、`calendar_date`、`day_part`、`precision`、`display`
@@ -170,7 +170,7 @@ python s_full.py
 - graph-pending 不阻塞下一章（前提是 ledger 与角色卡已成功应用）
 
 ## 协作与工具边界
-- lead 仅是协调者：只拿只读上下文、`ask_graph_explorer`、任务板、队友通信、计划审批、`TodoWrite`、`load_skill`。
+- lead 仅是协调者：只拿只读上下文、`send_message`（含图谱查询）、任务板、队友通信、计划审批、`TodoWrite`、`load_skill`。
 - lead 禁止直接拿：shell、文件写、直接起子代理、后台命令、直接 teammate spawn、直接 claim task、idle、`graph_read_cypher`、任何故事状态写入工具。
 - 固定队友与通用队友可使用 `task` 做受控短期子代理委派；固定队友委派仍受原有写路径与任务归属边界限制。
 - 继续保持 `s_full.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
