@@ -96,6 +96,29 @@ class TestMessageBusSendBlocking(unittest.TestCase):
             reply = bus.send_blocking("writer", "graph", "查询", timeout=0.5)
         self.assertIn("error", reply)
         self.assertIn("Timeout", reply["error"])
+        self.assertIn("msg_id", reply)
+
+
+class TestReplyTarget(unittest.TestCase):
+    """set_reply_target / get_reply_target / clear_reply_target 上下文管理。"""
+
+    def test_set_and_get_reply_target(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.set_reply_target("graph_agent", "abc123")
+        self.assertEqual(bus.get_reply_target("graph_agent"), "abc123")
+
+    def test_get_reply_target_returns_none_if_not_set(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        self.assertIsNone(bus.get_reply_target("nonexistent"))
+
+    def test_clear_reply_target(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.set_reply_target("graph_agent", "abc123")
+        bus.clear_reply_target("graph_agent")
+        self.assertIsNone(bus.get_reply_target("graph_agent"))
 
 
 if __name__ == "__main__":
