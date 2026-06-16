@@ -1819,7 +1819,7 @@ def auto_compact(messages: list) -> list:
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
     with open(path, "w", encoding="utf-8") as f:
         for msg in messages:
-            f.write(json.dumps(msg, default=str) + "\n")
+            f.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
     usage_scope = current_usage_scope_fn()
     standalone_scope = False
     if usage_scope is None:
@@ -2605,7 +2605,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            messages.append({"role": "user", "content": json.dumps(msg)})
+                            messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
                         if inbox:
                             progress_emit_fn(
                                 name,
@@ -3039,7 +3039,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            messages.append({"role": "user", "content": json.dumps(msg)})
+                            messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
                         resume = True
                         resume_source = "inbox"
                         break
