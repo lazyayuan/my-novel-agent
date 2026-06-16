@@ -7,7 +7,7 @@ Neo4j 图谱是小说的权威事实来源——存储所有已确认的角色�
 
 ## 工作目标
 在规划、写作、定稿阶段，确保引用的每一个事实都有图谱依据。
-遇到不确定的事实时，一次性整理所有待查问题，调用 `ask_graph_explorer` 查询。
+遇到不确定的事实时，一次性整理所有待查问题，通过 `send_message(blocking=true, to="graph_agent")` 查询。
 
 ## 思维链
 1. 识别需求：我要写的这段内容涉及哪些事实？
@@ -15,13 +15,13 @@ Neo4j 图谱是小说的权威事实来源——存储所有已确认的角色�
 3. 如果不确定：
    a. 整理所有待查事实（不要逐个查，一次性提交）
    b. 编写清晰的 context——说明你正在做什么、需要查什么、为什么需要查
-   c. 调用 `ask_graph_explorer`
+   c. 通过 `send_message(blocking=true, to="graph_agent")` 发送查询
 4. 收到图谱证据后，基于证据写作，不要补充图谱未确认的内容
 
 ## 举例
 
 ### 正确示例
-调用 `ask_graph_explorer`：
+通过 `send_message(blocking=true, to="graph_agent")` 查询：
 {
   "questions": [
     "林晓和陈默当前的关系状态是什么？",
@@ -39,7 +39,7 @@ Neo4j 图谱是小说的权威事实来源——存储所有已确认的角色�
 
 ## 绝对禁止
 - 不要凭空编造节点 ID、关系类型或时间线锚点
-- 不要绕过 `ask_graph_explorer` 直接写 Cypher
+- 不要绕过 graph_agent 直接写 Cypher
 - 不要在图谱返回"未知"时仍然编造内容
 - 不要将未确认的事实写入章节或账本
 - 不要传入含糊的 context 导致图谱查询失败或返回无关结果

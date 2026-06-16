@@ -1114,32 +1114,6 @@ def run_ask_user(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def run_ask_graph_explorer(
-    questions: list,
-    context: str,
-    caller_name: str = "",
-) -> str:
-    """Forward graph query to graph_agent teammate via async message."""
-    packet = {
-        "questions": [str(q or "").strip() for q in (questions or []) if str(q or "").strip()],
-        "caller_context": str(context or "").strip(),
-    }
-    message = (
-        "Graph investigation task packet (JSON). "
-        "Use graph_read_cypher to investigate, then reply with findings via send_message.\n"
-        f"{json.dumps(packet, ensure_ascii=False, indent=2)}"
-    )
-    try:
-        BUS.send(caller_name or "lead", "graph_agent", message)
-        return (
-            "Graph query forwarded to graph_agent. "
-            "The graph_agent will reply via send_message. "
-            "Continue with other work or idle to wait for the response."
-        )
-    except Exception as exc:
-        return f"Failed to forward query to graph_agent: {exc}"
-
-
 def apply_graph_actions(actions: list) -> dict:
     def work(store: NovelGraphStore):
         store.init_schema()
@@ -1863,7 +1837,7 @@ def auto_compact(messages: list) -> list:
                 "- For outline and character-card facts, include only what affects the current work.\n"
                 "- Prefer current authoritative story sources over old assistant narration.\n"
                 "- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n"
-                "- Treat ask_graph_explorer output as expensive graph evidence that should be preserved.\n"
+                "- Treat send_message to graph_agent as expensive graph evidence that should be preserved.\n"
                 "- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.\n"
                 "- The protected tail will be appended after this summary, so do not repeat it verbatim.\n\n"
                 "<old_history>\n"
@@ -2257,7 +2231,6 @@ class TeammateManager:
             "write_file",
             "edit_file",
             "task",
-            "ask_graph_explorer",
             "ask_user",
             "send_message",
             "idle",
@@ -2478,12 +2451,6 @@ class TeammateManager:
             return run_subagent(
                 tool_input["prompt"],
                 tool_input.get("agent_type", "Explore"),
-                caller_name=name,
-            )
-        if tool_name == "ask_graph_explorer":
-            return run_ask_graph_explorer(
-                questions=tool_input["questions"],
-                context=tool_input["context"],
                 caller_name=name,
             )
         if tool_name == "ask_user":
@@ -3315,11 +3282,6 @@ TOOL_HANDLERS = {
     ),
     "TodoWrite":        lambda **kw: TODO.update(kw["todos"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore"), caller_name=kw.get("caller_name", "")),
-    "ask_graph_explorer": lambda **kw: run_ask_graph_explorer(
-        questions=kw["questions"],
-        context=kw["context"],
-        caller_name=kw.get("caller_name", ""),
-    ),
     "ask_user": lambda **kw: run_ask_user(
         kw["question"],
         kw.get("context"),
@@ -3414,11 +3376,6 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"todos": {"type": "array", "description": "todo 条目列表，每个条目含 content、status、activeForm 三个字段。", "items": {"type": "object", "properties": {"content": {"type": "string", "description": "任务描述。"}, "status": {"type": "string", "description": "状态：pending（未开始）、in_progress（进行中）、completed（已完成）。", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string", "description": "status 为 in_progress 时的进行时动词短语，如「正在写大纲」。"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["todos"]}},
     {"name": "task", "description": "派生子代理执行独立探索或任务。",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string", "description": "子代理任务描述。"}, "agent_type": {"type": "string", "description": "代理类型。", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
-    {"name": "ask_graph_explorer", "description": "将不确定的图谱事实委托给只读图谱探索子代理。一次性传入所有待查问题，context 必须清晰说明当前场景和查询目的。",
-     "input_schema": {"type": "object", "properties": {
-         "questions": {"type": "array", "description": "要调查的图谱问题列表，一次性提交所有待查事实。", "items": {"type": "string"}},
-         "context": {"type": "string", "description": "调用方上下文：正在做什么、需要查什么、为什么需要查。必须足够清晰以避免查询失败。"},
-     }, "required": ["questions", "context"]}},
     {"name": "ask_user", "description": "向用户提出澄清问题并等待回答。",
      "input_schema": {"type": "object", "properties": {
          "question": {"type": "string", "description": "必须在继续前回答的问题。"},
@@ -3552,9 +3509,6 @@ TOOL_META = {
     },
     "task": {
         "formatter": lambda kwargs: "委派子代理",
-    },
-    "ask_graph_explorer": {
-        "formatter": lambda kwargs: f"查询图谱: {str(kwargs.get('questions', ''))[:40]}",
     },
     "ask_user": {
         "formatter": lambda kwargs: f"提问: {str(kwargs.get('question', ''))[:40]}",

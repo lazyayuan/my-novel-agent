@@ -316,7 +316,7 @@ Return JSON only.
         self.assertIn("CALL db.labels()", graph_prompt)
         self.assertIn("不是默认全量 schema 步骤", graph_prompt)
         self.assertIn("do not invent node IDs", graph_prompt)
-        self.assertIn("ask_graph_explorer", plan_prompt)
+        self.assertNotIn("ask_graph_explorer", plan_prompt)
 
     def test_repository_read_file_agents_include_source_map_section(self):
         repo_root = Path(__file__).resolve().parents[1]

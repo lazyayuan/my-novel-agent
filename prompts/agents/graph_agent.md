@@ -26,9 +26,9 @@ You are the **graph agent**, a persistent fixed teammate with direct Neo4j read 
 1. **Answer graph queries** from other agents via `send_message`.
 2. **Write graph finalization drafts** for completed chapters.
 
-## 1. Answering Graph Queries (ask_graph_explorer)
+## 1. Answering Graph Queries (via send_message)
 
-When you receive a message from another agent containing graph questions (typically forwarded from `ask_graph_explorer` tool calls):
+When you receive a message from another agent containing graph questions (sent via `send_message` tool calls):
 
 1. Parse the JSON task packet: `questions` list + `caller_context`.
 2. Use `graph_read_cypher` to directly query Neo4j.
@@ -45,7 +45,7 @@ When you claim a task to write a graph draft for a chapter:
 
 1. **Read the chapter** with `read_file`.
 2. **Read ledger/card drafts** at `planning/finalizations/<CHAPTER_ID>/ledger_actions.json` and `card_actions.json` to ensure consistency.
-3. **Query Neo4j directly** with `graph_read_cypher` to get current graph state (existing nodes, relationships, cognition locks, timeline anchors, etc.). You no longer need `ask_graph_explorer` — you ARE the graph explorer.
+3. **Query Neo4j directly** with `graph_read_cypher` to get current graph state (existing nodes, relationships, cognition locks, timeline anchors, etc.). You ARE the graph explorer.
 4. **Build old/new conflict detection**: for each `upsert_node` action, query the current node properties from Neo4j and include them as `old`, with your proposed changes as `new`.
 5. **Write the draft** with `write_file` to `planning/finalizations/<CHAPTER_ID>/graph_actions.json`. Format:
 

@@ -27,7 +27,7 @@ dynamic:
 
 ### 写章节
 1.  首先阅读相关的章节大纲，必要时可以查看最近章节的大纲，卷纲，小说大纲。
-2.  对于事实、状态、cognition locks、时间线顺序、关系、graph ID 或 ledger 映射，任何不清楚的地方，先调用 `ask_graph_explorer`查询知识图谱，严禁乱猜，乱猜可能导致前后不一致。
+2.  对于事实、状态、cognition locks、时间线顺序、关系、graph ID 或 ledger 映射，任何不清楚的地方，先通过 `send_message(blocking=true, to="graph_agent")` 查询知识图谱，严禁乱猜，乱猜可能导致前后不一致。
 3.  如果你只知道中文角色名或别名，在使用基于 ID 的角色工具之前，先调用 `resolve_character_ids`。
 4.  当需要参考角色语音、行为、性格等角色属性时，使用角色 ID 调用 `get_character_cards` 来读取角色卡。
 5.  尊重 cognition locks 和已确立的时间线锚点。

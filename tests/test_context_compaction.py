@@ -111,7 +111,7 @@ class ContextCompactionTests(unittest.TestCase):
 
         messages = [
             {"role": "user", "content": "查图并更新进度"},
-            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "ask_graph_explorer", {"questions": ["谁知道真相？"], "context": "写作用"})]},
+            {"role": "assistant", "content": [_ToolUseBlock("tool-1", "send_message", {"to": "graph_agent", "content": "谁知道真相？", "blocking": True})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "graph-confirmed: ..."}]},
             {"role": "assistant", "content": [_ToolUseBlock("tool-2", "TodoWrite", {"items": [{"content": "补图谱"}]})]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": "todo updated"}]},
