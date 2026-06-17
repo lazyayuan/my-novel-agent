@@ -402,6 +402,15 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
             model=model, system=system, messages=messages,
             tools=tools, max_tokens=max_tokens,
         )
+    # In background thread, buffer output and flush at end to avoid
+    # interleaving with prompt_toolkit's patch_stdout.
+    _is_bg = threading.current_thread() is not threading.main_thread()
+    _buf: list[str] = [] if _is_bg else None
+    def _emit(text: str):
+        if _buf is not None:
+            _buf.append(text)
+        else:
+            _stream_print(text)
     with client.messages.stream(
         model=model, system=system, messages=messages,
         tools=tools, max_tokens=max_tokens,
@@ -416,30 +425,32 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                     _thinking_header_printed = False
             elif event.type == "content_block_delta":
                 if getattr(event.delta, "type", None) == "thinking_delta":
-                    # 实时流式输出 thinking 内容
                     if not _thinking_header_printed:
                         prefix = f"  [{agent}] " if agent else "  "
-                        _stream_print(f"{prefix}💭 ")
+                        _emit(f"{prefix}💭 ")
                         _thinking_header_printed = True
-                    _stream_print(event.delta.thinking)
+                    _emit(event.delta.thinking)
                 elif getattr(event.delta, "type", None) == "text_delta":
                     if _in_thinking:
                         _in_thinking = False
                         if _thinking_header_printed:
-                            _stream_print("\n")
+                            _emit("\n")
                             _thinking_header_printed = False
                     if "[思考摘要]" in event.delta.text:
                         _summary_emitted = True
-                    _stream_print(event.delta.text)
+                    _emit(event.delta.text)
             elif event.type == "content_block_stop":
                 if _in_thinking:
                     _in_thinking = False
                     if _thinking_header_printed:
-                        _stream_print("\n")
+                        _emit("\n")
                         _thinking_header_printed = False
     response = stream.get_final_message()
     if response.stop_reason != "tool_use":
-        _stream_print("\n")
+        _emit("\n")
+    # Flush buffered output at once (safe with patch_stdout).
+    if _buf:
+        safe_print_text("".join(_buf))
     return response
 
 
