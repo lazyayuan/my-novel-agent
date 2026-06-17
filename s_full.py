@@ -4695,6 +4695,10 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
             log_event("repl_command_error", "repl", {"command": "/session switch", "error": "not_found"})
             return "continue"
         old_id = LOGGER.session_id
+        # 保存当前会话历史和时间戳
+        if history:
+            SESSION_STORE.append_messages(old_id, [])
+        SESSION_STORE.update_meta(old_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         # 切换 session
         history.clear()
         history.extend(target_history)
@@ -4707,6 +4711,7 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
     if cmd == "/session new":
         _request_openviking_commit("session_new", allow_disabled=False)
         log_event("session_end", "repl", {"reason": "session_new"})
+        SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         history.clear()
         _start_repl_session()
         SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
@@ -5004,7 +5009,7 @@ def _try_restore_session(store: SessionStore, session_id: str) -> Optional[list]
 
 
 def _replay_history(history: list) -> None:
-    """将历史消息回放到控制台。"""
+    """将历史消息回放到控制台（完整回放）。"""
     for msg in history:
         role = msg.get("role", "?")
         content = msg.get("content", "")
@@ -5012,7 +5017,7 @@ def _replay_history(history: list) -> None:
         if role == "user":
             text = flatten_text_content(content) if not isinstance(content, str) else content
             if text.strip():
-                print(f"\033[32m>> {text[:200]}{'...' if len(text) > 200 else ''}\033[0m")
+                print(f"\033[32m>> {text}\033[0m")
 
         elif role == "assistant":
             # assistant content 可能是 list (含 tool_use blocks)
@@ -5023,7 +5028,7 @@ def _replay_history(history: list) -> None:
                         if btype == "text":
                             txt = block.get("text", "")
                             if txt.strip():
-                                print(f"\033[36m{txt[:300]}{'...' if len(txt) > 300 else ''}\033[0m")
+                                print(f"\033[36m{txt}\033[0m")
                         elif btype == "tool_use":
                             print(f"\033[33m[tool: {block.get('name', '?')}]\033[0m")
                     elif hasattr(block, "type"):
@@ -5031,11 +5036,11 @@ def _replay_history(history: list) -> None:
                         if btype == "text":
                             txt = getattr(block, "text", "")
                             if txt.strip():
-                                print(f"\033[36m{txt[:300]}{'...' if len(txt) > 300 else ''}\033[0m")
+                                print(f"\033[36m{txt}\033[0m")
                         elif btype == "tool_use":
                             print(f"\033[33m[tool: {getattr(block, 'name', '?')}]\033[0m")
             elif isinstance(content, str) and content.strip():
-                print(f"\033[36m{content[:300]}{'...' if len(content) > 300 else ''}\033[0m")
+                print(f"\033[36m{content}\033[0m")
 
 
 def main():
@@ -5060,6 +5065,7 @@ def main():
     if repl_prompt is not None and patch_stdout is not None:
         lead_poller = LeadInboxPoller(BUS, print, prompt_session=repl_prompt)
         lead_poller.start()
+    history_len_before = len(history)
     try:
         with patch_stdout() if patch_stdout is not None else _dummy_context():
             while True:
