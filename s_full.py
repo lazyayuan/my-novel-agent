@@ -4969,52 +4969,107 @@ def main():
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
-    history = []
+
+    history: list = []
     repl_prompt = create_repl_prompt()
-    lead_poller = None
-    if repl_prompt is not None and patch_stdout is not None:
-        lead_poller = LeadInboxPoller(BUS, print, prompt_session=repl_prompt)
-        lead_poller.start()
+    # NOTE: LeadInboxPoller disabled — agent_loop checks inbox internally,
+    # and the poller would interrupt the always-active prompt, losing user input.
+
+    # --- Async agent state ---
+    _agent_thread_ref: list = [None]  # list to allow closure mutation
+
+    def _is_agent_running() -> bool:
+        t = _agent_thread_ref[0]
+        return t is not None and t.is_alive()
+
+    def _post_agent_turn():
+        """Run after agent_loop finishes: sync memory, auto-drain inbox."""
+        if not history:
+            return
+        response_content = history[-1]["content"]
+        assistant_text = flatten_text_content(response_content).strip()
+        if assistant_text:
+            _sync_openviking_message("assistant", assistant_text)
+        # Auto-process inbox from teammates
+        while True:
+            pending = BUS.peek_inbox("lead")
+            if not pending:
+                break
+            log_event("auto_inbox_drain", "repl", {"count": len(pending)})
+            agent_loop(history, turn_query=None)
+            if history:
+                resp = history[-1]["content"]
+                txt = flatten_text_content(resp).strip()
+                if txt:
+                    _sync_openviking_message("assistant", txt)
+            log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
+        safe_print_text("[lead] 完成")
+
+    def _start_agent(query=None):
+        """Launch agent_loop in a daemon thread."""
+        def _run():
+            try:
+                agent_loop(history, turn_query=query or "")
+                _post_agent_turn()
+            except Exception as exc:
+                safe_print_text(f"[lead] 异常: {exc}")
+                log_event("agent_loop_error", "repl", {"error": str(exc)})
+        t = threading.Thread(target=_run, daemon=True, name="agent-loop")
+        _agent_thread_ref[0] = t
+        t.start()
+
     try:
         with patch_stdout() if patch_stdout is not None else _dummy_context():
             while True:
                 try:
-                    inbox_evt = lead_poller.inbox_event if lead_poller else None
-                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m", inbox_event=inbox_evt)
+                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m")
                 except (EOFError, KeyboardInterrupt):
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
                     break
-                # Timeout (prompt returned None): check inbox and process
+
+                # Timeout: check inbox and start agent if needed
                 if query is None:
-                    if lead_poller:
-                        lead_poller.inbox_event.clear()
-                    pending = BUS.peek_inbox("lead")
-                    if pending:
-                        log_event("inbox_wakeup", "repl", {"count": len(pending)})
-                        if lead_poller:
-                            lead_poller.pause()
-                        try:
-                            agent_loop(history, turn_query=None)
-                        finally:
-                            if lead_poller:
-                                lead_poller.resume()
-                        response_content = history[-1]["content"]
-                        assistant_text = flatten_text_content(response_content).strip()
-                        if assistant_text:
-                            _sync_openviking_message("assistant", assistant_text)
-                        log_event("inbox_wakeup_rendered", "repl", {"history_len": len(history)})
-                        print()
+                    if not _is_agent_running():
+                        pending = BUS.peek_inbox("lead")
+                        if pending:
+                            log_event("inbox_wakeup", "repl", {"count": len(pending)})
+                            _start_agent()
                     continue
+
                 log_event("user_input", "repl", {"query": query})
+
+                # Quit
                 if query.strip().lower() in ("q", "exit", ""):
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "user_exit"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
                     break
+
+                # /msg command: always allowed, queues message
+                if query.strip().startswith("/msg "):
+                    msg_text = query.strip()[5:].strip()
+                    if msg_text:
+                        _PENDING_USER_MSGS.push(msg_text)
+                        count = len(_PENDING_USER_MSGS._queue)
+                        safe_print_text(f"[msg] 已加入队列 ({count})")
+                    else:
+                        safe_print_text("Usage: /msg <text>")
+                    continue
+
+                # Agent running → queue user input as message
+                if _is_agent_running():
+                    _PENDING_USER_MSGS.push(query)
+                    count = len(_PENDING_USER_MSGS._queue)
+                    safe_print_text(f"[msg] 已加入队列 ({count})")
+                    continue
+
+                # --- Agent idle: process user input as normal ---
+
+                # Try direct answer for pending questions
                 if not query.strip().startswith("/"):
                     direct_answer = _submit_pending_answer(query, source="direct_input")
                     if bool(direct_answer.get("ok")):
@@ -5027,11 +5082,15 @@ def main():
                         safe_print_text(output)
                         log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
                         continue
+
+                # Slash commands
                 command_action = _dispatch_repl_command(query, history)
                 if command_action == "break":
                     break
                 if command_action == "continue":
                     continue
+
+                # Chapter guards
                 guard_message = FINALIZATION.guard_query(query)
                 if guard_message:
                     safe_print_text(guard_message)
@@ -5042,49 +5101,15 @@ def main():
                 if graph_pending_notice:
                     safe_print_text(graph_pending_notice)
                     log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
+
+                # Start agent in background thread
                 _sync_openviking_message("user", query)
                 history.append({"role": "user", "content": query})
                 log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
-                if lead_poller:
-                    lead_poller.pause()
-                try:
-                    agent_loop(history, turn_query=query)
-                finally:
-                    if lead_poller:
-                        lead_poller.resume()
-                # Render response
-                response_content = history[-1]["content"]
-                assistant_text = flatten_text_content(response_content).strip()
-                if assistant_text:
-                    _sync_openviking_message("assistant", assistant_text)
-                log_event("response_rendered", "repl", {"history_len": len(history)})
-                print()
-                # Auto-process inbox: if teammates sent messages during
-                # agent_loop, process them immediately without waiting for
-                # user input.
-                while True:
-                    pending = BUS.peek_inbox("lead")
-                    if not pending:
-                        break
-                    log_event("auto_inbox_drain", "repl", {"count": len(pending)})
-                    if lead_poller:
-                        lead_poller.inbox_event.clear()
-                    if lead_poller:
-                        lead_poller.pause()
-                    try:
-                        agent_loop(history, turn_query=None)
-                    finally:
-                        if lead_poller:
-                            lead_poller.resume()
-                    response_content = history[-1]["content"]
-                    assistant_text = flatten_text_content(response_content).strip()
-                    if assistant_text:
-                        _sync_openviking_message("assistant", assistant_text)
-                    log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
-                    print()
+                _start_agent(query)
+                # Loop back to prompt immediately — user can type while agent runs
     finally:
-        if lead_poller:
-            lead_poller.stop()
+        pass
 
 
 if __name__ == "__main__":
