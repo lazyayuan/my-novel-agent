@@ -117,25 +117,11 @@ USAGE_SCOPES = threading.local()
 
 
 class PendingUserMessages:
-    """Thread-safe buffer for user messages typed during agent execution."""
+    """Thread-safe buffer for user messages queued via /msg command."""
 
     def __init__(self):
         self._queue: list[str] = []
         self._lock = threading.Lock()
-        self._active = False
-
-    def start(self):
-        with self._lock:
-            self._active = True
-
-    def stop(self):
-        with self._lock:
-            self._active = False
-
-    @property
-    def active(self) -> bool:
-        with self._lock:
-            return self._active
 
     def push(self, text: str):
         with self._lock:
@@ -153,34 +139,6 @@ class PendingUserMessages:
 
 
 _PENDING_USER_MSGS = PendingUserMessages()
-
-
-def _start_user_input_reader() -> threading.Thread:
-    """Start a daemon thread that reads stdin while agent is executing."""
-    pending = _PENDING_USER_MSGS
-    pending.start()
-    ready = threading.Event()
-
-    def _reader():
-        ready.set()
-        try:
-            while pending.active:
-                line = sys.stdin.readline()
-                if not line:  # EOF
-                    break
-                text = line.strip()
-                if text:
-                    pending.push(text)
-                    safe_print_text(f">> {text}")
-        except Exception:
-            pass
-        finally:
-            pending.stop()
-
-    t = threading.Thread(target=_reader, daemon=True, name="user-input-reader")
-    t.start()
-    ready.wait(timeout=2.0)
-    return t
 
 
 def current_model_id() -> str:
@@ -4095,7 +4053,6 @@ def agent_loop(messages: list, turn_query: str = ""):
     memory_runtime = globals().get("MEMORY_RUNTIME")
     turn_query_text = _resolve_turn_query_text(messages, turn_query)
     memory_block = _prepare_turn_memory_block(memory_runtime, turn_query_text)
-    _start_user_input_reader()
     while True:
         if not started_emitted:
             progress_emit_fn(
@@ -4385,7 +4342,6 @@ def agent_loop(messages: list, turn_query: str = ""):
         messages.append({"role": "assistant", "content": response.content})
         if response.stop_reason != "tool_use":
             log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
-            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
         # Tool execution
@@ -4547,7 +4503,6 @@ def agent_loop(messages: list, turn_query: str = ""):
                     "max_tool_errors": max_tool_errors,
                 },
             )
-            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
         # s06: manual compress
@@ -4575,7 +4530,6 @@ def agent_loop(messages: list, turn_query: str = ""):
                     "压缩完成后结束本轮",
                     force=True,
                 )
-            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
 
