@@ -258,8 +258,6 @@ def _compact_ctx_line(agent: str, pct: float, input_tokens: int, window: int) ->
 
 
 def observe_context_estimate(agent: str, model_id: str, payload: dict, max_output_tokens: int, scope: dict = None) -> dict:
-    global _ctx_request_count
-    _ctx_request_count += 1
     active_scope = scope or current_usage_scope()
     if not active_scope:
         return {}
@@ -273,15 +271,12 @@ def observe_context_estimate(agent: str, model_id: str, payload: dict, max_outpu
         context_window=window if isinstance(window, int) else None,
         max_output_tokens=int(max_output_tokens),
     )
-    if _ctx_request_count % _CTX_PRINT_INTERVAL == 0:
-        input_estimate = int(estimate.get("input_estimate") or 0)
-        if isinstance(window, int) and window > 0 and estimate.get("projected_ratio") is not None:
-            projected_pct = float(estimate.get("projected_ratio") or 0.0) * 100.0
-            safe_print_text(_compact_ctx_line(agent, projected_pct, input_estimate, window))
+    # Pre-request estimate is unreliable; actual usage is printed post-response.
     return estimate
 
 
 def observe_context_actual(agent: str, model_id: str, payload_units: int, usage: dict, scope: dict = None) -> dict:
+    global _ctx_request_count
     active_scope = scope or current_usage_scope()
     if not active_scope:
         return {}
@@ -295,6 +290,13 @@ def observe_context_actual(agent: str, model_id: str, payload_units: int, usage:
         usage=usage or {},
         context_window=window if isinstance(window, int) else None,
     )
+    # Print actual context usage after API response.
+    _ctx_request_count += 1
+    if _ctx_request_count % _CTX_PRINT_INTERVAL == 0:
+        actual_input = int(usage.get("input_tokens") or 0)
+        if isinstance(window, int) and window > 0 and actual_input > 0:
+            actual_pct = float(actual_input) / float(window) * 100.0
+            safe_print_text(_compact_ctx_line(agent, actual_pct, actual_input, window))
     return record
 
 
@@ -3300,7 +3302,7 @@ TOOL_HANDLERS = {
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: (
-        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], kw.get("timeout", 60)), ensure_ascii=False)
+        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], kw.get("timeout", 360)), ensure_ascii=False)
         if kw.get("blocking")
         else BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message"))
     ),
