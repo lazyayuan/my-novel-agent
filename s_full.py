@@ -53,6 +53,7 @@ from novel_workspace import apply_active_novel_graph_project
 from novel_workspace import NovelWorkspaceError
 from novel_workspace import NovelWorkspaceManager
 from runtime_logging import list_session_logs
+from session_store import SessionStore
 from runtime_logging import render_session_view
 from runtime_logging import RuntimeLogger
 from trace_logging import TraceLogger
@@ -373,49 +374,58 @@ def _resolve_stream_enabled(agent: str) -> bool:
 
 def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
     if not print_stream:
-        return client.messages.create(
+        try:
+            return client.messages.create(
+                model=model, system=system, messages=messages,
+                tools=tools, max_tokens=max_tokens,
+            )
+        except KeyboardInterrupt:
+            return None
+    try:
+        with client.messages.stream(
             model=model, system=system, messages=messages,
             tools=tools, max_tokens=max_tokens,
-        )
-    with client.messages.stream(
-        model=model, system=system, messages=messages,
-        tools=tools, max_tokens=max_tokens,
-    ) as stream:
-        _in_thinking = False
-        _summary_emitted = False
-        _thinking_header_printed = False
-        for event in stream:
-            if event.type == "content_block_start":
-                if getattr(event.content_block, "type", None) == "thinking":
-                    _in_thinking = True
-                    _thinking_header_printed = False
-            elif event.type == "content_block_delta":
-                if getattr(event.delta, "type", None) == "thinking_delta":
-                    # 实时流式输出 thinking 内容
-                    if not _thinking_header_printed:
-                        prefix = f"  [{agent}] " if agent else "  "
-                        _stream_print(f"{prefix}💭 ")
-                        _thinking_header_printed = True
-                    _stream_print(event.delta.thinking)
-                elif getattr(event.delta, "type", None) == "text_delta":
+        ) as stream:
+            _in_thinking = False
+            _summary_emitted = False
+            _thinking_header_printed = False
+            for event in stream:
+                if event.type == "content_block_start":
+                    if getattr(event.content_block, "type", None) == "thinking":
+                        _in_thinking = True
+                        _thinking_header_printed = False
+                elif event.type == "content_block_delta":
+                    if getattr(event.delta, "type", None) == "thinking_delta":
+                        # 实时流式输出 thinking 内容
+                        if not _thinking_header_printed:
+                            prefix = f"  [{agent}] " if agent else "  "
+                            _stream_print(f"{prefix}💭 ")
+                            _thinking_header_printed = True
+                        _stream_print(event.delta.thinking)
+                    elif getattr(event.delta, "type", None) == "text_delta":
+                        if _in_thinking:
+                            _in_thinking = False
+                            if _thinking_header_printed:
+                                _stream_print("\n")
+                                _thinking_header_printed = False
+                        if "[思考摘要]" in event.delta.text:
+                            _summary_emitted = True
+                        _stream_print(event.delta.text)
+                elif event.type == "content_block_stop":
                     if _in_thinking:
                         _in_thinking = False
                         if _thinking_header_printed:
                             _stream_print("\n")
                             _thinking_header_printed = False
-                    if "[思考摘要]" in event.delta.text:
-                        _summary_emitted = True
-                    _stream_print(event.delta.text)
-            elif event.type == "content_block_stop":
-                if _in_thinking:
-                    _in_thinking = False
-                    if _thinking_header_printed:
-                        _stream_print("\n")
-                        _thinking_header_printed = False
-    response = stream.get_final_message()
-    if response.stop_reason != "tool_use":
-        _stream_print("\n")
-    return response
+    except KeyboardInterrupt:
+        pass  # 流被打断，尝试获取已有内容
+    try:
+        response = stream.get_final_message()
+        if response.stop_reason != "tool_use":
+            _stream_print("\n")
+        return response
+    except Exception:
+        return None
 
 
 def log_event(event: str, component: str, data=None):
@@ -4028,7 +4038,9 @@ def agent_loop(messages: list, turn_query: str = ""):
     memory_runtime = globals().get("MEMORY_RUNTIME")
     turn_query_text = _resolve_turn_query_text(messages, turn_query)
     memory_block = _prepare_turn_memory_block(memory_runtime, turn_query_text)
-    while True:
+    _interrupt_results = []
+    try:
+      while True:
         if not started_emitted:
             progress_emit_fn(
                 "lead",
@@ -4261,6 +4273,9 @@ def agent_loop(messages: list, turn_query: str = ""):
             agent="lead",
         )
 
+        if response is None:
+            raise KeyboardInterrupt
+
         # Trace: 记录响应
         if TRACE and TRACE.enabled:
             elapsed_ms = int((time.time() - trace_start_time) * 1000)
@@ -4409,6 +4424,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                 if tool_status == "error":
                     tool_result["is_error"] = True
                 results.append(tool_result)
+                _interrupt_results = results
                 # 成功的 TodoWrite 打印格式化任务列表
                 if block.name == "TodoWrite" and tool_status == "ok":
                     safe_print_text(f"[lead] 更新待办\n{_render_todo_progress(output)}")
@@ -4495,6 +4511,15 @@ def agent_loop(messages: list, turn_query: str = ""):
                 )
             close_usage_scope()
             return
+    except KeyboardInterrupt:
+        if _interrupt_results:
+            messages.append({"role": "user", "content": _interrupt_results})
+        safe_print_text("\n[lead] 已中断当前 turn")
+        log_event("turn_interrupted", "lead_loop", {
+            "message_count": len(messages),
+        })
+        close_usage_scope()
+        return
 
 
 def _handle_repl_root_commands(cmd: str, query: str, history: list):
@@ -4922,6 +4947,8 @@ def main():
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
+    SESSION_STORE = SessionStore(WORKDIR)
+    SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
     history = []
     repl_prompt = create_repl_prompt()
     lead_poller = None
@@ -4958,6 +4985,10 @@ def main():
                         assistant_text = flatten_text_content(response_content).strip()
                         if assistant_text:
                             _sync_openviking_message("assistant", assistant_text)
+                        new_msgs = history[history_len_before:]
+                        if new_msgs:
+                            SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
+                            history_len_before = len(history)
                         log_event("inbox_wakeup_rendered", "repl", {"history_len": len(history)})
                         print()
                     continue
@@ -4996,7 +5027,12 @@ def main():
                     safe_print_text(graph_pending_notice)
                     log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
                 _sync_openviking_message("user", query)
+                history_len_before = len(history)
                 history.append({"role": "user", "content": query})
+                SESSION_STORE.append_messages(LOGGER.session_id, [history[-1]])
+                current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
+                if current_meta and current_meta.get("name") == "(新会话)":
+                    SESSION_STORE.set_name(LOGGER.session_id, query.strip()[:50])
                 log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
                 if lead_poller:
                     lead_poller.pause()
@@ -5010,6 +5046,9 @@ def main():
                 assistant_text = flatten_text_content(response_content).strip()
                 if assistant_text:
                     _sync_openviking_message("assistant", assistant_text)
+                new_msgs = history[history_len_before:]
+                if new_msgs:
+                    SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
                 log_event("response_rendered", "repl", {"history_len": len(history)})
                 print()
                 # Auto-process inbox: if teammates sent messages during
@@ -5033,6 +5072,10 @@ def main():
                     assistant_text = flatten_text_content(response_content).strip()
                     if assistant_text:
                         _sync_openviking_message("assistant", assistant_text)
+                    new_msgs = history[history_len_before:]
+                    if new_msgs:
+                        SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
+                        history_len_before = len(history)
                     log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
                     print()
     finally:
