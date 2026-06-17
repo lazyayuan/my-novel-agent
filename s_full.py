@@ -116,6 +116,73 @@ PROGRESS = None
 USAGE_SCOPES = threading.local()
 
 
+class PendingUserMessages:
+    """Thread-safe buffer for user messages typed during agent execution."""
+
+    def __init__(self):
+        self._queue: list[str] = []
+        self._lock = threading.Lock()
+        self._active = False
+
+    def start(self):
+        with self._lock:
+            self._active = True
+
+    def stop(self):
+        with self._lock:
+            self._active = False
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._active
+
+    def push(self, text: str):
+        with self._lock:
+            self._queue.append(text)
+
+    def drain(self) -> list[str]:
+        with self._lock:
+            items = list(self._queue)
+            self._queue.clear()
+            return items
+
+    def has_pending(self) -> bool:
+        with self._lock:
+            return len(self._queue) > 0
+
+
+_PENDING_USER_MSGS = PendingUserMessages()
+
+
+def _start_user_input_reader() -> threading.Thread:
+    """Start a daemon thread that reads stdin while agent is executing."""
+    pending = _PENDING_USER_MSGS
+    pending.start()
+    ready = threading.Event()
+
+    def _reader():
+        ready.set()
+        try:
+            while pending.active:
+                line = sys.stdin.readline()
+                if not line:  # EOF
+                    break
+                text = line.strip()
+                if text:
+                    pending.push(text)
+                    safe_print_text(f">> {text}")
+        except Exception:
+            pass
+        finally:
+            pending.stop()
+
+    t = threading.Thread(target=_reader, daemon=True, name="user-input-reader")
+    t.start()
+    ready.wait(timeout=2.0)
+    return t
+
+
 def current_model_id() -> str:
     runtime = globals().get("MODEL_RUNTIME")
     if runtime is not None and hasattr(runtime, "active_model_id"):
@@ -4028,6 +4095,7 @@ def agent_loop(messages: list, turn_query: str = ""):
     memory_runtime = globals().get("MEMORY_RUNTIME")
     turn_query_text = _resolve_turn_query_text(messages, turn_query)
     memory_block = _prepare_turn_memory_block(memory_runtime, turn_query_text)
+    _start_user_input_reader()
     while True:
         if not started_emitted:
             progress_emit_fn(
@@ -4059,6 +4127,18 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "lead",
                 "消息",
                 f"收到 {len(inbox)} 条队友消息",
+                "",
+            )
+        # s11: check pending user messages (from background reader or /msg)
+        _pending = _PENDING_USER_MSGS.drain()
+        if _pending:
+            _user_msg = "\n".join(_pending)
+            messages.append({"role": "user", "content": f"<user-interrupt>\n{_user_msg}\n</user-interrupt>"})
+            log_event("user_interrupt_messages", "lead_loop", {"count": len(_pending)})
+            progress_emit_fn(
+                "lead",
+                "消息",
+                f"收到 {len(_pending)} 条用户消息",
                 "",
             )
         # LLM call
@@ -4305,6 +4385,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         messages.append({"role": "assistant", "content": response.content})
         if response.stop_reason != "tool_use":
             log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
+            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
         # Tool execution
@@ -4466,6 +4547,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                     "max_tool_errors": max_tool_errors,
                 },
             )
+            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
         # s06: manual compress
@@ -4493,6 +4575,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                     "压缩完成后结束本轮",
                     force=True,
                 )
+            _PENDING_USER_MSGS.stop()
             close_usage_scope()
             return
 
@@ -4733,6 +4816,16 @@ def _handle_repl_questions_commands(cmd: str, _query: str, _history: list):
             "repl",
             {"command": "/answer", "question_id": parts[1], "output": output},
         )
+        return "continue"
+    if cmd.startswith("/msg "):
+        msg_text = cmd[5:].strip()
+        if msg_text:
+            _PENDING_USER_MSGS.push(msg_text)
+            output = f"[msg] 已加入队列: {msg_text}"
+        else:
+            output = "Usage: /msg <text>"
+        safe_print_text(output)
+        log_event("repl_command", "repl", {"command": "/msg", "output": output})
         return "continue"
     return None
 
