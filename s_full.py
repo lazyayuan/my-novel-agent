@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Optional
 from queue import Empty, Queue
 
@@ -4708,6 +4709,7 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         log_event("session_end", "repl", {"reason": "session_new"})
         history.clear()
         _start_repl_session()
+        SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
         # 重启所有 fixed teammate，清空它们的对话历史
         team_restart_result = TEAM.restart_fixed_teammates()
         safe_print_text(f"[team] {team_restart_result}")
@@ -5069,6 +5071,7 @@ def main():
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
+                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
                     break
                 # Timeout (prompt returned None): check inbox and process
                 if query is None:
@@ -5101,6 +5104,7 @@ def main():
                     log_event("session_end", "repl", {"reason": "user_exit"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
+                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
                     break
                 if not query.strip().startswith("/"):
                     direct_answer = _submit_pending_answer(query, source="direct_input")
