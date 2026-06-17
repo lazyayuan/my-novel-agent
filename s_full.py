@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Optional
 from queue import Empty, Queue
 
 from anthropic import Anthropic
@@ -4938,6 +4939,72 @@ def _dummy_context():
 
 
 # === SECTION: repl ===
+
+
+def _try_restore_session(store: SessionStore, session_id: str) -> Optional[list]:
+    """检测并恢复之前的会话历史。返回恢复的 history 或 None。"""
+    history, meta = store.load(session_id)
+    if not meta or not history:
+        return None
+
+    name = meta.get("name", session_id)
+    turns = meta.get("history_turns", len(history))
+    created = meta.get("created_at", "?")[:19]
+
+    print(f"\n[session] 检测到未关闭的会话 \"{session_id}\" ({turns}轮) — {name}")
+    print(f"  创建时间: {created}")
+    print(f"  是否恢复之前的对话历史？[Y/n] ", end="", flush=True)
+
+    try:
+        answer = input().strip().lower()
+    except EOFError:
+        answer = "y"
+
+    if answer in ("n", "no"):
+        print("[session] 已跳过恢复，从空白历史开始。")
+        return None
+
+    print(f"[session] 正在恢复 {turns} 轮对话历史...")
+    _replay_history(history)
+    print(f"[session] 恢复完成。共 {len(history)} 条消息。")
+    return history
+
+
+def _replay_history(history: list) -> None:
+    """将历史消息回放到控制台。"""
+    for msg in history:
+        role = msg.get("role", "?")
+        content = msg.get("content", "")
+
+        if role == "user":
+            text = flatten_text_content(content) if not isinstance(content, str) else content
+            if text.strip():
+                print(f"\033[32m>> {text[:200]}{'...' if len(text) > 200 else ''}\033[0m")
+
+        elif role == "assistant":
+            # assistant content 可能是 list (含 tool_use blocks)
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        btype = block.get("type", "")
+                        if btype == "text":
+                            txt = block.get("text", "")
+                            if txt.strip():
+                                print(f"\033[36m{txt[:300]}{'...' if len(txt) > 300 else ''}\033[0m")
+                        elif btype == "tool_use":
+                            print(f"\033[33m[tool: {block.get('name', '?')}]\033[0m")
+                    elif hasattr(block, "type"):
+                        btype = getattr(block, "type", "")
+                        if btype == "text":
+                            txt = getattr(block, "text", "")
+                            if txt.strip():
+                                print(f"\033[36m{txt[:300]}{'...' if len(txt) > 300 else ''}\033[0m")
+                        elif btype == "tool_use":
+                            print(f"\033[33m[tool: {getattr(block, 'name', '?')}]\033[0m")
+            elif isinstance(content, str) and content.strip():
+                print(f"\033[36m{content[:300]}{'...' if len(content) > 300 else ''}\033[0m")
+
+
 def main():
     _start_repl_session()
     stale_ids = TASK_MGR.reset_stale_tasks()
@@ -4948,8 +5015,12 @@ def main():
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
     SESSION_STORE = SessionStore(WORKDIR)
-    SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
-    history = []
+    restored = _try_restore_session(SESSION_STORE, LOGGER.session_id)
+    if restored is not None:
+        history = restored
+    else:
+        SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
+        history = []
     repl_prompt = create_repl_prompt()
     lead_poller = None
     if repl_prompt is not None and patch_stdout is not None:
