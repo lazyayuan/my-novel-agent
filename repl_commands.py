@@ -25,6 +25,7 @@ REPL_COMMANDS = [
     ReplCommand("/session list", "列出已有运行日志会话。"),
     ReplCommand("/session show <session-id>", "查看指定会话日志摘要。", "/session show "),
     ReplCommand("/session new", "提交当前记忆并开启新的运行会话。"),
+    ReplCommand("/session switch <session-id>", "切换到指定会话，恢复其对话历史。", "/session switch "),
     ReplCommand("/mcp status", "显示 MCP 服务器和工具加载状态。"),
     ReplCommand("/memory status", "显示 OpenViking 记忆运行状态。"),
     ReplCommand("/memory commit", "手动提交当前会话记忆。"),

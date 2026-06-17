@@ -115,6 +115,7 @@ TRACE = None
 MEMORY_RUNTIME = None
 MCP_RUNTIME = None
 PROGRESS = None
+SESSION_STORE = None
 USAGE_SCOPES = threading.local()
 
 
@@ -3832,10 +3833,18 @@ def _render_session_list() -> str:
     items = list_session_logs(WORKDIR)
     if not items:
         return "(no sessions)"
+    # 从 SessionStore 获取名称
+    name_map = {}
+    if SESSION_STORE is not None:
+        for s in SESSION_STORE.list_sessions():
+            name_map[s["session_id"]] = s.get("name", "")
     lines = []
     for item in items:
         marker = "*" if item.get("is_current") else " "
-        lines.append(f"{marker} {item['session_id']}  {item['relative_log_path']}")
+        sid = item["session_id"]
+        name = name_map.get(sid, "")
+        name_suffix = f" — {name}" if name else ""
+        lines.append(f"{marker} {sid}{name_suffix}  {item['relative_log_path']}")
     return "\n".join(lines)
 
 
@@ -4672,6 +4681,28 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
                 {"command": "/session show", "session_id": parts[2], "error": str(exc)},
             )
         return "continue"
+    if cmd.startswith("/session switch"):
+        parts = cmd.split(maxsplit=2)
+        if len(parts) != 3:
+            safe_print_text("Usage: /session switch <session-id>")
+            log_event("repl_command_error", "repl", {"command": "/session switch", "error": "invalid_usage"})
+            return "continue"
+        target_id = parts[2].strip()
+        target_history, target_meta = SESSION_STORE.load(target_id)
+        if target_meta is None:
+            safe_print_text(f"会话 {target_id} 不存在。")
+            log_event("repl_command_error", "repl", {"command": "/session switch", "error": "not_found"})
+            return "continue"
+        old_id = LOGGER.session_id
+        # 切换 session
+        history.clear()
+        history.extend(target_history)
+        # 更新 RuntimeLogger 指向新会话
+        _start_repl_session(session_id=target_id)
+        _replay_history(history) if history else None
+        safe_print_text(f"[session] 已切换到会话 {target_id} ({target_meta.get('name', '?')}) — {len(history)} 条消息")
+        log_event("session_switch", "repl", {"from": old_id, "to": target_id, "history_len": len(history)})
+        return "continue"
     if cmd == "/session new":
         _request_openviking_commit("session_new", allow_disabled=False)
         log_event("session_end", "repl", {"reason": "session_new"})
@@ -5014,6 +5045,7 @@ def main():
     ensured = TEAM.ensure_fixed_teammates()
     print(f"[team] {ensured}")
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
+    global SESSION_STORE
     SESSION_STORE = SessionStore(WORKDIR)
     restored = _try_restore_session(SESSION_STORE, LOGGER.session_id)
     if restored is not None:
