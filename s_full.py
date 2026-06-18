@@ -5009,18 +5009,20 @@ def _try_restore_session(store: SessionStore, session_id: str) -> Optional[list]
 
 
 def _replay_history(history: list) -> None:
-    """将历史消息回放到控制台（完整回放）。"""
+    """将历史消息回放到控制台。"""
     for msg in history:
         role = msg.get("role", "?")
         content = msg.get("content", "")
 
         if role == "user":
+            # 跳过工具结果消息（content 是 list of tool_result dicts）
+            if isinstance(content, list):
+                continue
             text = flatten_text_content(content) if not isinstance(content, str) else content
             if text.strip():
-                print(f"\033[32m>> {text}\033[0m")
+                safe_print_text(f"[32m>> {text}[0m")
 
         elif role == "assistant":
-            # assistant content 可能是 list (含 tool_use blocks)
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict):
@@ -5028,19 +5030,19 @@ def _replay_history(history: list) -> None:
                         if btype == "text":
                             txt = block.get("text", "")
                             if txt.strip():
-                                print(f"\033[36m{txt}\033[0m")
+                                safe_print_text(f"[36m{txt}[0m")
                         elif btype == "tool_use":
-                            print(f"\033[33m[tool: {block.get('name', '?')}]\033[0m")
+                            safe_print_text(f"[33m[tool: {block.get('name', '?')}][0m")
                     elif hasattr(block, "type"):
                         btype = getattr(block, "type", "")
                         if btype == "text":
                             txt = getattr(block, "text", "")
                             if txt.strip():
-                                print(f"\033[36m{txt}\033[0m")
+                                safe_print_text(f"[36m{txt}[0m")
                         elif btype == "tool_use":
-                            print(f"\033[33m[tool: {getattr(block, 'name', '?')}]\033[0m")
+                            safe_print_text(f"[33m[tool: {getattr(block, 'name', '?')}][0m")
             elif isinstance(content, str) and content.strip():
-                print(f"\033[36m{content}\033[0m")
+                safe_print_text(f"[36m{content}[0m")
 
 
 def main():

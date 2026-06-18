@@ -120,5 +120,89 @@ class TestSessionStoreLoad(unittest.TestCase):
         self.assertEqual(meta["history_turns"], 2)
 
 
+class TestSessionStoreEdgeCases(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.store = SessionStore(self.root)
+
+    def test_append_to_nonexistent_session_is_noop(self):
+        self.store.append_messages("nonexistent", [{"role": "user", "content": "hi"}])
+
+    def test_load_empty_history(self):
+        self.store.create("s1", "test", "m1")
+        history, meta = self.store.load("s1")
+        self.assertEqual(history, [])
+        self.assertEqual(meta["history_turns"], 0)
+
+    def test_meta_last_active_at_updates_on_append(self):
+        import time
+        self.store.create("s1", "test", "m1")
+        time.sleep(0.1)
+        self.store.append_messages("s1", [{"role": "user", "content": "hi"}])
+        _, meta = self.store.load("s1")
+        self.assertGreaterEqual(meta["last_active_at"], meta["created_at"])
+
+
+class TestNormalizeContent(unittest.TestCase):
+    """序列化 ContentBlock 对象为 dict，确保恢复后可被 Anthropic API 接受。"""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.store = SessionStore(Path(self.temp_dir.name))
+
+    def test_normalize_none_returns_empty_list(self):
+        self.assertEqual(self.store._normalize_content(None), [])
+
+    def test_normalize_string_is_pass_through(self):
+        self.assertEqual(self.store._normalize_content("hello"), "hello")
+
+    def test_normalize_list_of_dicts_is_pass_through(self):
+        content = [{"type": "text", "text": "hi"}]
+        result = self.store._normalize_content(content)
+        self.assertEqual(result[0]["text"], "hi")
+
+    def test_normalize_pydantic_v2_block(self):
+        class FakeTextBlock:
+            type = "text"
+            text = "hello world"
+
+            def model_dump(self):
+                return {"type": "text", "text": "hello world"}
+
+        result = self.store._normalize_content([FakeTextBlock()])
+        self.assertEqual(result[0], {"type": "text", "text": "hello world"})
+
+    def test_normalize_duck_typed_block(self):
+        class DuckBlock:
+            type = "tool_use"
+            id = "tu_001"
+            name = "search"
+            input = {"query": "test"}
+
+        result = self.store._normalize_content([DuckBlock()])
+        self.assertEqual(result[0]["type"], "tool_use")
+        self.assertEqual(result[0]["name"], "search")
+
+    def test_roundtrip_assistant_with_tool_use(self):
+        self.store.create("s1", "test", "m1")
+
+        class FakeBlock:
+            type = "text"
+            text = "Let me search."
+
+            def model_dump(self):
+                return {"type": "text", "text": "Let me search."}
+
+        msg = {"role": "assistant", "content": [FakeBlock()]}
+        self.store.append_messages("s1", [msg])
+        history, _ = self.store.load("s1")
+        self.assertEqual(len(history), 1)
+        self.assertIsInstance(history[0]["content"], list)
+        self.assertEqual(history[0]["content"][0]["type"], "text")
+
+
 if __name__ == "__main__":
     unittest.main()

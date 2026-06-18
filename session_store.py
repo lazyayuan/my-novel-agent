@@ -45,6 +45,51 @@ class SessionStore:
         self._history_path(session_id).write_text("", encoding="utf-8")
         return meta
 
+    def _normalize_content(self, content: Any) -> Any:
+        """Convert Anthropic SDK ContentBlock objects to JSON-safe dicts.
+
+        Ensures restored history is valid Anthropic API input after round-trip.
+        """
+        if content is None:
+            return []
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            normalized = []
+            for item in content:
+                # Pydantic v2 model (Anthropic SDK types)
+                if hasattr(item, "model_dump"):
+                    normalized.append(item.model_dump())
+                elif isinstance(item, dict):
+                    normalized.append(item)
+                elif hasattr(item, "type"):
+                    # Pydantic v1 or duck-typed block
+                    btype = getattr(item, "type", "")
+                    if btype == "text":
+                        normalized.append({"type": "text", "text": getattr(item, "text", "")})
+                    elif btype == "tool_use":
+                        normalized.append({
+                            "type": "tool_use",
+                            "id": getattr(item, "id", ""),
+                            "name": getattr(item, "name", ""),
+                            "input": getattr(item, "input", {}),
+                        })
+                    elif btype == "tool_result":
+                        entry = {
+                            "type": "tool_result",
+                            "tool_use_id": getattr(item, "tool_use_id", ""),
+                            "content": getattr(item, "content", ""),
+                        }
+                        if getattr(item, "is_error", None) is not None:
+                            entry["is_error"] = item.is_error
+                        normalized.append(entry)
+                    else:
+                        normalized.append({"type": btype})
+                else:
+                    normalized.append(item)
+            return normalized
+        return content
+
     def append_messages(self, session_id: str, messages: List[Dict[str, Any]]) -> None:
         """Append messages to session history and update meta."""
         hist_path = self._history_path(session_id)
@@ -52,7 +97,11 @@ class SessionStore:
             return
         with hist_path.open("a", encoding="utf-8") as f:
             for msg in messages:
-                f.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
+                normalized = {
+                    "role": msg.get("role", ""),
+                    "content": self._normalize_content(msg.get("content")),
+                }
+                f.write(json.dumps(normalized, ensure_ascii=False) + "\n")
         self.update_meta(session_id, history_turns=self._count_lines(hist_path))
 
     def load(self, session_id: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
