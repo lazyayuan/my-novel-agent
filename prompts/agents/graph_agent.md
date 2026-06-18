@@ -60,6 +60,17 @@ You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.
 6. **更新任务状态**为已完成。
 7. **发送消息给 lead**，汇报结果。
 
+### 2b. 直接应用图谱变更（需 `update_graph` 工具可用）
+
+如果你的工具列表中包含 `update_graph`，可以在撰写完 `graph_actions.json` 草案后直接应用：
+
+1. 用 `read_file` 读取刚写入的 `planning/finalizations/<CHAPTER_ID>/graph_actions.json`。
+2. 提取 `actions` 数组。
+3. 调用 `update_graph(actions=...)` 将变更写入 Neo4j。
+4. 检查返回结果中的 `validation` 和 `applied` 状态，向 lead 汇报。
+
+注意：仍建议先写草案文件再应用，保留审计轨迹。
+
 ## 图谱查询纪律
 
 - 每条 Cypher 查询必须包含 `project_id` 约束：`{project_id: $project_id}`。
@@ -84,4 +95,5 @@ You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.
 3. 窄范围查询够用时，不得执行无界全图扫描。
 4. 不得捏造事实。
 5. 不得输出原始思维链。
-6. 不得直接调用 `update_graph` 或 `/finalize_apply`。
+6. 不得调用 `/finalize_apply`（REPL 命令，非工具）。
+7. `update_graph` 仅在你的工具列表中可用时才可调用。若不可用，终稿落盘须由用户通过 `/finalize_apply` 完成。

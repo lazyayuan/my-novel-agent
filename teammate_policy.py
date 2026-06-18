@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -107,6 +108,9 @@ _LEAD_TOOL_NAMES = [
 ]
 
 
+_GRAPH_DIRECT_APPLY_FALSE_VALUES = {"", "0", "false", "no", "off"}
+
+
 def lead_tool_names() -> list[str]:
     return list(_LEAD_TOOL_NAMES)
 
@@ -131,8 +135,13 @@ def fixed_teammate_prompt(name: str) -> str:
 
 def fixed_teammate_tool_names(name: str) -> list[str]:
     policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
-    tools = policy.get("tools", [])
-    return [str(tool) for tool in tools]
+    tools = [str(tool) for tool in policy.get("tools", [])]
+    # graph_agent 条件性开放 update_graph
+    if name == "graph_agent" and "update_graph" not in tools:
+        val = os.environ.get("GRAPH_AGENT_DIRECT_APPLY", "").strip().lower()
+        if val and val not in _GRAPH_DIRECT_APPLY_FALSE_VALUES:
+            tools.append("update_graph")
+    return tools
 
 
 def fixed_teammate_write_roots(name: str) -> list[str]:
