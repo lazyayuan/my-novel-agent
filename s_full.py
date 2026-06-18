@@ -5147,6 +5147,7 @@ def main():
                 history_len_before = len(history)
                 history.append({"role": "user", "content": query})
                 SESSION_STORE.append_messages(LOGGER.session_id, [history[-1]])
+                history_len_before = len(history)  # 排除已保存的用户消息，避免后续重复写入
                 current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
                 if current_meta and current_meta.get("name") == "(新会话)":
                     SESSION_STORE.set_name(LOGGER.session_id, query.strip()[:50])

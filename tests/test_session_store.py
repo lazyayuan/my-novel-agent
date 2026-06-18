@@ -20,12 +20,12 @@ class TestSessionStoreCreate(unittest.TestCase):
         self.assertEqual(meta["model"], "claude-sonnet-4-6")
         self.assertEqual(meta["history_turns"], 0)
 
-        meta_path = self.root / ".sessions" / "20260617-1430-abcd" / "meta.json"
+        meta_path = self.root / ".sessions" / "20260617" / "20260617-1430-abcd" / "meta.json"
         self.assertTrue(meta_path.exists())
         saved = json.loads(meta_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["name"], "你好世界")
 
-        hist_path = self.root / ".sessions" / "20260617-1430-abcd" / "history.jsonl"
+        hist_path = self.root / ".sessions" / "20260617" / "20260617-1430-abcd" / "history.jsonl"
         self.assertTrue(hist_path.exists())
         self.assertEqual(hist_path.read_text(encoding="utf-8").strip(), "")
 

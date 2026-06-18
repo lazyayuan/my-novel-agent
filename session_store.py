@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 class SessionStore:
-    """Manages .sessions/<session_id>/ directories for conversation persistence."""
+    """Manages .sessions/<YYYYMMDD>/<session_id>/ directories for conversation persistence."""
 
     DIR_NAME = ".sessions"
 
@@ -15,13 +15,42 @@ class SessionStore:
         self._root = workdir / self.DIR_NAME
         self._root.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _date_prefix(session_id: str) -> str:
+        """Extract date prefix (YYYYMMDD) from session_id like '202606181815-00d6'."""
+        sid = str(session_id or "").strip()
+        if len(sid) >= 8 and sid[:8].isdigit():
+            return sid[:8]
+        return "_other"
+
     def _session_dir(self, session_id: str) -> Path:
+        return self._root / self._date_prefix(session_id) / session_id
+
+    def _legacy_session_dir(self, session_id: str) -> Path:
+        """Old flat layout: .sessions/<session_id>/ (for backward compat)."""
         return self._root / session_id
 
+    def _find_session_dir(self, session_id: str) -> Optional[Path]:
+        """Find session directory in new layout first, then legacy layout."""
+        sdir = self._session_dir(session_id)
+        if (sdir / "meta.json").exists():
+            return sdir
+        legacy = self._legacy_session_dir(session_id)
+        if (legacy / "meta.json").exists():
+            return legacy
+        return None
+
     def _meta_path(self, session_id: str) -> Path:
+        existing = self._find_session_dir(session_id)
+        if existing:
+            return existing / "meta.json"
+        # Default to new layout for new sessions
         return self._session_dir(session_id) / "meta.json"
 
     def _history_path(self, session_id: str) -> Path:
+        existing = self._find_session_dir(session_id)
+        if existing:
+            return existing / "history.jsonl"
         return self._session_dir(session_id) / "history.jsonl"
 
     def create(self, session_id: str, name: str, model: str) -> Dict[str, Any]:
@@ -132,17 +161,20 @@ class SessionStore:
         sessions: List[Dict[str, Any]] = []
         if not self._root.exists():
             return sessions
-        for sdir in sorted(self._root.iterdir(), reverse=True):
-            if not sdir.is_dir():
+        for date_dir in sorted(self._root.iterdir(), reverse=True):
+            if not date_dir.is_dir():
                 continue
-            meta_path = sdir / "meta.json"
-            if not meta_path.exists():
-                continue
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                sessions.append(meta)
-            except (json.JSONDecodeError, OSError):
-                continue
+            for sdir in sorted(date_dir.iterdir(), reverse=True):
+                if not sdir.is_dir():
+                    continue
+                meta_path = sdir / "meta.json"
+                if not meta_path.exists():
+                    continue
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    sessions.append(meta)
+                except (json.JSONDecodeError, OSError):
+                    continue
         sessions.sort(key=lambda m: m.get("last_active_at", ""), reverse=True)
         return sessions
 
