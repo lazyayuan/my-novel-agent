@@ -42,6 +42,7 @@ REPL_COMMANDS = [
     ReplCommand("/finalize_apply CH-###", "应用已审阅的章节终稿草案。", "/finalize_apply "),
     ReplCommand("/finalize_retry_graph CH-###", "重试终稿流程里的图谱落盘。", "/finalize_retry_graph "),
     ReplCommand("/finalize_skip CH-### <reason>", "跳过指定章节终稿流程并记录原因。", "/finalize_skip "),
+    ReplCommand("/msg <text>", "在 agent 执行期间发送消息（自动注入下轮请求）。", "/msg "),
 ]
 
 
