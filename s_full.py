@@ -51,6 +51,8 @@ from repl_commands import render_repl_command_help
 from repl_input import create_repl_prompt
 from repl_input import read_repl_input
 from repl_input import patch_stdout
+from prompt_toolkit import print_formatted_text
+from prompt_toolkit.formatted_text import ANSI
 from novel_workspace import apply_active_novel_graph_project
 from novel_workspace import NovelWorkspaceError
 from novel_workspace import NovelWorkspaceManager
@@ -5020,7 +5022,7 @@ def _replay_history(history: list) -> None:
                 continue
             text = flatten_text_content(content) if not isinstance(content, str) else content
             if text.strip():
-                safe_print_text(f"[32m>> {text}[0m")
+                print_formatted_text(ANSI(f"[32m>> {text}[0m"))
 
         elif role == "assistant":
             if isinstance(content, list):
@@ -5030,19 +5032,19 @@ def _replay_history(history: list) -> None:
                         if btype == "text":
                             txt = block.get("text", "")
                             if txt.strip():
-                                safe_print_text(f"[36m{txt}[0m")
+                                print_formatted_text(ANSI(f"[36m{txt}[0m"))
                         elif btype == "tool_use":
-                            safe_print_text(f"[33m[tool: {block.get('name', '?')}][0m")
+                            print_formatted_text(ANSI(f"[33m[tool: {block.get('name', '?')}][0m"))
                     elif hasattr(block, "type"):
                         btype = getattr(block, "type", "")
                         if btype == "text":
                             txt = getattr(block, "text", "")
                             if txt.strip():
-                                safe_print_text(f"[36m{txt}[0m")
+                                print_formatted_text(ANSI(f"[36m{txt}[0m"))
                         elif btype == "tool_use":
-                            safe_print_text(f"[33m[tool: {getattr(block, 'name', '?')}][0m")
+                            print_formatted_text(ANSI(f"[33m[tool: {getattr(block, 'name', '?')}][0m"))
             elif isinstance(content, str) and content.strip():
-                safe_print_text(f"[36m{content}[0m")
+                print_formatted_text(ANSI(f"[36m{content}[0m"))
 
 
 def main():
