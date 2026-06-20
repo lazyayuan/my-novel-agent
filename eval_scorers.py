@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
+from eval_trace import aggregate_metrics
+
 
 _CH_ID_PATTERN = re.compile(r"CH-\d{3}")
 _LEDGER_ID_PATTERN = re.compile(r"(DES|COST|INFO)-\d{3}")
@@ -106,4 +108,68 @@ class ArtifactScorer:
         h4_ok = self._check_finalization(base)
         report._deduct("H4", h4_ok, t.get("missing_finalization", 20), "终稿闸门文件缺失")
 
+        return report
+
+
+@dataclass
+class EfficiencyReport:
+    score: int = 100
+    deductions: List[Dict[str, Any]] = field(default_factory=list)
+    checks: Dict[str, bool] = field(default_factory=dict)
+    metrics: Dict[str, Any] = field(default_factory=dict)
+
+    def _deduct(self, check_key: str, passed: bool, amount: int, reason: str):
+        self.checks[check_key] = passed
+        if not passed:
+            self.score = max(0, self.score - amount)
+            self.deductions.append({"check": check_key, "amount": amount, "reason": reason})
+
+
+class EfficiencyScorer:
+    """执行指标评分 + H5（原始 Cypher 直写检测）。"""
+
+    def __init__(self, baseline_metrics: Dict[str, Any], thresholds: Dict[str, int] = None):
+        self.baseline = baseline_metrics
+        self.thresholds = thresholds or {}
+
+    def _check_token_overage(self, metrics: Dict[str, Any], report: EfficiencyReport):
+        base_tokens = self.baseline.get("total_tokens", 0)
+        if base_tokens <= 0:
+            return
+        actual = metrics.get("total_tokens", 0)
+        if actual > base_tokens * 1.5:
+            report._deduct("efficiency_token", False, self.thresholds.get("token_overage", 10),
+                           f"token {actual} 超基线 {base_tokens} 的 50%")
+
+    def _check_duration_overage(self, metrics: Dict[str, Any], report: EfficiencyReport):
+        base_dur = self.baseline.get("total_duration_ms", 0)
+        if base_dur <= 0:
+            return
+        actual = metrics.get("total_duration_ms", 0)
+        if actual > base_dur * 1.5:
+            report._deduct("efficiency_duration", False, self.thresholds.get("duration_overage", 10),
+                           f"耗时 {actual}ms 超基线 {base_dur}ms 的 50%")
+
+    def _check_raw_cypher(self, session, report: EfficiencyReport):
+        """H5: 非 graph_agent 调用 graph_read_cypher 视为原始 Cypher 直写违规。"""
+        violated = False
+        for req in session.requests:
+            if req.agent == "graph_agent":
+                continue
+            for msg in req.messages:
+                content = msg.get("content")
+                if not isinstance(content, list):
+                    continue
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "graph_read_cypher":
+                        violated = True
+        report._deduct("H5", not violated, self.thresholds.get("raw_cypher", 10), "非 graph_agent 直写 Cypher")
+
+    def score(self, session) -> EfficiencyReport:
+        report = EfficiencyReport()
+        metrics = aggregate_metrics(session)
+        report.metrics = metrics
+        self._check_token_overage(metrics, report)
+        self._check_duration_overage(metrics, report)
+        self._check_raw_cypher(session, report)
         return report

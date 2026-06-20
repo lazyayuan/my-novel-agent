@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_scorers import ArtifactScorer, ArtifactReport
+from eval_scorers import ArtifactScorer, ArtifactReport, EfficiencyScorer
+from eval_trace import TraceSession, TraceRequest, TraceResponse
 
 
 class TestArtifactScorer(unittest.TestCase):
@@ -93,6 +94,73 @@ class TestArtifactScorer(unittest.TestCase):
             report = scorer.score(base)
             self.assertFalse(report.checks["H4"])
             self.assertEqual(report.score, 80)  # -20 缺终稿闸门
+
+
+class TestEfficiencyScorer(unittest.TestCase):
+    def _session(self, requests):
+        s = TraceSession(session_id="s", model="m")
+        s.requests = requests
+        return s
+
+    def _req(self, rid, agent, inp, out, dur, tool_uses, stop="tool_use", cache_read=0):
+        return TraceRequest(
+            request_id=rid, agent=agent, model="m", system_prompt="", tools=[], messages=[], metadata={},
+            response=TraceResponse(
+                request_id=rid, stop_reason=stop,
+                usage={"input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cache_read},
+                content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": tool_uses},
+                duration_ms=dur,
+            ),
+        )
+
+    def test_no_deduction_within_thresholds(self):
+        session = self._session([self._req("r1", "lead", 100, 50, 1000, 1)])
+        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 200, "total_duration_ms": 2000})
+        report = scorer.score(session)
+        self.assertEqual(report.score, 100)
+
+    def test_token_overage_deducts(self):
+        # 基线 100 token，本次 200 token（超 100%），超 50% 起扣 10
+        session = self._session([self._req("r1", "lead", 150, 50, 1000, 1)])
+        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
+        report = scorer.score(session)
+        self.assertEqual(report.score, 90)
+
+    def test_duration_overage_deducts(self):
+        # 基线 1000ms，本次 2000ms（超 100%）
+        session = self._session([self._req("r1", "lead", 100, 50, 2000, 1)])
+        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 200, "total_duration_ms": 1000})
+        report = scorer.score(session)
+        self.assertEqual(report.score, 90)
+
+
+class TestRawCypherDetection(unittest.TestCase):
+    def test_detects_graph_read_cypher_by_non_graph_agent(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            TraceRequest(
+                request_id="r1", agent="lead", model="m", system_prompt="", tools=[{"name": "graph_read_cypher"}],
+                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": "graph_read_cypher", "input": {"cypher": "MATCH (n) RETURN n"}}]}],
+                metadata={},
+            ),
+        ]
+        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
+        report = scorer.score(session)
+        self.assertFalse(report.checks["H5"])
+        self.assertEqual(report.score, 90)  # -10 关键步骤违规
+
+    def test_graph_agent_using_cypher_is_ok(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            TraceRequest(
+                request_id="r1", agent="graph_agent", model="m", system_prompt="", tools=[{"name": "graph_read_cypher"}],
+                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": "graph_read_cypher", "input": {"cypher": "MATCH (n) RETURN n"}}]}],
+                metadata={},
+            ),
+        ]
+        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
+        report = scorer.score(session)
+        self.assertTrue(report.checks["H5"])
 
 
 if __name__ == "__main__":
