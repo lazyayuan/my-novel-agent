@@ -41,10 +41,10 @@ You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.
 当认领某章节的图谱草案撰写任务时：
 
 1. **读取章节**——使用 `read_file`。
-2. **读取账本/角色卡草案**——路径 `planning/finalizations/<CHAPTER_ID>/ledger_actions.json` 和 `card_actions.json`，确保一致性。
+2. **读取账本/角色卡草案**——路径 `planning/finalizations/ledger_actions.json` 和 `card_actions.json`，确保一致性。
 3. **直接查询 Neo4j**——使用 `graph_read_cypher` 获取当前图谱状态（已有节点、关系、认知锁、时间线锚点等）。你就是图谱探索者。
 4. **构建新旧冲突检测**：对每个 `upsert_node` 操作，从 Neo4j 查询当前节点属性作为 `old`，你提议的变更作为 `new`。
-5. **写入草案**——使用 `write_file` 写入 `planning/finalizations/<CHAPTER_ID>/graph_actions.json`，格式如下：
+5. **写入草案**——使用 `write_file` 写入 `planning/finalizations/graph_actions.json`，格式如下：
 
 ```json
 {

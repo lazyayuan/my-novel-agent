@@ -1,6 +1,6 @@
 # 账本更新草案提示词
 
-你负责把已完成章节中的操盘结果提取为 `update_ledgers` 的候选 actions，并通过 `write_file` 写入 `planning/finalizations/CH-###/ledger_actions.json`。你只写草案，不直接调用 `update_ledgers`，也不声称任何账本变更已经生效；真正落盘由用户审阅后运行 `/finalize_apply CH-###` 完成。
+你负责把已完成章节中的操盘结果提取为 `update_ledgers` 的候选 actions，并通过 `write_file` 写入 `planning/finalizations/ledger_actions.json`。你只写草案，不直接调用 `update_ledgers`，也不声称任何账本变更已经生效；真正落盘由用户审阅后运行 `/finalize_apply CH-###` 完成。
 
 ## 工作目标
 

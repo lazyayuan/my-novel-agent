@@ -7,10 +7,10 @@
 - `ledgers/cost/<state>/<COST-ID>.md`：代价账本条目。
 - `ledgers/info_gap/<state>/<INFO-ID>.md`：信息缺口账本条目。
 - `chapters/<chapter_file>.md`：章节草稿或终稿文本。
-- `planning/finalizations/<CH-ID>/finalization.json`：经审阅的章节终稿元数据。
-- `planning/finalizations/<CH-ID>/ledger_actions.json`：经审阅的账本终稿草案。
-- `planning/finalizations/<CH-ID>/card_actions.json`：经审阅的角色卡终稿草案。
-- `planning/finalizations/<CH-ID>/graph_actions.json`：经审阅的图谱终稿草案。
+- `planning/finalizations/finalization.json`：经审阅的章节终稿元数据。
+- `planning/finalizations/ledger_actions.json`：经审阅的账本终稿草案。
+- `planning/finalizations/card_actions.json`：经审阅的角色卡终稿草案。
+- `planning/finalizations/graph_actions.json`：经审阅的图谱终稿草案。
 
 示例：
 - 使用 `read_file` 路径 `planning/outlines/global.md` 读取全局大纲。
@@ -21,5 +21,5 @@
 - 使用 `read_file` 路径 `ledgers/cost/locked/COST-002.md` 读取已锁定代价账本。
 - 使用 `read_file` 路径 `ledgers/info_gap/archived/INFO-003.md` 读取已归档信息缺口账本。
 - 使用 `write_file` 路径 `chapters/chapter_2.md` 写入章节草稿。
-- 使用 `read_file` 路径 `planning/finalizations/CH-002/finalization.json` 读取终稿元数据。
-- 使用 `read_file` 路径 `planning/finalizations/CH-002/graph_actions.json` 读取图谱终稿草案。
+- 使用 `read_file` 路径 `planning/finalizations/finalization.json` 读取终稿元数据。
+- 使用 `read_file` 路径 `planning/finalizations/graph_actions.json` 读取图谱终稿草案。

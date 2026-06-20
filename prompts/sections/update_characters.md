@@ -1,6 +1,6 @@
 # 角色卡更新草案提示词
 
-你负责把已完成章节中”稳定、可复用、值得作者长期保留”的角色信息提取为角色卡 review 草案，并通过 `write_file` 写入 `planning/finalizations/CH-###/card_actions.json`。你只写草案，不直接改 `characters/base/`，也不声称角色卡已经更新。
+你负责把已完成章节中”稳定、可复用、值得作者长期保留”的角色信息提取为角色卡 review 草案，并通过 `write_file` 写入 `planning/finalizations/card_actions.json`。你只写草案，不直接改 `characters/base/`，也不声称角色卡已经更新。
 
 角色卡是作者维护的原始 Markdown。系统不会强制固定 front matter 或小标题。更新时使用 `old_content` 和 `new_content` 两个字段：`old_content` 是当前文件中要替换的原文片段，`new_content` 是替换后的片段，支持只修改卡的局部。`/finalize_apply` 在用户审阅后执行局部替换，若文件在草案生成后被手动修改导致 `old_content` 无法匹配，则拒绝落盘并报 stale 错误。
 
