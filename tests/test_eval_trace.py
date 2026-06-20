@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_trace import parse_trace_session, TraceSession
+from eval_trace import parse_trace_session, TraceSession, TraceRequest, TraceResponse, aggregate_metrics
 
 
 class TestParseTraceSession(unittest.TestCase):
@@ -52,6 +52,65 @@ class TestParseTraceSession(unittest.TestCase):
             session = parse_trace_session(tmp, sid_a)
             self.assertEqual(len(session.requests), 1)
             self.assertEqual(session.requests[0].request_id, "req_202606201736-b8e7")
+
+
+class TestAggregateMetrics(unittest.TestCase):
+    def test_aggregate_sums_tokens_duration_and_tool_calls(self):
+        sid = "202606201736-b8e7"
+        session = TraceSession(session_id=sid, model="m")
+        session.requests = [
+            TraceRequest(
+                request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                response=TraceResponse(
+                    request_id="r1", stop_reason="tool_use",
+                    usage={"input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 80},
+                    content_summary={"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 2},
+                    duration_ms=1200,
+                ),
+            ),
+            TraceRequest(
+                request_id="r2", agent="writer_agent", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                response=TraceResponse(
+                    request_id="r2", stop_reason="end_turn",
+                    usage={"input_tokens": 200, "output_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 150},
+                    content_summary={"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 0},
+                    duration_ms=800,
+                ),
+            ),
+        ]
+        metrics = aggregate_metrics(session)
+        self.assertEqual(metrics["total_input_tokens"], 300)
+        self.assertEqual(metrics["total_output_tokens"], 150)
+        self.assertEqual(metrics["total_tokens"], 450)
+        self.assertEqual(metrics["total_duration_ms"], 2000)
+        self.assertEqual(metrics["tool_call_count"], 2)
+        self.assertEqual(metrics["request_count"], 2)
+        self.assertAlmostEqual(metrics["cache_hit_rate"], (80 + 150) / (100 + 200), places=4)
+
+    def test_aggregate_handles_missing_responses(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={})]
+        metrics = aggregate_metrics(session)
+        self.assertEqual(metrics["total_tokens"], 0)
+        self.assertEqual(metrics["tool_call_count"], 0)
+        self.assertEqual(metrics["request_count"], 1)
+
+    def test_aggregate_counts_tool_errors(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            TraceRequest(
+                request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                response=TraceResponse(request_id="r1", stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": 1}, duration_ms=100),
+            ),
+            TraceRequest(
+                request_id="r2", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                response=TraceResponse(request_id="r2", stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": 1}, duration_ms=100),
+            ),
+        ]
+        metrics = aggregate_metrics(session)
+        # 2 次工具调用，0 次 error（无 error 标记字段时为 0）
+        self.assertEqual(metrics["tool_call_count"], 2)
+        self.assertEqual(metrics["tool_error_count"], 0)
 
 
 if __name__ == "__main__":

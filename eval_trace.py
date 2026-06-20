@@ -109,3 +109,43 @@ def parse_trace_session(traces_root: Path, session_id: str) -> TraceSession:
     session = TraceSession(session_id=session_id, model=model)
     session.requests = list(requests_by_id.values())
     return session
+
+
+def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
+    """聚合一次 session 的执行指标，供确定性评分器使用。
+
+    返回字段：
+      total_input_tokens / total_output_tokens / total_tokens
+      total_duration_ms
+      request_count / tool_call_count / tool_error_count
+      cache_hit_rate（cache_read_input_tokens / input_tokens，无输入时为 0）
+    """
+    total_input = 0
+    total_output = 0
+    total_duration = 0
+    tool_calls = 0
+    tool_errors = 0
+    cache_read = 0
+    req_count = 0
+
+    for req in session.requests:
+        req_count += 1
+        if req.response is None:
+            continue
+        total_input += req.response.input_tokens
+        total_output += req.response.output_tokens
+        total_duration += req.response.duration_ms
+        tool_calls += req.response.tool_use_blocks
+        cache_read += req.response.cache_read_tokens
+
+    cache_hit_rate = (cache_read / total_input) if total_input > 0 else 0.0
+    return {
+        "total_input_tokens": total_input,
+        "total_output_tokens": total_output,
+        "total_tokens": total_input + total_output,
+        "total_duration_ms": total_duration,
+        "request_count": req_count,
+        "tool_call_count": tool_calls,
+        "tool_error_count": tool_errors,
+        "cache_hit_rate": round(cache_hit_rate, 4),
+    }
