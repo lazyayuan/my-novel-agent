@@ -149,3 +149,76 @@ def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
         "tool_error_count": tool_errors,
         "cache_hit_rate": round(cache_hit_rate, 4),
     }
+
+
+_SYSTEM_PROMPT_TRUNCATE_LEN = 200
+_MESSAGE_CONTENT_TRUNCATE_LEN = 300
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"...[truncated, total {len(text)} chars]"
+
+
+def _extract_tool_uses(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """从 messages 里抽出所有 tool_use block。"""
+    uses = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    uses.append(block)
+    return uses
+
+
+def _extract_tool_results(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """从 messages 里抽出所有 tool_result block。"""
+    results = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    results.append(block)
+    return results
+
+
+def render_for_judge(session: TraceSession) -> str:
+    """生成判卷用压缩摘要：保留工具调用、关键参数、指标；截断冗长系统提示与文件 dump。"""
+    lines = [f"# Session {session.session_id} (model={session.model})", ""]
+    for idx, req in enumerate(session.requests, 1):
+        lines.append(f"## Request {idx} [{req.agent}] (req_id={req.request_id})")
+        if req.system_prompt:
+            if len(req.system_prompt) > _SYSTEM_PROMPT_TRUNCATE_LEN:
+                sp_preview = req.system_prompt[:_SYSTEM_PROMPT_TRUNCATE_LEN]
+                lines.append(f"[system_prompt truncated ({len(req.system_prompt)} chars)] {sp_preview}")
+            else:
+                lines.append(f"[system_prompt] {req.system_prompt}")
+        tool_names = [t.get("name", "?") for t in req.tools]
+        if tool_names:
+            lines.append(f"[tools available] {', '.join(tool_names)}")
+        for tu in _extract_tool_uses(req.messages):
+            name = tu.get("name", "?")
+            inp = tu.get("input", {})
+            inp_str = _truncate(json.dumps(inp, ensure_ascii=False), _MESSAGE_CONTENT_TRUNCATE_LEN)
+            lines.append(f"[tool_call] {name}({inp_str})")
+        for tr in _extract_tool_results(req.messages):
+            content = tr.get("content", "")
+            if isinstance(content, list):
+                content = json.dumps(content, ensure_ascii=False)
+            content_str = _truncate(str(content), _MESSAGE_CONTENT_TRUNCATE_LEN)
+            is_err = tr.get("is_error", False)
+            tag = "[tool_result ERROR]" if is_err else "[tool_result]"
+            lines.append(f"{tag} {content_str}")
+        if req.response is not None:
+            r = req.response
+            lines.append(
+                f"[response] stop={r.stop_reason} "
+                f"input_tokens={r.input_tokens} output_tokens={r.output_tokens} "
+                f"cache_read={r.cache_read_tokens} "
+                f"tool_use_blocks={r.tool_use_blocks} duration_ms={r.duration_ms}"
+            )
+        lines.append("")
+    return "\n".join(lines)

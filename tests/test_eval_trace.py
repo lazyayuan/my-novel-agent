@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_trace import parse_trace_session, TraceSession, TraceRequest, TraceResponse, aggregate_metrics
+from eval_trace import parse_trace_session, TraceSession, TraceRequest, TraceResponse, aggregate_metrics, render_for_judge
 
 
 class TestParseTraceSession(unittest.TestCase):
@@ -111,6 +111,45 @@ class TestAggregateMetrics(unittest.TestCase):
         # 2 次工具调用，0 次 error（无 error 标记字段时为 0）
         self.assertEqual(metrics["tool_call_count"], 2)
         self.assertEqual(metrics["tool_error_count"], 0)
+
+
+class TestForJudgeSummary(unittest.TestCase):
+    def test_summary_includes_tool_calls_and_skips_long_system_prompt(self):
+        sid = "202606201736-b8e7"
+        long_prompt = "x" * 5000
+        session = TraceSession(session_id=sid, model="m")
+        session.requests = [
+            TraceRequest(
+                request_id="r1", agent="lead", model="m",
+                system_prompt=long_prompt,
+                tools=[{"name": "send_message"}, {"name": "peek_inbox"}],
+                messages=[{"role": "user", "content": "写第11章"}, {"role": "assistant", "content": [{"type": "tool_use", "name": "send_message", "input": {"to": "writer_agent", "content": "开始写"}}]}],
+                metadata={"tool_count": 2, "message_count": 2},
+                response=TraceResponse(request_id="r1", stop_reason="tool_use", usage={"input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": 1}, duration_ms=1200),
+            ),
+        ]
+        summary = render_for_judge(session)
+        # 系统提示过长应被截断
+        self.assertIn("[system_prompt truncated", summary)
+        self.assertNotIn("x" * 1000, summary)
+        # 工具调用应保留
+        self.assertIn("send_message", summary)
+        self.assertIn("writer_agent", summary)
+        # 指标应保留
+        self.assertIn("input_tokens=100", summary)
+        self.assertIn("duration_ms=1200", summary)
+
+    def test_summary_lists_each_request_with_agent(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                         response=TraceResponse(request_id="r1", stop_reason="end_turn", usage={"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, content_summary={"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 0}, duration_ms=100)),
+            TraceRequest(request_id="r2", agent="writer_agent", model="m", system_prompt="", tools=[], messages=[], metadata={},
+                         response=TraceResponse(request_id="r2", stop_reason="end_turn", usage={"input_tokens": 20, "output_tokens": 8, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, content_summary={"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 0}, duration_ms=200)),
+        ]
+        summary = render_for_judge(session)
+        self.assertIn("[lead]", summary)
+        self.assertIn("[writer_agent]", summary)
 
 
 if __name__ == "__main__":
