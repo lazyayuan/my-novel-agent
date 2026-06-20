@@ -1,6 +1,7 @@
 # eval_run.py
 """评测执行引擎编排：隔离 → 跑 s_full.py → 收 trace → 确定性评分 → Judge → 归档。"""
 
+import argparse
 import json
 import os
 import subprocess
@@ -286,3 +287,62 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
     finally:
         wt_iso.teardown()
         n4j_iso.teardown()
+
+
+def load_baseline(case_id: str, baselines_root: Path):
+    """从 baselines/<case_id>/metrics.json 读基线指标与所需关键步骤。"""
+    base_dir = baselines_root / case_id
+    metrics = {"total_tokens": 0, "total_duration_ms": 0}
+    required_steps = []
+    metrics_path = base_dir / "metrics.json"
+    if metrics_path.exists():
+        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    steps_path = base_dir / "required_steps.json"
+    if steps_path.exists():
+        required_steps = json.loads(steps_path.read_text(encoding="utf-8"))
+    return metrics, required_steps
+
+
+def build_judge_client():
+    """构造 Anthropic client，复用项目现有 model_runtime 的配置。"""
+    from anthropic import Anthropic
+    base_url = os.environ.get("ANTHROPIC_BASE_URL")
+    kwargs = {"api_key": os.environ.get("ANTHROPIC_API_KEY", "")}
+    if base_url:
+        kwargs["base_url"] = base_url
+    return Anthropic(**kwargs)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="评测执行引擎")
+    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-011")
+    parser.add_argument("--run-root", default="evals/runs")
+    parser.add_argument("--traces-root", default=".traces")
+    parser.add_argument("--repo-root", default=".")
+    parser.add_argument("--worktree-root", default=".eval-worktrees")
+    parser.add_argument("--baselines-root", default="evals/baselines")
+    parser.add_argument("--judge-model", default=os.environ.get("MODEL_ID", "claude-haiku-4-5"))
+    args = parser.parse_args()
+
+    case_dir = Path(args.case_dir)
+    case_id = case_dir.name
+    baseline_metrics, required_steps = load_baseline(case_id, Path(args.baselines_root))
+    client = build_judge_client()
+
+    score = run_case(
+        case_dir=case_dir,
+        run_root=Path(args.run_root),
+        traces_root=Path(args.traces_root),
+        repo_root=Path(args.repo_root),
+        worktree_root=Path(args.worktree_root),
+        judge_model=args.judge_model,
+        judge_client=client,
+        baseline_metrics=baseline_metrics,
+        required_tool_steps=required_steps,
+    )
+    print(json.dumps(score, ensure_ascii=False, indent=2))
+    return 0 if score["result"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

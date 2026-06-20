@@ -1,4 +1,5 @@
 # tests/test_eval_run.py
+import sys
 import json
 import tempfile
 import unittest
@@ -124,6 +125,30 @@ class TestRunCase(unittest.TestCase):
             # 隔离 teardown 被调用
             mock_wt_inst.teardown.assert_called_once()
             mock_n4j_inst.teardown.assert_called_once()
+
+
+class TestMainCLI(unittest.TestCase):
+    @patch("eval_run.run_case")
+    @patch("eval_run.build_judge_client")
+    @patch("eval_run.load_baseline")
+    def test_main_invokes_run_case(self, mock_baseline, mock_client, mock_run):
+        mock_baseline.return_value = ({"total_tokens": 100, "total_duration_ms": 1000}, ["task_create"])
+        mock_client.return_value = MagicMock()
+        mock_run.return_value = {"result": "pass", "trial_score": 90}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            case_dir = tmp / "cases" / "write-ch-011"
+            case_dir.mkdir(parents=True)
+            (case_dir / "meta.yaml").write_text("id: write-ch-011\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "task.md").write_text("t", encoding="utf-8")
+            (case_dir / "rubric.md").write_text("r", encoding="utf-8")
+            (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
+            argv = ["eval_run.py", str(case_dir), "--run-root", str(tmp / "runs"), "--traces-root", str(tmp / "traces"), "--repo-root", str(tmp), "--worktree-root", str(tmp / "wt"), "--judge-model", "m"]
+            with patch.object(sys, "argv", argv):
+                from eval_run import main
+                code = main()
+            self.assertEqual(code, 0)
+            mock_run.assert_called_once()
 
 
 if __name__ == "__main__":
