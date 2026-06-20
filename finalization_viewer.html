@@ -366,6 +366,17 @@ body {
 /* ── Drop zone ── */
 .drop-active { border: 2px dashed var(--accent) !important; }
 
+/* ── Spinner ── */
+.spinner {
+  display: inline-block; width: 14px; height: 14px;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin 0.6s linear infinite;
+  vertical-align: middle; margin: 0 4px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.btn-review.loading { pointer-events: none; opacity: 0.6; }
+.btn-accept-all.loading { pointer-events: none; opacity: 0.6; }
+
 /* ── Modal ── */
 .modal-overlay {
   position: fixed; inset: 0; z-index: 1000;
@@ -1182,7 +1193,7 @@ function renderLedgerTab(p) {
     <span class="s-item"><span class="s-num">${updates}</span> update</span>
     <span class="s-item"><span class="s-num">${adds}</span> add</span>
     ${errors ? `<span class="s-item" style="color:var(--red)"><span class="s-num">${errors}</span> errors</span>` : ''}
-    <button class="btn-accept-all" onclick="acceptAll('ledger')">Accept All</button>
+    <button class="btn-accept-all" onclick="acceptAll(this,'ledger')">Accept All</button>
   </div>` + html;
 
   return html;
@@ -1293,7 +1304,7 @@ function renderCardTab(p) {
   html = `<div class="summary-bar">
     <span class="s-item">共 <span class="s-num">${actions.length}</span> 个角色卡更新</span>
     <span class="s-item">${actions.map(a => `<code>${esc(a.id || '?')}</code>`).join(' / ')}</span>
-    <button class="btn-accept-all" onclick="acceptAll('cards')">Accept All</button>
+    <button class="btn-accept-all" onclick="acceptAll(this,'cards')">Accept All</button>
   </div>` + html;
 
   return html;
@@ -1411,7 +1422,7 @@ function renderGraphTab(p) {
     <span class="s-item"><span class="s-num">${beliefActions.length}</span> beliefs</span>
     <span class="s-item"><span class="s-num">${infoGapActions.length}</span> info_gaps</span>
     <span class="s-item"><span class="s-num">${ledgerRefActions.length}</span> ledger_refs</span>
-    <button class="btn-accept-all" onclick="acceptAll('graph')">Accept All</button>
+    <button class="btn-accept-all" onclick="acceptAll(this,'graph')">Accept All</button>
   </div>`;
 
   // Render tree
@@ -1789,15 +1800,20 @@ async function writeActionFile(domain, data) {
 }
 
 async function approveOp(btn, domain, idx) {
-  const actionData = await readActionFile(domain);
-  if (!actionData || !actionData.actions || idx >= actionData.actions.length) return;
+  showBtnLoading(btn);
+  try {
+    const actionData = await readActionFile(domain);
+    if (!actionData || !actionData.actions || idx >= actionData.actions.length) {
+      hideBtnLoading(btn);
+      return;
+    }
 
-  const op = actionData.actions[idx];
+    const op = actionData.actions[idx];
+    const port = location.port || '18765';
 
-  if (domain === 'graph') {
-    // Send to HTTP proxy
-    try {
-      const resp = await fetch('http://localhost:18765/api/graph/op', {
+    if (domain === 'graph') {
+      // Graph: POST to proxy, then remove from file on success
+      const resp = await fetch(`http://localhost:${port}/api/graph/op`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ op: op })
@@ -1805,36 +1821,60 @@ async function approveOp(btn, domain, idx) {
       const result = await resp.json();
       if (!result.ok) {
         alert('Graph apply failed: ' + (result.error || JSON.stringify(result)));
+        hideBtnLoading(btn);
         return;
       }
-    } catch (e) {
-      alert('Graph apply error: ' + e.message);
-      return;
+      // Remove from action file
+      actionData.actions.splice(idx, 1);
+      await writeActionFile(domain, actionData);
+    } else {
+      // Ledger/Card: POST to proxy (proxy handles apply + file removal)
+      const endpoint = domain === 'ledger' ? '/api/ledger/op' : '/api/card/op';
+      const resp = await fetch(`http://localhost:${port}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: op })
+      });
+      const result = await resp.json();
+      if (!result.ok) {
+        alert(`${domain} apply failed: ` + (result.error || JSON.stringify(result)));
+        hideBtnLoading(btn);
+        return;
+      }
+      // Proxy already removed from action file; just update local state
     }
+
+    // Mark as reviewed in UI
+    const card = btn.closest('.action-card') || btn.closest('.collapse-item');
+    if (card) { card.classList.add('op-reviewed'); }
+
+    refreshCurrentChapter();
+  } catch (e) {
+    alert(`${domain} apply error: ` + e.message);
+    hideBtnLoading(btn);
   }
-
-  // Remove op from actions array (ledger/cards: actual file apply is via /finalize_apply)
-  actionData.actions.splice(idx, 1);
-  await writeActionFile(domain, actionData);
-
-  // Mark as reviewed in UI
-  const card = btn.closest('.action-card') || btn.closest('.collapse-item');
-  if (card) { card.classList.add('op-reviewed'); }
-
-  refreshCurrentChapter();
 }
 
 async function skipOp(btn, domain, idx) {
-  const actionData = await readActionFile(domain);
-  if (!actionData || !actionData.actions || idx >= actionData.actions.length) return;
+  showBtnLoading(btn);
+  try {
+    const actionData = await readActionFile(domain);
+    if (!actionData || !actionData.actions || idx >= actionData.actions.length) {
+      hideBtnLoading(btn);
+      return;
+    }
 
-  actionData.actions.splice(idx, 1);
-  await writeActionFile(domain, actionData);
+    actionData.actions.splice(idx, 1);
+    await writeActionFile(domain, actionData);
 
-  const card = btn.closest('.action-card') || btn.closest('.collapse-item');
-  if (card) { card.classList.add('op-reviewed'); }
+    const card = btn.closest('.action-card') || btn.closest('.collapse-item');
+    if (card) { card.classList.add('op-reviewed'); }
 
-  refreshCurrentChapter();
+    refreshCurrentChapter();
+  } catch (e) {
+    alert('Skip error: ' + e.message);
+    hideBtnLoading(btn);
+  }
 }
 
 function enterEditMode(btn, domain, idx) {
@@ -1898,34 +1938,65 @@ function cancelEdit(btn) {
   refreshCurrentChapter();
 }
 
-async function acceptAll(domain) {
+async function acceptAll(btnOrDomain, maybeDomain) {
+  // Support both onclick="acceptAll('ledger')" and onclick="acceptAll(this,'ledger')"
+  const btn = typeof btnOrDomain === 'string' ? null : btnOrDomain;
+  const domain = typeof btnOrDomain === 'string' ? btnOrDomain : maybeDomain;
+  if (btn) showBtnLoading(btn);
+
   let actionData = await readActionFile(domain);
-  if (!actionData || !actionData.actions || actionData.actions.length === 0) return;
+  if (!actionData || !actionData.actions || actionData.actions.length === 0) {
+    if (btn) hideBtnLoading(btn);
+    return;
+  }
+
+  const port = location.port || '18765';
+  let failed = 0;
 
   // Process from last to first to keep indices valid
   for (let i = actionData.actions.length - 1; i >= 0; i--) {
-    if (domain === 'graph') {
-      const op = actionData.actions[i];
-      try {
-        const resp = await fetch('http://localhost:18765/api/graph/op', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ op: op })
-        });
-        const result = await resp.json();
-        if (result.ok) {
+    const op = actionData.actions[i];
+    try {
+      let endpoint, body;
+      if (domain === 'graph') {
+        endpoint = `/api/graph/op`;
+        body = { op: op };
+      } else if (domain === 'ledger') {
+        endpoint = `/api/ledger/op`;
+        body = { op: op };
+      } else {
+        endpoint = `/api/card/op`;
+        body = { op: op };
+      }
+
+      const resp = await fetch(`http://localhost:${port}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const result = await resp.json();
+      if (result.ok) {
+        // Graph: viewer removes from file. Ledger/Card: proxy already removed.
+        if (domain === 'graph') {
           actionData.actions.splice(i, 1);
         }
-      } catch (e) {
-        // Keep failed ops
+      } else {
+        failed++;
       }
-    } else {
-      // ledger/cards: just remove (actual apply happens via /finalize_apply)
-      actionData.actions.splice(i, 1);
+    } catch (e) {
+      failed++;
     }
   }
 
-  await writeActionFile(domain, actionData);
+  // For graph, write back the updated file. For ledger/card, proxy handled it.
+  if (domain === 'graph') {
+    await writeActionFile(domain, actionData);
+  }
+
+  if (failed > 0) {
+    alert(`${domain}: ${failed} ops failed, remaining kept in action file.`);
+  }
+
   refreshCurrentChapter();
 }
 
@@ -1942,6 +2013,21 @@ function refreshCurrentChapter() {
 function esc(s) {
   if (typeof s !== 'string') s = String(s ?? '');
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function showBtnLoading(btn) {
+  if (!btn) return;
+  btn.classList.add('loading');
+  const spinner = document.createElement('span');
+  spinner.className = 'spinner';
+  btn.prepend(spinner);
+}
+
+function hideBtnLoading(btn) {
+  if (!btn) return;
+  btn.classList.remove('loading');
+  const spinner = btn.querySelector('.spinner');
+  if (spinner) spinner.remove();
 }
 
 function fmtTime(ts) {

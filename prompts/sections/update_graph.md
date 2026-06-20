@@ -144,6 +144,29 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 
 账本映射必须和 `ledger_actions` 互相一致。新增账本还没有宿主生成的新 ID 时，不要编造 `DES-###`；可以在 `warnings` 写明“待 ledger draft 生成 ID 后补链”，或只链接已有账本 ID。
 
+## upsert_node 的 old/new 格式
+
+所有 `upsert_node` action 必须使用 `old`/`new` 结构包装节点属性：
+
+```json
+{
+  "op": "upsert_node",
+  "node": {"kind": "Event", "id": "EVT-002-03"},
+  "old": {"title": "旧标题", "summary": "旧摘要", "chapter_id": "CH-001"},
+  "new": {"title": "新标题", "summary": "新摘要", "chapter_id": "CH-002"}
+}
+```
+
+规则：
+
+- `node` 只放 `kind` 和 `id`（标识字段），其余属性拆到 `old`/`new` 中。
+- `old` 包含该节点在 Neo4j 中的**当前属性值**（不含 `uid`、`project_id`、`kind`、`id`）。对已有节点，必须通过 `graph_read_cypher` 查询并填入。
+- `new` 包含本次要写入的全部非标识属性。
+- **新节点**（Neo4j 中尚不存在）：`old` 为 `{}`，`new` 包含所有属性。
+- **已有节点**：`old` 必须填入当前值。落盘时系统逐字段比对 `old` 与 Neo4j 当前值，不一致则拒绝。
+
+对新节点无需查询。对已有节点，不要凭记忆猜测当前值，必须查询。
+
 ## 允许的 update_graph 操作
 
 - `upsert_node`
@@ -175,9 +198,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 [
   {
     "op": "upsert_node",
-    "node": {
-      "kind": "Chapter",
-      "id": "CH-002",
+    "node": {"kind": "Chapter", "id": "CH-002"},
+    "old": {},
+    "new": {
       "title": "第二章",
       "order": 2,
       "summary": "林暮晨主动回到晚晴咖啡，旧关系从被动重逢转向主动靠近。",
@@ -187,9 +210,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
   },
   {
     "op": "upsert_node",
-    "node": {
-      "kind": "Scene",
-      "id": "SCN-002-02",
+    "node": {"kind": "Scene", "id": "SCN-002-02"},
+    "old": {},
+    "new": {
       "chapter_id": "CH-002",
       "order": 2,
       "title": "再次走进晚晴咖啡",
@@ -202,9 +225,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
   },
   {
     "op": "upsert_node",
-    "node": {
-      "kind": "TimePoint",
-      "id": "TP-002-02",
+    "node": {"kind": "TimePoint", "id": "TP-002-02"},
+    "old": {},
+    "new": {
       "timeline_id": "TL-MAIN",
       "calendar_date": "2003-04-02",
       "day_part": "afternoon",
@@ -220,9 +243,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
   },
   {
     "op": "upsert_node",
-    "node": {
-      "kind": "Event",
-      "id": "EVT-002-03",
+    "node": {"kind": "Event", "id": "EVT-002-03"},
+    "old": {},
+    "new": {
       "type": "conversation",
       "title": "林暮晨主动回到晚晴咖啡",
       "summary": "他选择再次面对苏晚晴，但仍用礼貌寒暄避开真正道歉。",
@@ -309,9 +332,9 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 [
   {
     "op": "upsert_node",
-    "node": {
-      "kind": "Truth",
-      "id": "TRUTH-002-01",
+    "node": {"kind": "Truth", "id": "TRUTH-002-01"},
+    "old": {},
+    "new": {
       "summary": "电梯里一晃而过的身影确认是沈听雨。",
       "truth_type": "identity_reveal",
       "established_chapter": "CH-002",
@@ -373,12 +396,11 @@ action 需要 `subject_id`、`subject_kind`、`state.id`、`state.type`。状态
 
 ## 落盘时冲突检测
 
-`/finalize_apply` 执行时，系统会对每个 `upsert_node` action 自动进行冲突检测：
+`/finalize_apply` 执行时，系统会对每个 `upsert_node` action 进行冲突检测：
 
-- 记录 draft 生成时该节点（按 `uid` 匹配）的属性快照。
-- 落盘前重新读取图谱中该节点的当前属性。
-- 若节点属性在 draft 生成后被其他操作修改过（即快照与当前值不一致），则判定为冲突，**拒绝该节点的落盘**，并在结果中报告冲突详情。
+- 比对 `old` 中的每个属性与 Neo4j 中该节点的当前值。
+- 若节点不存在且 `old` 为 `{}`，正常创建。
+- 若节点存在且 `old` 字段与当前值一致，正常更新（只写 `new` 中的属性）。
+- 若节点存在但 `old` 字段与当前值不一致，判定为冲突，**拒绝该节点的落盘**，并报告冲突详情。
 
-这意味着你生成的 draft 可能在 apply 时因外部修改而部分失败。遇到冲突报告时，应重新读取图谱最新状态，确认冲突字段后再生成新的 draft。
-
-AI 调用格式不变——你仍然通过 `write_file` 写入草案，不需要额外处理冲突检测逻辑。
+因此你必须确保 `old` 准确反映生成 draft 时 Neo4j 中的实际值。`old` 不准确会导致落盘时误判冲突或漏检冲突。遇到冲突报告时，重新查询图谱最新状态后再生成新 draft。

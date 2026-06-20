@@ -39,11 +39,11 @@ class ReplInputTests(unittest.TestCase):
         self.assertTrue(event.current_buffer.submitted)
 
     def test_enter_applies_selected_argument_command_without_submitting(self):
-        event = _FakeEvent(Completion("/chapter_done ", start_position=-1))
+        event = _FakeEvent(Completion("/answer ", start_position=-1))
 
         accept_selected_completion_or_submit(event)
 
-        self.assertEqual("/chapter_done ", event.current_buffer.applied_completion.text)
+        self.assertEqual("/answer ", event.current_buffer.applied_completion.text)
         self.assertFalse(event.current_buffer.submitted)
 
     def test_enter_submits_when_no_completion_is_selected(self):

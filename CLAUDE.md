@@ -38,6 +38,11 @@ python -m unittest tests.test_runtime_logging -v
 python -m unittest tests.test_trace_logging -v
 python -m unittest tests.test_teammate_policy -v
 python -m unittest tests.test_lead_tool_wiring -v
+python -m unittest tests.test_finalization_http_proxy -v
+python -m unittest tests.test_file_source_rules -v
+python -m unittest tests.test_graph_dryrun -v
+python -m unittest tests.test_message_bus -v
+python -m unittest tests.test_context_compaction -v
 ```
 
 Neo4j live smoke（需 `RUN_LIVE_SMOKE=1`）：
@@ -91,11 +96,13 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
   ├── 领域模块
   │     novel_ledgers.py       三账本（desire/cost/info_gap），Markdown+YAML front matter
   │     novel_outlines.py      大纲路径规范化、ID 校验（CH-###/VOL-###）
-  │     character_cards.py     角色卡 CRUD，审阅式更新
-  │     novel_graph.py         Neo4j 图谱 schema、受控 upsert、预检
+  │     character_cards.py     角色卡 CRUD，审阅式更新（old_content/new_content 局部替换）
+  │     novel_graph.py         Neo4j 图谱 schema、受控 upsert、old/new 冲突检测
   │     story_time.py          小说内时间运算（日期偏移/比较/算术）
   │     chapter_finalization.py 章节终稿闸门（引用校验→分域草案→按序落盘）
   │     graph_seed.py          CH-001 图谱种子数据
+  │     graph_dryrun.py        图谱操作试执行（显式事务回滚）
+  │     file_source_rules.py   文件来源路径白名单校验
   ├── 运行时
   │     model_runtime.py       模型注册表、context window 追踪
   │     prompt_runtime.py      Markdown prompt 装配（prompts/agents/ + prompts/sections/）
@@ -106,6 +113,13 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
   │     context_compaction.py  上下文窗口压缩
   │     teammate_policy.py     lead/队友工具边界与写路径限制
   │     openviking_memory.py   可选会话记忆（语义搜索）
+  │     session_store.py       会话状态持久化
+  │     novel_workspace.py     工作区管理
+  ├── 终稿审阅
+  │     finalization_http_proxy.py  本地 HTTP 代理（viewer 落盘 graph/ledger/card）
+  │     finalization_viewer.html    浏览器审阅 UI（逐条 apply/skip + loading 动画）
+  │     trace_viewer.html           追踪可视化
+  │     log_viewer.html             日志可视化
   └── REPL
         repl_commands.py       斜杠命令定义
         repl_input.py          prompt_toolkit 输入（自动补全）
@@ -136,8 +150,10 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 ### Chapter Finalization
 - 章节写完后 `task_create(chapter_id="CH-###")` 触发终稿流程：校验引用 → 生成 action files
 - Action files 固定路径：`planning/finalizations/` 下 `finalization.json`（章节身份）、`ledger_actions.json`、`card_actions.json`、`graph_actions.json`
-- `/finalize_apply`（无参数）→ 按域批量落盘：ledger → character card → graph
-- Viewer 支持逐条审阅与单条 apply（`finalization_viewer.html`）
+- Viewer（`finalization_viewer.html`）支持逐条审阅：通过（真正落盘）、跳过（移除）、编辑
+- 落盘通过 `finalization_http_proxy.py`（localhost:18765）执行：graph 直写 Neo4j，ledger/card 写磁盘文件
+- `/finalize_apply`（无参数）→ 批量落盘剩余 actions：ledger → character card → graph
+- update action 必须携带 `old`/`new`（ledger/graph）或 `old_content`/`new_content`（card）用于冲突检测
 - hash 失配必须拒绝，标记 stale
 
 ## 协作边界
@@ -152,7 +168,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 
 ## 改动后最少测试集
 
-改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。
+改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。改 `finalization_http_proxy.py` 跑 `test_finalization_http_proxy`。改 `graph_dryrun.py` 跑 `test_graph_dryrun`。
 
 ## 工作准则
 
@@ -203,3 +219,5 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 明确的成功标准能让你独立进行循环迭代。而模糊的标准（比如"把它搞定"）则需要不断反复澄清。
 
 如果以下情况出现，就说明这些准则在起作用：diff 里不必要的修改变少了，因为过度设计导致的返工变少了，并且澄清性的问题会在实现之前提出，而不是在犯错之后才问。
+### 4.警惕自认为成功
+对于工作目标每当你认为已经完成的时候，就要小心了，你很可能遗漏了角落里的某个细节，这很可能会导致后续的bug。所以要仔细检查有没有遗漏的地方。

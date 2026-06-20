@@ -3682,7 +3682,12 @@ PROGRESS = ProgressReporter(
 )
 
 from finalization_http_proxy import start_proxy_server
-start_proxy_server(NovelGraphStore.from_env, port=int(os.getenv("FINALIZATION_PORT", "18765")))
+start_proxy_server(
+    NovelGraphStore.from_env,
+    workdir=WORKDIR,
+    ledger_root=LEDGER_ROOT,
+    port=int(os.getenv("FINALIZATION_PORT", "18765")),
+)
 
 
 def _relative_workdir_path(path: Path) -> str:

@@ -37,11 +37,7 @@ REPL_COMMANDS = [
     ReplCommand("/tasks", "列出任务板全部任务。"),
     ReplCommand("/team", "列出固定队友状态。"),
     ReplCommand("/inbox", "查看 lead_agent 收件箱。"),
-    ReplCommand("/chapter_status", "显示章节终稿流程状态。"),
-    ReplCommand("/chapter_done CH-### chapters/chapter_N.md", "创建章节终稿审阅任务。", "/chapter_done "),
-    ReplCommand("/finalize_apply CH-###", "应用已审阅的章节终稿草案。", "/finalize_apply "),
-    ReplCommand("/finalize_retry_graph CH-###", "重试终稿流程里的图谱落盘。", "/finalize_retry_graph "),
-    ReplCommand("/finalize_skip CH-### <reason>", "跳过指定章节终稿流程并记录原因。", "/finalize_skip "),
+    ReplCommand("/finalize_apply", "应用已审阅的章节终稿（从 finalization.json 自动读取章节 ID）。"),
     ReplCommand("/msg <text>", "在 agent 执行期间发送消息（自动注入下轮请求）。", "/msg "),
 ]
 
