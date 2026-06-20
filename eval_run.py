@@ -9,7 +9,12 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+from eval_isolation import WorktreeIsolation, Neo4jIsolation
+from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge
+from eval_scorers import ArtifactScorer, EfficiencyScorer, BaselineScorer
+from eval_judge import judge_run
 
 DEFAULT_THRESHOLDS = {
     "missing_chapter": 100,
@@ -91,3 +96,193 @@ def _to_yaml(data: Dict[str, Any], indent: int = 0) -> str:
         else:
             lines.append(f"{pad}{k}: {v}")
     return "\n".join(lines) + "\n"
+
+
+def _load_case(case_dir: Path) -> Dict[str, Any]:
+    """读取题目录的 4 个文件。meta.yaml 用极简解析（key: value 行）。"""
+    meta = {}
+    meta_text = (case_dir / "meta.yaml").read_text(encoding="utf-8")
+    for line in meta_text.splitlines():
+        line = line.strip()
+        if ":" in line and not line.startswith("#"):
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip()
+    env = {}
+    env_text = (case_dir / "env.yaml").read_text(encoding="utf-8")
+    for line in env_text.splitlines():
+        line = line.strip()
+        if ":" in line and not line.startswith("#"):
+            k, v = line.split(":", 1)
+            env[k.strip()] = v.strip()
+    return {
+        "meta": meta,
+        "task": (case_dir / "task.md").read_text(encoding="utf-8"),
+        "rubric": (case_dir / "rubric.md").read_text(encoding="utf-8"),
+        "env": env,
+    }
+
+
+def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path) -> str:
+    """在 worktree 启动 s_full.py，stdin 注入写章指令，轮询完成，返回 session_id。"""
+    env = {**os.environ, "NOVEL_AGENT_TRACE": "1"}
+    proc = subprocess.Popen(
+        ["python", "s_full.py"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(worktree),
+        env=env,
+    )
+    task_input = (task_text + "\n/exit\n").encode("utf-8")
+    try:
+        proc.communicate(input=task_input, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+
+    # 找本次 session（取最新）
+    session_id = _latest_session_id(traces_root)
+    return session_id
+
+
+def _latest_session_id(traces_root: Path) -> str:
+    """从 traces_root 找最新的 session_<id>.jsonl，返回 session_id。"""
+    candidates = sorted(traces_root.rglob("session_*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not candidates:
+        raise FileNotFoundError(f"no trace session under {traces_root}")
+    name = candidates[0].name  # session_<id>.jsonl
+    return name[len("session_"):-len(".jsonl")]
+
+
+def _chapter_num(chapter_id: str) -> int:
+    return int(chapter_id.replace("CH-", ""))
+
+
+def _wait_for_completion(worktree: Path, chapter_id: str, timeout_s: int):
+    """轮询章节文件存在 + finalization action 消费完。"""
+    num = _chapter_num(chapter_id)
+    chapter_path = worktree / "chapters" / f"chapter_{num}.md"
+    fin_dir = worktree / "planning" / "finalizations"
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if chapter_path.exists() and chapter_path.read_text(encoding="utf-8").strip():
+            actions_left = [p for p in fin_dir.glob("*_actions.json") if p.exists()] if fin_dir.exists() else []
+            # action 文件存在但内容为空数组视为消费完
+            all_consumed = all(json.loads(p.read_text(encoding="utf-8")) == [] for p in actions_left) if actions_left else True
+            if all_consumed:
+                return True
+        time.sleep(2)
+    return False
+
+
+def _copy_artifacts(worktree: Path, dest: Path, chapter_id: str):
+    """复制本次产物到归档。"""
+    import shutil
+    num = _chapter_num(chapter_id)
+    chapter_src = worktree / "chapters" / f"chapter_{num}.md"
+    if chapter_src.exists():
+        (dest / "chapters").mkdir(parents=True, exist_ok=True)
+        shutil.copy(chapter_src, dest / "chapters" / chapter_src.name)
+    ledger_src = worktree / "ledgers"
+    if ledger_src.exists():
+        shutil.copytree(ledger_src, dest / "ledgers", dirs_exist_ok=True)
+    fin_src = worktree / "planning" / "finalizations"
+    if fin_src.exists():
+        (dest / "planning").mkdir(parents=True, exist_ok=True)
+        shutil.copytree(fin_src, dest / "planning" / "finalizations", dirs_exist_ok=True)
+
+
+def _format_review(judge_result) -> str:
+    lines = [
+        "---",
+        f"result: {judge_result.result}",
+        f"process_quality: {judge_result.process_quality}",
+        f"overall: {judge_result.overall}",
+        "---",
+        "",
+        "## reason",
+        judge_result.reason,
+        "",
+        "## evidence",
+    ]
+    for ev in judge_result.evidence:
+        lines.append(f"- {ev}")
+    lines.append("")
+    lines.append("## improvements")
+    for imp in judge_result.improvements:
+        lines.append(f"- {imp}")
+    return "\n".join(lines) + "\n"
+
+
+def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
+             worktree_root: Path, judge_model: str, judge_client,
+             baseline_metrics: Dict[str, Any], required_tool_steps: list,
+             thresholds: Dict[str, int] = None) -> Dict[str, Any]:
+    """端到端跑一道题。"""
+    thresholds = thresholds or DEFAULT_THRESHOLDS
+    case = _load_case(case_dir)
+    chapter_id = case["env"].get("chapter_id", "CH-011")
+    timeout_s = int(case["meta"].get("timeout_s", 600))
+
+    started_at = datetime.now().isoformat()
+    run_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    run_dir = run_root / run_id
+    artifact = RunArtifact(run_dir=run_dir, case_id=case["meta"].get("id", case_dir.name))
+    artifact.ensure_dirs()
+
+    wt_iso = WorktreeIsolation(repo_root=repo_root, worktree_root=worktree_root)
+    n4j_iso = Neo4jIsolation(
+        prod_database=os.environ.get("NEO4J_DATABASE", "neo4j"),
+        neo4j_admin_bin=os.environ.get("NEO4J_ADMIN_BIN", "neo4j-admin"),
+        neo4j_bin=os.environ.get("NEO4J_BIN", "neo4j"),
+        prod_uri=os.environ.get("NEO4J_URI", "bolt://localhost:7687"),
+        prod_password=os.environ.get("NEO4J_PASSWORD", ""),
+    )
+
+    try:
+        n4j_creds = n4j_iso.setup()
+        wt_iso.neo4j_overrides = n4j_creds
+        worktree = wt_iso.setup()
+
+        session_id = run_subject(worktree, case["task"], timeout_s, traces_root)
+        session = parse_trace_session(traces_root, session_id)
+
+        for_judge_text = render_for_judge(session)
+        transcript_jsonl = ""
+        session_file = session.find_session_file(traces_root)
+        if session_file:
+            transcript_jsonl = session_file.read_text(encoding="utf-8")
+        artifact.write_transcript(transcript_jsonl, for_judge_text)
+
+        # 复制产物
+        _copy_artifacts(worktree, run_dir / "artifacts", chapter_id)
+
+        # 确定性评分
+        art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
+        eff_report = EfficiencyScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(session)
+        bl_report = BaselineScorer(baseline_metrics=baseline_metrics, required_tool_steps=required_tool_steps, thresholds=thresholds).score(session)
+
+        # Judge
+        judge_result = judge_run(
+            rubric_text=case["rubric"],
+            for_judge_text=for_judge_text,
+            model=judge_model,
+            client=judge_client,
+        )
+
+        score = compose_score(art_report.score, eff_report.score, bl_report.score, judge_result.overall)
+        score["deterministic"]["artifact_checks"] = art_report.checks
+        score["deterministic"]["efficiency_checks"] = eff_report.checks
+        score["deterministic"]["baseline_checks"] = bl_report.checks
+        score["judge"]["process_quality"] = judge_result.process_quality
+        score["summary"] = judge_result.reason
+
+        artifact.write_score(score)
+        artifact.write_review(_format_review(judge_result))
+        workflow_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True).stdout.strip()
+        artifact.write_meta(workflow_rev, started_at, datetime.now().isoformat())
+
+        return score
+    finally:
+        wt_iso.teardown()
+        n4j_iso.teardown()
