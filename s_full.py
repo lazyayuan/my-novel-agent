@@ -3699,6 +3699,9 @@ PROGRESS = ProgressReporter(
     emit_fn=safe_print_text,
 )
 
+from finalization_http_proxy import start_proxy_server
+start_proxy_server(NovelGraphStore.from_env, port=int(os.getenv("FINALIZATION_PORT", "18765")))
+
 
 def _relative_workdir_path(path: Path) -> str:
     target = Path(path)
