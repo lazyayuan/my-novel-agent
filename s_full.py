@@ -2036,7 +2036,6 @@ class BackgroundManager:
 
 
 # === SECTION: messaging (s09) ===
-_INBOX_ALIASES = {"lead": "lead_agent"}
 
 class MessageBus:
     def __init__(self):
@@ -2049,7 +2048,6 @@ class MessageBus:
 
     def send(self, sender: str, to: str, content: str,
              msg_type: str = "message", extra: dict = None, msg_id: str = None) -> str:
-        to = _INBOX_ALIASES.get(to, to)
         if msg_id is None:
             msg_id = uuid.uuid4().hex[:12]
         msg = {"_msg_id": msg_id, "type": msg_type, "from": sender,
