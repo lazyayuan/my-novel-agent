@@ -815,55 +815,36 @@ async function loadFromDirHandle(dirHandle) {
     const finalizationsDir = await planningDir.getDirectoryHandle('finalizations');
     finalizationsDirHandle = finalizationsDir;
 
-    for await (const [name, handle] of finalizationsDir) {
-      if (handle.kind === 'directory' && name.startsWith('CH-')) {
-        // CH-### directory
-        const chapterId = name.toUpperCase();
-        let plan = null;
-        const domainFiles = {};
+    // Read finalization.json for chapter identity
+    let plan = null;
+    try {
+      const planHandle = await finalizationsDir.getFileHandle('finalization.json');
+      const planFile = await planHandle.getFile();
+      plan = JSON.parse(await planFile.text());
+    } catch { /* no finalization.json yet */ }
 
-        for await (const [fname, fhandle] of handle) {
-          if (fhandle.kind !== 'file') continue;
-          const file = await fhandle.getFile();
-          const text = await file.text();
-          try {
-            const data = JSON.parse(text);
-            if (fname === 'finalization.json') {
-              plan = data;
-            } else if (fname === 'ledger_actions.json') {
-              domainFiles.ledger = data;
-            } else if (fname === 'card_actions.json') {
-              domainFiles.cards = data;
-            } else if (fname === 'graph_actions.json') {
-              domainFiles.graph = data;
-            }
-          } catch (e) { /* skip malformed */ }
-        }
-
-        if (plan) {
-          mergeDomainFiles(plan, domainFiles);
-          chapters.push({ chapter_id: chapterId, plan, domainFiles, dirHandle: handle });
-        }
-      } else if (handle.kind === 'file' && name.startsWith('CH-') && name.endsWith('.json')) {
-        // Legacy: CH-###.json directly in finalizations/
-        const chapterId = name.replace('.json', '').toUpperCase();
+    // Read action files directly from finalizations dir
+    const domainFiles = {};
+    for (const [fname, key] of [['ledger_actions.json', 'ledger'], ['card_actions.json', 'cards'], ['graph_actions.json', 'graph']]) {
+      try {
+        const handle = await finalizationsDir.getFileHandle(fname);
         const file = await handle.getFile();
-        const text = await file.text();
-        try {
-          const plan = JSON.parse(text);
-          chapters.push({ chapter_id: chapterId, plan, domainFiles: {} });
-        } catch (e) { /* skip */ }
-      }
+        domainFiles[key] = JSON.parse(await file.text());
+      } catch { /* file may not exist yet */ }
+    }
+
+    if (plan && plan.chapter_id) {
+      mergeDomainFiles(plan, domainFiles);
+      chapters.push({ chapter_id: plan.chapter_id, plan, domainFiles });
+    } else if (Object.keys(domainFiles).length > 0) {
+      // Action files exist but no finalization.json - show as pending
+      const fallbackPlan = { chapter_id: '(pending)', summary: 'finalization.json not found' };
+      mergeDomainFiles(fallbackPlan, domainFiles);
+      chapters.push({ chapter_id: '(pending)', plan: fallbackPlan, domainFiles });
     }
   } catch (e) {
     console.error('Failed to scan finalizations:', e);
   }
-
-  chapters.sort((a, b) => {
-    const na = parseInt(a.chapter_id.replace('CH-', ''));
-    const nb = parseInt(b.chapter_id.replace('CH-', ''));
-    return na - nb;
-  });
 
   renderChapterList();
   document.getElementById('btnRefresh').style.display = '';
@@ -1775,21 +1756,19 @@ document.addEventListener('keydown', (e) => {
 // Review Actions
 // ══════════════════════════════════════════════════════════
 
-async function getActionFileHandle(domain, chapterId) {
+async function getActionFileHandle(domain) {
   const filenames = { ledger: 'ledger_actions.json', cards: 'card_actions.json', graph: 'graph_actions.json' };
   const filename = filenames[domain];
-  if (!filename || !finalizationsDirHandle || !chapterId) return null;
+  if (!filename || !finalizationsDirHandle) return null;
   try {
-    const chDir = await finalizationsDirHandle.getDirectoryHandle(chapterId);
-    return await chDir.getFileHandle(filename);
+    return await finalizationsDirHandle.getFileHandle(filename);
   } catch {
     return null;
   }
 }
 
 async function readActionFile(domain) {
-  const chapterId = currentChapter?.chapter_id;
-  const handle = await getActionFileHandle(domain, chapterId);
+  const handle = await getActionFileHandle(domain);
   if (!handle) return null;
   const file = await handle.getFile();
   const text = await file.text();
@@ -1797,8 +1776,7 @@ async function readActionFile(domain) {
 }
 
 async function writeActionFile(domain, data) {
-  const chapterId = currentChapter?.chapter_id;
-  const handle = await getActionFileHandle(domain, chapterId);
+  const handle = await getActionFileHandle(domain);
   if (!handle) return null;
   const writable = await handle.createWritable();
   await writable.write(JSON.stringify(data, null, 2));
