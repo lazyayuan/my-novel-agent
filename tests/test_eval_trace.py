@@ -1,0 +1,58 @@
+# tests/test_eval_trace.py
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from eval_trace import parse_trace_session, TraceSession
+
+
+class TestParseTraceSession(unittest.TestCase):
+    def _write_trace(self, dir_path: Path, session_id: str, events: list) -> Path:
+        dir_path.mkdir(parents=True, exist_ok=True)
+        path = dir_path / f"session_{session_id}.jsonl"
+        with path.open("w", encoding="utf-8") as f:
+            for ev in events:
+                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        return path
+
+    def test_parse_collects_request_and_response_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            date_dir = tmp / "20260620"
+            sid = "202606201736-b8e7"
+            self._write_trace(date_dir, sid, [
+                {"ts": "2026-06-20T09:36:32Z", "epoch_ms": 1, "session_id": sid, "seq": 1, "event": "trace_session_start", "data": {"session_id": sid, "model": "test-model"}},
+                {"ts": "2026-06-20T09:36:33Z", "epoch_ms": 2, "session_id": sid, "seq": 2, "event": "trace_request", "agent": "lead", "data": {"request_id": "req_1", "model": "test-model", "system_prompt": "s", "tools": [{"name": "send_message"}], "messages": [], "metadata": {"tool_count": 1, "message_count": 0}}},
+                {"ts": "2026-06-20T09:36:34Z", "epoch_ms": 3, "session_id": sid, "seq": 3, "event": "trace_response", "agent": "lead", "data": {"request_id": "req_1", "stop_reason": "tool_use", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 80}, "content_summary": {"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 2}, "duration_ms": 1200}},
+                {"ts": "2026-06-20T09:36:35Z", "epoch_ms": 4, "session_id": sid, "seq": 4, "event": "trace_session_end", "data": {"session_id": sid, "total_requests": 1}},
+            ])
+            session = parse_trace_session(tmp, sid)
+            self.assertIsInstance(session, TraceSession)
+            self.assertEqual(session.session_id, sid)
+            self.assertEqual(len(session.requests), 1)
+            self.assertEqual(session.requests[0].request_id, "req_1")
+            self.assertEqual(session.requests[0].agent, "lead")
+            self.assertEqual(session.requests[0].response.usage["input_tokens"], 100)
+            self.assertEqual(session.requests[0].response.tool_use_blocks, 2)
+            self.assertEqual(session.requests[0].response.duration_ms, 1200)
+
+    def test_parse_ignores_other_sessions_in_same_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            date_dir = tmp / "20260620"
+            sid_a = "202606201736-b8e7"
+            sid_b = "202606201800-aaaa"
+            events = []
+            for sid in (sid_a, sid_b):
+                events.append({"ts": "t", "epoch_ms": 1, "session_id": sid, "seq": 1, "event": "trace_session_start", "data": {"session_id": sid, "model": "m"}})
+                events.append({"ts": "t", "epoch_ms": 2, "session_id": sid, "seq": 2, "event": "trace_request", "agent": "lead", "data": {"request_id": f"req_{sid}", "model": "m", "system_prompt": "", "tools": [], "messages": [], "metadata": {"tool_count": 0, "message_count": 0}}})
+                events.append({"ts": "t", "epoch_ms": 3, "session_id": sid, "seq": 3, "event": "trace_response", "agent": "lead", "data": {"request_id": f"req_{sid}", "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}, "content_summary": {"text_blocks": 1, "thinking_blocks": 0, "tool_use_blocks": 0}, "duration_ms": 100}})
+            self._write_trace(date_dir, sid_a, events)
+            session = parse_trace_session(tmp, sid_a)
+            self.assertEqual(len(session.requests), 1)
+            self.assertEqual(session.requests[0].request_id, "req_202606201736-b8e7")
+
+
+if __name__ == "__main__":
+    unittest.main()
