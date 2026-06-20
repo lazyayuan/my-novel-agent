@@ -413,6 +413,45 @@ body {
   cursor: pointer; transition: all 0.15s; flex-shrink: 0;
 }
 .btn-detail:hover { background: var(--bg-hover); color: var(--accent); border-color: var(--accent); }
+
+/* ── Review Buttons ── */
+.review-btns {
+  display: flex; gap: 4px; margin-left: auto; flex-shrink: 0;
+}
+.btn-review {
+  font-size: 11px; padding: 2px 8px; border-radius: 4px;
+  background: var(--bg-card); color: var(--text-dim); border: 1px solid var(--border);
+  cursor: pointer; transition: all 0.15s; white-space: nowrap;
+}
+.btn-review:hover { background: var(--bg-hover); color: var(--text); border-color: var(--text-muted); }
+.btn-review.approve { color: var(--green); border-color: #3fb95044; }
+.btn-review.approve:hover { background: #3fb95022; border-color: var(--green); }
+.btn-review.skip { color: var(--red); border-color: #f8514944; }
+.btn-review.skip:hover { background: #f8514922; border-color: var(--red); }
+.btn-review.edit { color: var(--accent); border-color: #58a6ff44; }
+.btn-review.edit:hover { background: #58a6ff22; border-color: var(--accent); }
+
+.btn-accept-all {
+  font-size: 11px; padding: 2px 10px; border-radius: 4px;
+  background: #3fb95022; color: var(--green); border: 1px solid #3fb95044;
+  cursor: pointer; transition: all 0.15s; margin-left: auto;
+}
+.btn-accept-all:hover { background: #3fb95044; border-color: var(--green); }
+
+.edit-textarea {
+  width: 100%; min-height: 200px; margin-top: 8px; padding: 8px;
+  font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 12px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 4px; resize: vertical; line-height: 1.5;
+}
+.edit-actions {
+  display: flex; gap: 8px; margin-top: 8px; justify-content: flex-end;
+}
+
+/* ── Status colors for reviewed ops ── */
+.op-reviewed { opacity: 0.5; }
+.op-reviewed .action-card-header { pointer-events: none; }
+.op-reviewed .collapse-item { pointer-events: none; }
 </style>
 </head>
 <body>
@@ -471,6 +510,7 @@ let chapters = [];       // [{chapter_id, plan, domainFiles}]
 let currentChapter = null;
 let currentTab = 'ledger';
 let dirHandleCache = null;
+let finalizationsDirHandle = null;  // cached for action file write-back
 let _currentRelActions = [];  // stashed for modal lookups
 let _currentNodesById = {};   // stashed for modal lookups
 
@@ -691,9 +731,9 @@ async function loadWorkspace() {
     req.onsuccess = async () => {
       const handle = req.result;
       if (!handle) return res(null);
-      if ((await handle.queryPermission({ mode: 'read' })) === 'granted') {
+      if ((await handle.queryPermission({ mode: 'readwrite' })) === 'granted') {
         res(handle);
-      } else if ((await handle.requestPermission({ mode: 'read' })) === 'granted') {
+      } else if ((await handle.requestPermission({ mode: 'readwrite' })) === 'granted') {
         res(handle);
       } else {
         res(null);
@@ -726,7 +766,7 @@ function updateWsIndicator(name) {
 document.getElementById('btnFolder').addEventListener('click', async () => {
   if (window.showDirectoryPicker) {
     try {
-      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
       await saveWorkspace(dirHandle);
       dirHandleCache = dirHandle;
       await loadFromDirHandle(dirHandle);
@@ -773,6 +813,7 @@ async function loadFromDirHandle(dirHandle) {
     // Navigate to planning/finalizations/
     const planningDir = await dirHandle.getDirectoryHandle('planning');
     const finalizationsDir = await planningDir.getDirectoryHandle('finalizations');
+    finalizationsDirHandle = finalizationsDir;
 
     for await (const [name, handle] of finalizationsDir) {
       if (handle.kind === 'directory' && name.startsWith('CH-')) {
@@ -801,7 +842,7 @@ async function loadFromDirHandle(dirHandle) {
 
         if (plan) {
           mergeDomainFiles(plan, domainFiles);
-          chapters.push({ chapter_id: chapterId, plan, domainFiles });
+          chapters.push({ chapter_id: chapterId, plan, domainFiles, dirHandle: handle });
         }
       } else if (handle.kind === 'file' && name.startsWith('CH-') && name.endsWith('.json')) {
         // Legacy: CH-###.json directly in finalizations/
@@ -1074,11 +1115,16 @@ function renderLedgerTab(p) {
 
     const id = action.id || '';
     const title = action.title || '';
-    html += `<div class="action-card">
+    html += `<div class="action-card" data-domain="ledger" data-idx="${actions.indexOf(action)}">
       <div class="action-card-header" onclick="toggleCard(this)">
         <span class="op-tag ${op}">${op}</span>
         <span style="font-family:'Cascadia Code','Fira Code',monospace;font-size:12px;font-weight:600">${esc(id)}</span>
         <span class="action-title">${esc(title)}</span>
+        <div class="review-btns">
+          <button class="btn-review edit" onclick="event.stopPropagation();enterEditMode(this,'ledger',${actions.indexOf(action)})">编辑</button>
+          <button class="btn-review approve" onclick="event.stopPropagation();approveOp(this,'ledger',${actions.indexOf(action)})">通过</button>
+          <button class="btn-review skip" onclick="event.stopPropagation();skipOp(this,'ledger',${actions.indexOf(action)})">跳过</button>
+        </div>
       </div>
       <div class="action-card-body">`;
 
@@ -1155,6 +1201,7 @@ function renderLedgerTab(p) {
     <span class="s-item"><span class="s-num">${updates}</span> update</span>
     <span class="s-item"><span class="s-num">${adds}</span> add</span>
     ${errors ? `<span class="s-item" style="color:var(--red)"><span class="s-num">${errors}</span> errors</span>` : ''}
+    <button class="btn-accept-all" onclick="acceptAll('ledger')">Accept All</button>
   </div>` + html;
 
   return html;
@@ -1245,6 +1292,13 @@ function renderCardTab(p) {
   // Render selected card diff
   const action = actions[selectedCardIdx];
   if (action) {
+    // Review buttons for the selected card
+    html += `<div class="review-btns" style="margin-bottom:8px">
+      <button class="btn-review edit" onclick="enterEditMode(this,'cards',${selectedCardIdx})">编辑</button>
+      <button class="btn-review approve" onclick="approveOp(this,'cards',${selectedCardIdx})">通过</button>
+      <button class="btn-review skip" onclick="skipOp(this,'cards',${selectedCardIdx})">跳过</button>
+    </div>`;
+
     if (action.old && action.new && action.new.content) {
       html += renderCardDiff(action.old.content || '', action.new.content);
     } else if (action.content) {
@@ -1258,6 +1312,7 @@ function renderCardTab(p) {
   html = `<div class="summary-bar">
     <span class="s-item">共 <span class="s-num">${actions.length}</span> 个角色卡更新</span>
     <span class="s-item">${actions.map(a => `<code>${esc(a.id || '?')}</code>`).join(' / ')}</span>
+    <button class="btn-accept-all" onclick="acceptAll('cards')">Accept All</button>
   </div>` + html;
 
   return html;
@@ -1318,6 +1373,10 @@ function renderGraphTab(p) {
   const infoGapActions = actions.filter(a => a.op === 'record_info_gap');
   const ledgerRefActions = actions.filter(a => a.op === 'link_ledger_ref');
 
+  // Track original index in actions array for review buttons
+  const actionIdxMap = new Map();
+  actions.forEach((a, i) => actionIdxMap.set(a, i));
+
   // Build node map (merge node + node.new for complete properties)
   const nodesById = {};
   for (const a of nodeActions) {
@@ -1371,6 +1430,7 @@ function renderGraphTab(p) {
     <span class="s-item"><span class="s-num">${beliefActions.length}</span> beliefs</span>
     <span class="s-item"><span class="s-num">${infoGapActions.length}</span> info_gaps</span>
     <span class="s-item"><span class="s-num">${ledgerRefActions.length}</span> ledger_refs</span>
+    <button class="btn-accept-all" onclick="acceptAll('graph')">Accept All</button>
   </div>`;
 
   // Render tree
@@ -1381,7 +1441,7 @@ function renderGraphTab(p) {
     const node = getMergedNode(ch);
     // Chapter: header + body as siblings (both inside graph-node wrapper)
     html += `<div class="graph-node chapter-node">`;
-    html += renderGraphNodeHeader(node, relMap);
+    html += renderGraphNodeHeader(node, relMap, false, actionIdxMap.get(ch));
     html += '<div class="graph-node-body open">';
 
     // Scenes under this chapter
@@ -1393,7 +1453,7 @@ function renderGraphTab(p) {
     for (const sc of chapterScenes) {
       const sceneNode = getMergedNode(sc);
       html += `<div class="graph-node scene-node">`;
-      html += renderGraphNodeHeader(sceneNode, relMap);
+      html += renderGraphNodeHeader(sceneNode, relMap, false, actionIdxMap.get(sc));
 
       // Events and timepoints under this scene
       const myEvents = (sceneEvents[sceneNode.id] || []).sort((a, b) => (getMergedNode(a).order || 0) - (getMergedNode(b).order || 0));
@@ -1405,7 +1465,7 @@ function renderGraphTab(p) {
       for (const tp of myTps) {
         const tpNode = getMergedNode(tp);
         html += `<div class="graph-node time-node">`;
-        html += renderGraphNodeHeader(tpNode, relMap);
+        html += renderGraphNodeHeader(tpNode, relMap, false, actionIdxMap.get(tp));
         const tpRels = renderNodeRels(tpNode.id, relMap);
         if (tpRels) html += `<div class="graph-node-body open">${tpRels}</div>`;
         html += `</div>`;
@@ -1415,7 +1475,7 @@ function renderGraphTab(p) {
       for (const ev of myEvents) {
         const evNode = getMergedNode(ev);
         html += `<div class="graph-node event-node">`;
-        html += renderGraphNodeHeader(evNode, relMap, true);
+        html += renderGraphNodeHeader(evNode, relMap, true, actionIdxMap.get(ev));
         html += `</div>`;
       }
 
@@ -1434,7 +1494,7 @@ function renderGraphTab(p) {
     for (const tr of truths) {
       const trNode = getMergedNode(tr);
       html += `<div class="graph-node" style="border-left-color:var(--yellow)">`;
-      html += renderGraphNodeHeader(trNode, relMap, true);
+      html += renderGraphNodeHeader(trNode, relMap, true, actionIdxMap.get(tr));
       html += `</div>`;
     }
   }
@@ -1449,7 +1509,7 @@ function renderGraphTab(p) {
         <span class="ci-detail">${esc(b.summary || '')}</span>
         <span class="ci-value" style="color:var(--purple)">holder: ${esc(b.holder_id || '?')}</span>
         <span class="ci-value" style="color:var(--yellow)">conf: ${b.confidence || '?'}</span>`;
-    });
+    }, actionIdxMap);
   }
 
   if (stateActions.length) {
@@ -1459,7 +1519,7 @@ function renderGraphTab(p) {
         <span class="ci-detail">${esc(s.value || '')}</span>
         <span class="ci-value" style="color:var(--orange)">${esc(s.type || '?')}</span>
         <span class="ci-value">subject: ${esc(s.subject_id || '?')}</span>`;
-    });
+    }, actionIdxMap);
   }
 
   if (infoGapActions.length) {
@@ -1468,7 +1528,7 @@ function renderGraphTab(p) {
       return `<span class="ci-id">${esc(ig.id || '?')}</span>
         <span class="ci-detail">${esc(ig.question || '')}</span>
         <span class="ci-value" style="color:var(--red)">${esc(ig.status || '?')}</span>`;
-    });
+    }, actionIdxMap);
   }
 
   if (ledgerRefActions.length) {
@@ -1479,13 +1539,13 @@ function renderGraphTab(p) {
         <span class="ci-value" style="color:var(--green)">${esc(ledger.id || '?')}</span>
         <span class="tag-item ${ledger.ledger_type === 'desire' ? 'green' : ledger.ledger_type === 'cost' ? 'orange' : 'blue'}">${esc(ledger.ledger_type || '?')}</span>
         <span class="ci-value">${esc(a.relationship || '?')}</span>`;
-    });
+    }, actionIdxMap);
   }
 
   return html;
 }
 
-function renderGraphNodeHeader(node, relMap, showDetails) {
+function renderGraphNodeHeader(node, relMap, showDetails, actionIdx) {
   const kind = node.kind || '?';
   const id = node.id || '';
   const title = node.title || node.summary || node.question || node.label || '';
@@ -1501,11 +1561,21 @@ function renderGraphNodeHeader(node, relMap, showDetails) {
   if (node.calendar_text) metaHtml += `<span class="type-tag">${esc(node.calendar_text)}</span>`;
   if (node.certainty) metaHtml += `<span class="type-tag">${esc(node.certainty)}</span>`;
 
+  let reviewHtml = '';
+  if (actionIdx !== undefined && actionIdx >= 0) {
+    reviewHtml = `<div class="review-btns">
+      <button class="btn-review edit" onclick="event.stopPropagation();enterEditMode(this,'graph',${actionIdx})">编辑</button>
+      <button class="btn-review approve" onclick="event.stopPropagation();approveOp(this,'graph',${actionIdx})">通过</button>
+      <button class="btn-review skip" onclick="event.stopPropagation();skipOp(this,'graph',${actionIdx})">跳过</button>
+    </div>`;
+  }
+
   let html = `<div class="graph-node-header" onclick="toggleGraphNode(this)">
     <span class="node-kind ${kindClass}">${esc(kind)}</span>
     <span class="node-id">${esc(id)}</span>
     <span class="node-title">${esc(title).slice(0, 60)}</span>
     <span class="node-meta">${metaHtml}</span>
+    ${reviewHtml}
     <button class="btn-detail" onclick="event.stopPropagation();showNodeDetail('${esc(id)}')">🔍</button>
   </div>`;
 
@@ -1546,7 +1616,7 @@ function renderNodeRels(id, relMap) {
   return html;
 }
 
-function renderCollapseGroup(title, icon, items, renderFn) {
+function renderCollapseGroup(title, icon, items, renderFn, actionIdxMap) {
   const id = 'cg_' + title.replace(/\s/g, '_');
   let html = `<div class="collapse-group">
     <div class="collapse-group-header" onclick="toggleCollapseGroup('${id}')">
@@ -1562,7 +1632,13 @@ function renderCollapseGroup(title, icon, items, renderFn) {
     const detailId = `cgdetail_${id}_${i}`;
     // Stash action data on a global map for the button onclick
     _collapseItemData[detailId] = item;
+    const aidx = actionIdxMap ? actionIdxMap.get(item) : -1;
     html += `<div class="collapse-item">${renderFn(item)}
+      <div class="review-btns">
+        <button class="btn-review edit" onclick="event.stopPropagation();enterEditMode(this,'graph',${aidx})">编辑</button>
+        <button class="btn-review approve" onclick="event.stopPropagation();approveOp(this,'graph',${aidx})">通过</button>
+        <button class="btn-review skip" onclick="event.stopPropagation();skipOp(this,'graph',${aidx})">跳过</button>
+      </div>
       <button class="btn-detail" onclick="event.stopPropagation();showActionDetail('${esc(detailLabel)}',_collapseItemData['${detailId}'])">🔍</button>
     </div>`;
   }
@@ -1694,6 +1770,187 @@ document.addEventListener('keydown', (e) => {
     if (idx > 0) selectChapter(idx - 1);
   }
 });
+
+// ══════════════════════════════════════════════════════════
+// Review Actions
+// ══════════════════════════════════════════════════════════
+
+async function getActionFileHandle(domain, chapterId) {
+  const filenames = { ledger: 'ledger_actions.json', cards: 'card_actions.json', graph: 'graph_actions.json' };
+  const filename = filenames[domain];
+  if (!filename || !finalizationsDirHandle || !chapterId) return null;
+  try {
+    const chDir = await finalizationsDirHandle.getDirectoryHandle(chapterId);
+    return await chDir.getFileHandle(filename);
+  } catch {
+    return null;
+  }
+}
+
+async function readActionFile(domain) {
+  const chapterId = currentChapter?.chapter_id;
+  const handle = await getActionFileHandle(domain, chapterId);
+  if (!handle) return null;
+  const file = await handle.getFile();
+  const text = await file.text();
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+async function writeActionFile(domain, data) {
+  const chapterId = currentChapter?.chapter_id;
+  const handle = await getActionFileHandle(domain, chapterId);
+  if (!handle) return null;
+  const writable = await handle.createWritable();
+  await writable.write(JSON.stringify(data, null, 2));
+  await writable.close();
+}
+
+async function approveOp(btn, domain, idx) {
+  const actionData = await readActionFile(domain);
+  if (!actionData || !actionData.actions || idx >= actionData.actions.length) return;
+
+  const op = actionData.actions[idx];
+
+  if (domain === 'graph') {
+    // Send to HTTP proxy
+    try {
+      const resp = await fetch('http://localhost:18765/api/graph/op', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: op })
+      });
+      const result = await resp.json();
+      if (!result.ok) {
+        alert('Graph apply failed: ' + (result.error || JSON.stringify(result)));
+        return;
+      }
+    } catch (e) {
+      alert('Graph apply error: ' + e.message);
+      return;
+    }
+  }
+
+  // Remove op from actions array (ledger/cards: actual file apply is via /finalize_apply)
+  actionData.actions.splice(idx, 1);
+  await writeActionFile(domain, actionData);
+
+  // Mark as reviewed in UI
+  const card = btn.closest('.action-card') || btn.closest('.collapse-item');
+  if (card) { card.classList.add('op-reviewed'); }
+
+  refreshCurrentChapter();
+}
+
+async function skipOp(btn, domain, idx) {
+  const actionData = await readActionFile(domain);
+  if (!actionData || !actionData.actions || idx >= actionData.actions.length) return;
+
+  actionData.actions.splice(idx, 1);
+  await writeActionFile(domain, actionData);
+
+  const card = btn.closest('.action-card') || btn.closest('.collapse-item');
+  if (card) { card.classList.add('op-reviewed'); }
+
+  refreshCurrentChapter();
+}
+
+function enterEditMode(btn, domain, idx) {
+  const card = btn.closest('.action-card') || btn.closest('.collapse-item') || btn.closest('.graph-node-header')?.parentElement;
+  if (!card) return;
+
+  // Get action data from the in-memory plan
+  const actions = (currentChapter?.plan || {})[domain + '_actions'] || [];
+  if (idx >= actions.length) return;
+  const op = actions[idx];
+
+  // Create edit UI overlaying the card body
+  let body = card.querySelector('.action-card-body') || card.querySelector('.collapse-group-body');
+  if (!body) {
+    // For graph nodes, insert a body after the header
+    body = document.createElement('div');
+    body.className = 'graph-node-body open';
+    const header = card.querySelector('.graph-node-header');
+    if (header) header.after(body);
+    else return;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.className = 'edit-textarea';
+  textarea.value = JSON.stringify(op, null, 2);
+
+  const actionsDiv = document.createElement('div');
+  actionsDiv.className = 'edit-actions';
+  actionsDiv.innerHTML = `
+    <button class="btn-review approve" onclick="saveEdit(this, '${domain}', ${idx})">保存并通过</button>
+    <button class="btn-review skip" onclick="cancelEdit(this)">取消</button>
+  `;
+
+  body.innerHTML = '';
+  body.appendChild(textarea);
+  body.appendChild(actionsDiv);
+  body.style.display = 'block';
+}
+
+async function saveEdit(btn, domain, idx) {
+  const textarea = btn.closest('.action-card-body, .graph-node-body, .collapse-group-body')?.querySelector('.edit-textarea');
+  if (!textarea) return;
+
+  let edited;
+  try { edited = JSON.parse(textarea.value); } catch (e) {
+    alert('Invalid JSON: ' + e.message);
+    return;
+  }
+
+  const actionData = await readActionFile(domain);
+  if (!actionData || idx >= actionData.actions.length) return;
+
+  // Replace the action with edited version
+  actionData.actions[idx] = edited;
+
+  await writeActionFile(domain, actionData);
+  await approveOp(btn, domain, idx);
+}
+
+function cancelEdit(btn) {
+  refreshCurrentChapter();
+}
+
+async function acceptAll(domain) {
+  let actionData = await readActionFile(domain);
+  if (!actionData || !actionData.actions || actionData.actions.length === 0) return;
+
+  // Process from last to first to keep indices valid
+  for (let i = actionData.actions.length - 1; i >= 0; i--) {
+    if (domain === 'graph') {
+      const op = actionData.actions[i];
+      try {
+        const resp = await fetch('http://localhost:18765/api/graph/op', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ op: op })
+        });
+        const result = await resp.json();
+        if (result.ok) {
+          actionData.actions.splice(i, 1);
+        }
+      } catch (e) {
+        // Keep failed ops
+      }
+    } else {
+      // ledger/cards: just remove (actual apply happens via /finalize_apply)
+      actionData.actions.splice(i, 1);
+    }
+  }
+
+  await writeActionFile(domain, actionData);
+  refreshCurrentChapter();
+}
+
+function refreshCurrentChapter() {
+  if (currentChapter && dirHandleCache) {
+    loadFromDirHandle(dirHandleCache);
+  }
+}
 
 // ══════════════════════════════════════════════════════════
 // Utilities
