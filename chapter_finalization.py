@@ -161,7 +161,7 @@ class ChapterFinalizationManager:
                 all_errors.extend(result.get("errors", []))
 
         # Remove successful ops (highest index first keeps lower indices valid)
-        for idx in sorted(applied_indices):
+        for idx in sorted(applied_indices, reverse=True):
             actions.pop(idx)
 
         self._save_actions(domain, actions)

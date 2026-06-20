@@ -1,27 +1,15 @@
 import json
-import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch, MagicMock
 
-import chapter_finalization
-from chapter_finalization import ChapterFinalizationManager
-
-
-def finalizer_payload(summary="Chapter summary", ledger_actions=None, card_actions=None, graph_actions=None):
-    payload = {
-        "summary": summary,
-        "ledger_actions": ledger_actions if ledger_actions is not None else [],
-        "graph_actions": graph_actions if graph_actions is not None else [],
-        "warnings": [],
-    }
-    if card_actions is not None:
-        payload["card_actions"] = card_actions
-    return payload
-
-
-def base_card_text(character_id: str, name: str = "Alice", role: str = "deuteragonist") -> str:
-    return "\n".join([f"# {name} ({character_id})", "", f"- role: {role}", "", "Author maintained freeform markdown."])
+from chapter_finalization import (
+    ChapterFinalizationManager,
+    ChapterFinalizationError,
+    FINALIZATION_SCHEMA_VERSION,
+    DOMAIN_FILENAMES,
+)
 
 
 class ChapterFinalizationTests(unittest.TestCase):
@@ -30,18 +18,32 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
         self.ledger_root = self.root / "ledgers"
-        (self.root / "chapters").mkdir(parents=True)
-        self.manager = ChapterFinalizationManager(self.root, self.ledger_root, project_id="test-project")
+        self.finalization_dir = self.root / "planning" / "finalizations"
+        self.finalization_dir.mkdir(parents=True, exist_ok=True)
+        self.manager = ChapterFinalizationManager(
+            self.root, self.ledger_root, finalization_dir=self.finalization_dir, project_id="test-project"
+        )
 
-    def write_chapter(self, number: int, text: str = "chapter text") -> Path:
-        path = self.root / "chapters" / f"chapter_{number}.md"
-        path.write_text(text, encoding="utf-8")
-        return path
+    # ------------------------------------------------------------------
+    # Test helpers
+    # ------------------------------------------------------------------
 
-    def write_base_card(self, character_id: str = "alice"):
-        card_path = self.root / "characters" / "base" / f"{character_id}.md"
-        card_path.parent.mkdir(parents=True, exist_ok=True)
-        card_path.write_text(base_card_text(character_id), encoding="utf-8")
+    def write_domain_json(self, domain: str, actions: list, chapter_id: str = None):
+        """Write an action file directly into the finalization dir."""
+        payload = {
+            "schema_version": 1,
+            "domain": domain,
+            "actions": actions,
+        }
+        if chapter_id:
+            payload["chapter_id"] = chapter_id
+        path = self.finalization_dir / DOMAIN_FILENAMES[domain]
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def write_bare_list_json(self, domain: str, actions: list):
+        """Write an action file in bare-list (legacy) format."""
+        path = self.finalization_dir / DOMAIN_FILENAMES[domain]
+        path.write_text(json.dumps(actions, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def ledger_add_action(self):
         return {
@@ -71,286 +73,421 @@ class ChapterFinalizationTests(unittest.TestCase):
             },
         }
 
-    def timeline_graph_actions(self):
-        return [
-            {
-                "op": "upsert_node",
-                "node": {
-                    "kind": "TimePoint",
-                    "id": "TP-002-01",
-                    "timeline_id": "TL-MAIN",
-                    "calendar_date": "2003-04-02",
-                    "day_part": "morning",
-                    "precision": "day_part",
-                    "display": "2003年4月2日早上",
-                    "label": "CH-002 opening",
-                    "chapter_id": "CH-002",
-                    "global_order": 2010,
-                    "local_order": 1,
-                    "certainty": "estimated",
-                },
-            },
-            {
-                "op": "upsert_relationship",
-                "from_id": "TL-MAIN",
-                "to_id": "TP-002-01",
-                "type": "HAS_TIMEPOINT",
-            },
-            {
-                "op": "upsert_relationship",
-                "from_id": "EVT-002-01",
-                "to_id": "TP-002-01",
-                "type": "AT_TIME",
-            },
-        ]
+    # ------------------------------------------------------------------
+    # load_plan
+    # ------------------------------------------------------------------
 
-    def write_domain_json(self, chapter_id: str, domain: str, actions: list, chapter_path: str = None):
-        """Write a domain JSON file directly (simulates agent writing draft)."""
-        from chapter_finalization import CANONICAL_DOMAIN_DRAFTS
-        spec_map = {s["label"]: s for s in CANONICAL_DOMAIN_DRAFTS}
-        spec = spec_map.get(domain)
-        if not spec:
-            # Try by field name
-            for s in CANONICAL_DOMAIN_DRAFTS:
-                if s["field"] == domain or s["label"] == domain:
-                    spec = s
-                    break
-        if not spec:
-            raise ValueError(f"Unknown domain: {domain}")
-        draft_dir = self.manager.draft_dir(chapter_id)
-        draft_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "chapter_id": chapter_id,
-            "domain": spec["label"],
-            "actions": actions,
-        }
-        if chapter_path:
-            payload["chapter_path"] = chapter_path
-        (draft_dir / spec["filename"]).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+    def test_load_plan_returns_none_when_missing(self):
+        result = self.manager.load_plan()
+        self.assertIsNone(result)
 
-    def test_ch001_is_legacy_baseline(self):
-        self.write_chapter(1)
-
-        rows = self.manager.chapter_status_rows()
-
-        self.assertEqual("legacy_baseline", rows[0]["status"])
-        self.assertIsNone(self.manager.first_unfinished_chapter())
-
-    def test_guard_blocks_next_chapter_when_previous_chapter_needs_finalization(self):
-        self.write_chapter(2)
-
-        message = self.manager.guard_query("继续写下一章")
-
-        self.assertIn("CH-002 is not finalized", message)
-        self.assertIn("/chapter_done CH-002 chapters/chapter_2.md", message)
-
-    def test_chapter_reference_validates_without_writing_draft(self):
-        self.write_chapter(2, "final chapter text")
-
-        self.assertTrue(hasattr(self.manager, "chapter_reference"))
-        reference = self.manager.chapter_reference("CH-002", "chapters/chapter_2.md")
-
-        self.assertEqual("CH-002", reference["chapter_id"])
-        self.assertEqual("chapters/chapter_2.md", reference["chapter_path"])
-        self.assertEqual(
-            hashlib.sha256("final chapter text".encode("utf-8")).hexdigest(),
-            reference["chapter_hash"],
-        )
-        self.assertFalse((self.root / "planning" / "finalizations" / "CH-002").exists())
-
-    def test_build_finalization_task_request_targets_graph_agent(self):
-        self.assertTrue(hasattr(chapter_finalization, "build_finalization_task_request"))
-
-        request = chapter_finalization.build_finalization_task_request("CH-002", "chapters/chapter_2.md")
-
-        self.assertEqual("graph_agent", request["owner"])
-        self.assertIn("CH-002", request["subject"])
-        self.assertIn("chapters/chapter_2.md", request["context"])
-        self.assertIn("write_file", request["context"])
-        self.assertNotIn("write_ledger_finalization_draft", request["context"])
-        self.assertNotIn("write_character_card_finalization_draft", request["context"])
-        self.assertNotIn("write_graph_finalization_draft", request["context"])
-        self.assertIn("/finalize_apply CH-002", request["context"])
-
-    def test_load_plan_reads_domain_json_files(self):
-        """_load_plan builds a plan from three independent domain JSON files."""
-        self.write_chapter(2)
-        self.write_base_card("alice")
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [self.card_update_action()])
-        self.write_domain_json("CH-002", "graph", [self.graph_action()])
-
-        plan = self.manager._load_plan("CH-002")
-
-        self.assertEqual("CH-002", plan["chapter_id"])
-        self.assertEqual([self.ledger_add_action()], plan["ledger_actions"])
-        self.assertEqual([self.card_update_action()], plan["card_actions"])
-        self.assertEqual([self.graph_action()], plan["graph_actions"])
-        self.assertEqual("chapters/chapter_2.md", plan["chapter_path"])
-        self.assertIsNotNone(plan["chapter_hash"])
-        self.assertEqual("draft", plan["status"])
-        self.assertTrue(plan["validation"]["ledger"]["ok"])
-        self.assertTrue(plan["validation"]["cards"]["ok"])
-        self.assertTrue(plan["validation"]["graph"]["ok"])
-
-    def test_load_plan_partial_domain_files(self):
-        """_load_plan works with only some domain files present."""
-        self.write_chapter(2)
-        self.write_domain_json("CH-002", "graph", [self.graph_action()], "chapters/chapter_2.md")
-
-        plan = self.manager._load_plan("CH-002")
-
-        self.assertEqual([], plan["ledger_actions"])
-        self.assertEqual([], plan["card_actions"])
-        self.assertEqual([self.graph_action()], plan["graph_actions"])
-
-    def test_apply_with_domain_json_files(self):
-        """apply_chapter reads from domain JSON files and applies actions."""
-        self.write_chapter(2)
-        self.write_base_card("alice")
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [self.card_update_action()])
-        self.write_domain_json("CH-002", "graph", [self.graph_action()])
-
-        result = self.manager.apply_chapter(
-            "CH-002",
-            graph_apply=lambda actions: {"ok": True, "applied": [action["op"] for action in actions], "errors": []},
-        )
-
-        self.assertTrue(result["ok"], result)
-        self.assertEqual("finalized", result["plan"]["status"])
-        self.assertEqual("applied", result["plan"]["ledger_status"])
-        self.assertEqual("applied", result["plan"]["card_status"])
-        self.assertEqual("applied", result["plan"]["graph_status"])
-        self.assertTrue(list(self.ledger_root.rglob("DES-001.md")))
-        updated_card = self.root / "characters" / "base" / "alice.md"
-        self.assertIn("trust hardens into suspicion", updated_card.read_text(encoding="utf-8"))
-
-    def test_apply_reloads_domain_action_files(self):
-        """apply_chapter reloads domain JSON files, picking up any edits."""
-        self.write_chapter(2)
-        self.write_base_card("alice")
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [self.card_update_action()])
-        self.write_domain_json("CH-002", "graph", [self.graph_action()])
-        # Edit graph actions file to add timeline actions
-        graph_actions_path = self.root / "planning" / "finalizations" / "CH-002" / "graph_actions.json"
-        edited_graph_actions = {
+    def test_load_plan_returns_dict_when_present(self):
+        plan_data = {
+            "schema_version": FINALIZATION_SCHEMA_VERSION,
             "chapter_id": "CH-002",
-            "domain": "graph",
-            "actions": [self.graph_action(), *self.timeline_graph_actions()],
+            "chapter_path": "chapters/chapter_2.md",
+            "chapter_hash": "abc123",
         }
-        graph_actions_path.write_text(json.dumps(edited_graph_actions, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        result = self.manager.apply_chapter(
-            "CH-002",
-            graph_apply=lambda actions: {"ok": True, "applied": [action["op"] for action in actions], "errors": []},
+        (self.finalization_dir / "finalization.json").write_text(
+            json.dumps(plan_data), encoding="utf-8"
         )
 
-        self.assertTrue(result["ok"], result)
-        self.assertEqual("finalized", result["plan"]["status"])
-        self.assertIn("TP-002-01", json.dumps(result["plan"]["graph_actions"], ensure_ascii=False))
+        result = self.manager.load_plan()
 
-    def test_apply_treats_missing_card_actions_as_empty(self):
-        """apply treats missing card_actions domain file as empty."""
-        self.write_chapter(2)
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
+        self.assertIsNotNone(result)
+        self.assertEqual("CH-002", result["chapter_id"])
+        self.assertEqual("chapters/chapter_2.md", result["chapter_path"])
+        self.assertEqual("abc123", result["chapter_hash"])
+        self.assertEqual(FINALIZATION_SCHEMA_VERSION, result["schema_version"])
 
-        result = self.manager.apply_chapter("CH-002")
+    def test_load_plan_returns_none_on_corrupt_json(self):
+        (self.finalization_dir / "finalization.json").write_text("not valid json{{", encoding="utf-8")
 
-        self.assertTrue(result["ok"], result)
-        self.assertEqual("skipped", result["plan"]["card_status"])
+        result = self.manager.load_plan()
 
-    def test_apply_refuses_stale_draft_when_chapter_file_changed(self):
-        chapter_path = self.write_chapter(2)
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        # First apply succeeds and writes chapter_hash to finalization.json
-        result1 = self.manager.apply_chapter("CH-002")
-        self.assertTrue(result1["ok"], result1)
-        # Now change the chapter file
-        chapter_path.write_text("changed chapter text", encoding="utf-8")
+        self.assertIsNone(result)
 
-        # Second apply should detect stale because chapter_hash in finalization.json
-        # doesn't match the new file hash
-        result2 = self.manager.apply_chapter("CH-002")
+    def test_load_plan_returns_none_for_non_dict_content(self):
+        (self.finalization_dir / "finalization.json").write_text('[1, 2, 3]', encoding="utf-8")
 
-        self.assertFalse(result2["ok"])
-        self.assertEqual("stale", result2["plan"]["status"])
+        result = self.manager.load_plan()
 
-    def test_card_validation_failure_blocks_apply(self):
-        self.write_chapter(2)
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [{"op": "update", "id": "ghost", "old_content": "# ghost old", "new_content": "# ghost new"}])
+        self.assertIsNone(result)
 
-        result = self.manager.apply_chapter("CH-002")
+    # ------------------------------------------------------------------
+    # save_plan
+    # ------------------------------------------------------------------
+
+    def test_save_plan_writes_correct_fields(self):
+        self.manager.save_plan("CH-003", "chapters/chapter_3.md", "hash_abc")
+
+        raw = json.loads((self.finalization_dir / "finalization.json").read_text(encoding="utf-8"))
+        self.assertEqual(FINALIZATION_SCHEMA_VERSION, raw["schema_version"])
+        self.assertEqual("CH-003", raw["chapter_id"])
+        self.assertEqual("chapters/chapter_3.md", raw["chapter_path"])
+        self.assertEqual("hash_abc", raw["chapter_hash"])
+
+    def test_save_plan_creates_dir_if_missing(self):
+        empty_dir = self.root / "empty_finalizations"
+        mgr = ChapterFinalizationManager(
+            self.root, self.ledger_root, finalization_dir=empty_dir, project_id="test-project"
+        )
+
+        mgr.save_plan("CH-001", "chapters/chapter_1.md", "hash1")
+
+        self.assertTrue((empty_dir / "finalization.json").exists())
+
+    def test_save_plan_overwrites_existing(self):
+        self.manager.save_plan("CH-001", "chapters/chapter_1.md", "hash_old")
+        self.manager.save_plan("CH-002", "chapters/chapter_2.md", "hash_new")
+
+        plan = self.manager.load_plan()
+        self.assertEqual("CH-002", plan["chapter_id"])
+        self.assertEqual("hash_new", plan["chapter_hash"])
+
+    # ------------------------------------------------------------------
+    # update_chapter_id
+    # ------------------------------------------------------------------
+
+    def test_update_chapter_id_updates_existing_plan(self):
+        self.manager.save_plan("CH-001", "chapters/chapter_1.md", "hash1")
+
+        self.manager.update_chapter_id("CH-005")
+
+        plan = self.manager.load_plan()
+        self.assertEqual("CH-005", plan["chapter_id"])
+        # Other fields preserved
+        self.assertEqual("chapters/chapter_1.md", plan["chapter_path"])
+        self.assertEqual("hash1", plan["chapter_hash"])
+
+    def test_update_chapter_id_creates_plan_if_none(self):
+        self.assertIsNone(self.manager.load_plan())
+
+        self.manager.update_chapter_id("CH-007")
+
+        plan = self.manager.load_plan()
+        self.assertEqual("CH-007", plan["chapter_id"])
+        self.assertEqual(FINALIZATION_SCHEMA_VERSION, plan["schema_version"])
+
+    # ------------------------------------------------------------------
+    # has_pending_actions
+    # ------------------------------------------------------------------
+
+    def test_has_pending_actions_false_when_no_files(self):
+        self.assertFalse(self.manager.has_pending_actions())
+
+    def test_has_pending_actions_true_when_domain_has_actions(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+
+        self.assertTrue(self.manager.has_pending_actions())
+
+    def test_has_pending_actions_false_when_all_actions_empty(self):
+        self.write_domain_json("ledger", [])
+        self.write_domain_json("cards", [])
+        self.write_domain_json("graph", [])
+
+        self.assertFalse(self.manager.has_pending_actions())
+
+    def test_has_pending_actions_true_when_one_of_many_nonempty(self):
+        self.write_domain_json("ledger", [])
+        self.write_domain_json("cards", [self.card_update_action()])
+        self.write_domain_json("graph", [])
+
+        self.assertTrue(self.manager.has_pending_actions())
+
+    # ------------------------------------------------------------------
+    # pending_summary
+    # ------------------------------------------------------------------
+
+    def test_pending_summary_empty_when_no_files(self):
+        self.assertEqual({}, self.manager.pending_summary())
+
+    def test_pending_summary_returns_counts_for_nonempty_domains(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+        self.write_domain_json("graph", [self.graph_action(), self.graph_action()])
+
+        summary = self.manager.pending_summary()
+
+        self.assertEqual({"ledger": 1, "graph": 2}, summary)
+        self.assertNotIn("cards", summary)
+
+    def test_pending_summary_excludes_empty_domains(self):
+        self.write_domain_json("ledger", [])
+        self.write_domain_json("cards", [self.card_update_action()])
+
+        summary = self.manager.pending_summary()
+
+        self.assertNotIn("ledger", summary)
+        self.assertEqual({"cards": 1}, summary)
+
+    # ------------------------------------------------------------------
+    # apply_op
+    # ------------------------------------------------------------------
+
+    def test_apply_op_success_removes_op_from_file(self):
+        ops = [self.ledger_add_action(), {"op": "add", "ledger": "cost", "title": "Cost 1"}]
+        self.write_domain_json("ledger", ops)
+        mock_apply = MagicMock(return_value={"ok": True, "applied": ["add:DES-xxx"], "errors": []})
+
+        result = self.manager.apply_op("ledger", 0, ledger_apply=mock_apply)
+
+        self.assertTrue(result["ok"])
+        mock_apply.assert_called_once_with("CH-000", [ops[0]])
+        # File should now have only the second op
+        remaining = self.manager._load_actions("ledger")
+        self.assertEqual(1, len(remaining))
+        self.assertEqual("Cost 1", remaining[0]["title"])
+
+    def test_apply_op_failure_keeps_op_in_file(self):
+        ops = [self.ledger_add_action()]
+        self.write_domain_json("ledger", ops)
+        mock_apply = MagicMock(return_value={"ok": False, "applied": [], "errors": ["boom"]})
+
+        result = self.manager.apply_op("ledger", 0, ledger_apply=mock_apply)
 
         self.assertFalse(result["ok"])
-        self.assertEqual("draft_invalid", result["plan"]["status"])
-        self.assertIn("missing card", result["errors"][0])
-        self.assertEqual([], list(self.ledger_root.rglob("*.md")))
+        remaining = self.manager._load_actions("ledger")
+        self.assertEqual(1, len(remaining))
 
-    def test_card_validation_rejects_missing_content(self):
-        self.write_chapter(2)
-        self.write_base_card("alice")
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [{"op": "update", "id": "alice", "sections": {"voice": "- old shape"}}])
+    def test_apply_op_out_of_range_returns_error(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+        mock_apply = MagicMock()
 
-        result = self.manager.apply_chapter("CH-002")
+        result = self.manager.apply_op("ledger", 5, ledger_apply=mock_apply)
 
         self.assertFalse(result["ok"])
-        self.assertEqual("draft_invalid", result["plan"]["status"])
-        self.assertIn("content", result["errors"][0].lower())
+        self.assertTrue(any("out of range" in e for e in result["errors"]))
+        mock_apply.assert_not_called()
 
-    def test_graph_failure_leaves_pending_and_retry_can_finalize(self):
-        self.write_chapter(2)
-        self.write_base_card("alice")
-        self.write_domain_json("CH-002", "ledger", [self.ledger_add_action()], "chapters/chapter_2.md")
-        self.write_domain_json("CH-002", "cards", [self.card_update_action()])
-        self.write_domain_json("CH-002", "graph", [self.graph_action()])
+    def test_apply_op_negative_index_returns_error(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+        mock_apply = MagicMock()
 
-        result = self.manager.apply_chapter(
-            "CH-002",
-            graph_apply=lambda actions: (_ for _ in ()).throw(RuntimeError("neo4j unavailable")),
-        )
+        result = self.manager.apply_op("ledger", -1, ledger_apply=mock_apply)
 
-        self.assertTrue(result["ok"], result)
-        self.assertEqual("graph_pending", result["plan"]["status"])
-        self.assertEqual("applied", result["plan"]["ledger_status"])
-        self.assertEqual("applied", result["plan"]["card_status"])
-        self.assertEqual("pending", result["plan"]["graph_status"])
-        self.assertIsNone(self.manager.guard_query("继续写下一章"))
-        self.assertIn("Graph update pending", self.manager.graph_pending_notice("继续写下一章"))
+        self.assertFalse(result["ok"])
+        mock_apply.assert_not_called()
 
-        retry = self.manager.retry_graph(
-            "CH-002",
-            graph_apply=lambda actions: {"ok": True, "applied": ["upsert_node:EVT-002-01"], "errors": []},
-        )
+    def test_apply_op_unknown_domain_raises(self):
+        with self.assertRaises(ChapterFinalizationError):
+            self.manager.apply_op("unknown", 0)
 
-        self.assertTrue(retry["ok"], retry)
-        self.assertEqual("finalized", retry["plan"]["status"])
+    def test_apply_op_uses_chapter_id_from_plan(self):
+        self.manager.save_plan("CH-005", "chapters/chapter_5.md", "hash5")
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+        mock_apply = MagicMock(return_value={"ok": True, "applied": [], "errors": []})
 
-    def test_skip_chapter_counts_as_complete(self):
-        self.write_chapter(2)
+        self.manager.apply_op("ledger", 0, ledger_apply=mock_apply)
 
-        plan = self.manager.skip_chapter("CH-002", "manual seed already applied")
+        mock_apply.assert_called_once_with("CH-005", [self.ledger_add_action()])
 
-        self.assertEqual("skipped", plan["status"])
-        self.assertEqual("skipped", plan["card_status"])
-        self.assertIsNone(self.manager.guard_query("继续写下一章"))
+    def test_apply_op_cards_domain(self):
+        self.write_domain_json("cards", [self.card_update_action()])
+        mock_card = MagicMock(return_value={"ok": True, "applied": [], "errors": []})
 
-    def test_domain_json_with_timeline_graph_actions(self):
-        """Domain JSON can contain timeline graph actions."""
-        self.write_chapter(2)
-        self.write_domain_json("CH-002", "graph", [self.graph_action(), *self.timeline_graph_actions()], "chapters/chapter_2.md")
+        self.manager.apply_op("cards", 0, card_apply=mock_card)
 
-        plan = self.manager._load_plan("CH-002")
+        mock_card.assert_called_once_with("CH-000", [self.card_update_action()])
 
-        self.assertEqual("draft", plan["status"])
-        self.assertTrue(plan["validation"]["graph"]["ok"])
-        self.assertIn("upsert_node:TP-002-01", plan["validation"]["graph"]["planned"])
-        self.assertIn("upsert_relationship:TL-MAIN->TP-002-01", plan["validation"]["graph"]["planned"])
+    def test_apply_op_graph_domain(self):
+        self.write_domain_json("graph", [self.graph_action()])
+        mock_graph = MagicMock(return_value={"ok": True, "applied": [], "errors": []})
+
+        self.manager.apply_op("graph", 0, graph_apply=mock_graph)
+
+        mock_graph.assert_called_once_with([self.graph_action()])
+
+    # ------------------------------------------------------------------
+    # apply_all
+    # ------------------------------------------------------------------
+
+    def test_apply_all_empty_returns_ok(self):
+        self.write_domain_json("ledger", [])
+
+        result = self.manager.apply_all("ledger", ledger_apply=MagicMock())
+
+        self.assertTrue(result["ok"])
+        self.assertEqual([], result["applied"])
+        self.assertEqual([], result["errors"])
+
+    def test_apply_all_applies_all_in_order(self):
+        ops = [self.ledger_add_action(), {"op": "add", "ledger": "cost", "title": "Cost 1"}]
+        self.write_domain_json("ledger", ops)
+        call_log = []
+        def mock_apply(cid, ops_arg):
+            call_log.append(ops_arg)
+            return {"ok": True, "applied": ["done"], "errors": []}
+
+        result = self.manager.apply_all("ledger", ledger_apply=mock_apply)
+
+        self.assertTrue(result["ok"])
+        # Both ops applied
+        self.assertEqual(2, len(call_log))
+        # File should be empty after all succeed
+        remaining = self.manager._load_actions("ledger")
+        self.assertEqual(0, len(remaining))
+
+    def test_apply_all_partial_failure_keeps_failed_ops(self):
+        ops = [self.ledger_add_action(), {"op": "add", "ledger": "cost", "title": "Cost 1"}]
+        self.write_domain_json("ledger", ops)
+
+        def mock_apply(cid, ops_arg):
+            if ops_arg[0]["title"] == "New Desire":
+                return {"ok": False, "applied": [], "errors": ["fail"]}
+            return {"ok": True, "applied": ["done"], "errors": []}
+
+        result = self.manager.apply_all("ledger", ledger_apply=mock_apply)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(["fail"], result["errors"])
+        # The failed op should remain
+        remaining = self.manager._load_actions("ledger")
+        self.assertEqual(1, len(remaining))
+        self.assertEqual("New Desire", remaining[0]["title"])
+
+    def test_apply_all_unknown_domain_raises(self):
+        with self.assertRaises(ChapterFinalizationError):
+            self.manager.apply_all("unknown")
+
+    # ------------------------------------------------------------------
+    # clear_all
+    # ------------------------------------------------------------------
+
+    def test_clear_all_empties_all_action_files(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+        self.write_domain_json("cards", [self.card_update_action()])
+        self.write_domain_json("graph", [self.graph_action()])
+
+        self.manager.clear_all()
+
+        for domain in DOMAIN_FILENAMES:
+            self.assertEqual([], self.manager._load_actions(domain))
+
+    def test_clear_all_when_files_missing(self):
+        # Should not raise
+        self.manager.clear_all()
+
+        for domain in DOMAIN_FILENAMES:
+            self.assertEqual([], self.manager._load_actions(domain))
+
+    # ------------------------------------------------------------------
+    # validate_actions
+    # ------------------------------------------------------------------
+
+    @patch("chapter_finalization.NovelGraphStore")
+    @patch("chapter_finalization.validate_character_card_updates")
+    @patch("chapter_finalization.validate_ledger_updates")
+    def test_validate_actions_delegates_correctly(self, mock_ledger_val, mock_card_val, mock_graph_cls):
+        mock_ledger_val.return_value = {"ok": True}
+        mock_card_val.return_value = {"ok": True}
+        mock_store = MagicMock()
+        mock_store.validate_graph_actions.return_value = {"ok": True}
+        mock_graph_cls.return_value = mock_store
+
+        ledger_actions = [self.ledger_add_action()]
+        graph_actions = [self.graph_action()]
+        card_actions = [self.card_update_action()]
+
+        result = self.manager.validate_actions("CH-002", ledger_actions, graph_actions, card_actions)
+
+        mock_ledger_val.assert_called_once_with(self.ledger_root, "CH-002", ledger_actions)
+        mock_card_val.assert_called_once_with(self.root, "CH-002", card_actions)
+        mock_store.validate_graph_actions.assert_called_once_with(graph_actions)
+        self.assertEqual({"ok": True}, result["ledger"])
+        self.assertEqual({"ok": True}, result["cards"])
+        self.assertEqual({"ok": True}, result["graph"])
+
+    @patch("chapter_finalization.NovelGraphStore")
+    @patch("chapter_finalization.validate_character_card_updates")
+    @patch("chapter_finalization.validate_ledger_updates")
+    def test_validate_actions_defaults_card_actions_to_empty(self, mock_ledger_val, mock_card_val, mock_graph_cls):
+        mock_ledger_val.return_value = {"ok": True}
+        mock_card_val.return_value = {"ok": True}
+        mock_store = MagicMock()
+        mock_store.validate_graph_actions.return_value = {"ok": True}
+        mock_graph_cls.return_value = mock_store
+
+        result = self.manager.validate_actions("CH-002", [], [])
+
+        mock_card_val.assert_called_once_with(self.root, "CH-002", [])
+        self.assertIsNotNone(result)
+
+    # ------------------------------------------------------------------
+    # _load_actions backward compatibility
+    # ------------------------------------------------------------------
+
+    def test_load_actions_handles_bare_list_format(self):
+        self.write_bare_list_json("ledger", [self.ledger_add_action()])
+
+        actions = self.manager._load_actions("ledger")
+
+        self.assertEqual(1, len(actions))
+        self.assertEqual("add", actions[0]["op"])
+
+    def test_load_actions_handles_dict_format(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()])
+
+        actions = self.manager._load_actions("ledger")
+
+        self.assertEqual(1, len(actions))
+        self.assertEqual("add", actions[0]["op"])
+
+    def test_load_actions_returns_empty_when_no_file(self):
+        self.assertEqual([], self.manager._load_actions("ledger"))
+
+    def test_load_actions_returns_empty_on_corrupt_json(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["ledger"]
+        path.write_text("not json{{", encoding="utf-8")
+
+        self.assertEqual([], self.manager._load_actions("ledger"))
+
+    def test_load_actions_filters_non_dict_items_in_list(self):
+        self.write_bare_list_json("ledger", [self.ledger_add_action(), "bad", 42])
+
+        actions = self.manager._load_actions("ledger")
+
+        self.assertEqual(1, len(actions))
+        self.assertEqual("add", actions[0]["op"])
+
+    def test_load_actions_handles_dict_without_actions_key(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({"domain": "graph"}), encoding="utf-8")
+
+        self.assertEqual([], self.manager._load_actions("graph"))
+
+    # ------------------------------------------------------------------
+    # _save_actions preserves chapter_id
+    # ------------------------------------------------------------------
+
+    def test_save_actions_preserves_chapter_id_from_existing_file(self):
+        self.write_domain_json("ledger", [self.ledger_add_action()], chapter_id="CH-003")
+
+        # Re-save with updated actions
+        self.manager._save_actions("ledger", [{"op": "add", "ledger": "cost", "title": "new"}])
+
+        raw = json.loads((self.finalization_dir / DOMAIN_FILENAMES["ledger"]).read_text(encoding="utf-8"))
+        self.assertEqual("CH-003", raw["chapter_id"])
+        self.assertEqual(1, len(raw["actions"]))
+        self.assertEqual("new", raw["actions"][0]["title"])
+
+    # ------------------------------------------------------------------
+    # ChapterFinalizationError
+    # ------------------------------------------------------------------
+
+    def test_error_is_runtime_error(self):
+        self.assertIsInstance(ChapterFinalizationError("test"), RuntimeError)
+
+    # ------------------------------------------------------------------
+    # Constants
+    # ------------------------------------------------------------------
+
+    def test_schema_version_is_2(self):
+        self.assertEqual(2, FINALIZATION_SCHEMA_VERSION)
+
+    def test_domain_filenames_has_all_domains(self):
+        self.assertIn("ledger", DOMAIN_FILENAMES)
+        self.assertIn("cards", DOMAIN_FILENAMES)
+        self.assertIn("graph", DOMAIN_FILENAMES)
 
 
 if __name__ == "__main__":
