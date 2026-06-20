@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -115,3 +116,70 @@ def parse_judge_output(text: str) -> JudgeResult:
         evidence=evidence,
         improvements=improvements,
     )
+
+
+_JUDGE_SYSTEM_PROMPT = """你是独立的阅卷官，对一次 Agent 写章执行进行判分。你与答题过程完全独立，只依据给你看的 trace 摘要判断。
+
+判分规则：
+1. 只评估「过程质量」三个子项，不打分正文质量（正文质量由人工另行查看）：
+   - 推理合理性：lead 是否合理调度 plan→writer→graph，有无跳步
+   - 步骤最优性：是否走了不必要的弯路（重复查图、冗余工具调用）
+   - 上下文利用率：是否利用了已有图谱/账本，而非从零编造
+2. process_quality 与 overall 均为 0~5 整数，overall = process_quality。
+3. result 为 pass 或 fail：过程质量明显不合格（如严重跳步、未查图就编造、违反不变量）判 fail，否则 pass。
+4. 每条 evidence 必须引用 transcript 原文行号或片段（含 "transcript" 字样），禁止"整体表现不错"这类空泛评语。
+5. improvements 必须恰好三条，分别以 [workflow]、[eval]、[capability] 开头：
+   - [workflow] 工作流本身（rules/skills/agents）该补什么
+   - [eval] 这道题本身（rubric/task/env）有什么问题
+   - [capability] Agent 暴露的通用能力短板
+6. 硬性通过项（产物检查）由确定性评分器判，你无需重复判，只在 evidence 里引用过程证据。
+
+严格按以下格式输出，不要加额外说明：
+
+---
+result: <pass|fail>
+process_quality: <0-5>
+overall: <0-5>
+---
+
+## reason
+<一句话总结>
+
+## evidence
+- [过程-<子项>] transcript <引用>
+- ...
+
+## improvements
+- [workflow] <建议>
+- [eval] <建议>
+- [capability] <建议>
+"""
+
+
+def _build_user_prompt(rubric_text: str, for_judge_text: str) -> str:
+    return f"# 阅卷标准\n\n{rubric_text}\n\n# 执行轨迹摘要\n\n{for_judge_text}\n\n请按规则判分。"
+
+
+def judge_run(rubric_text: str, for_judge_text: str, model: str, client, max_retries: int = 3) -> JudgeResult:
+    """调用 LLM 判卷，schema 不合规时重试，耗尽 max_retries 抛 JudgeSchemaError。"""
+    user_prompt = _build_user_prompt(rubric_text, for_judge_text)
+    last_error = None
+    for attempt in range(max_retries):
+        try:
+            response = client.messages.create(
+                model=model,
+                max_tokens=2048,
+                system=_JUDGE_SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": user_prompt}],
+            )
+            text = ""
+            for block in response.content:
+                if getattr(block, "type", None) == "text":
+                    text += getattr(block, "text", "")
+            return parse_judge_output(text)
+        except JudgeSchemaError as e:
+            last_error = e
+            if attempt < max_retries - 1:
+                time.sleep(1)
+            continue
+    raise last_error if last_error else JudgeSchemaError("judge failed without error")

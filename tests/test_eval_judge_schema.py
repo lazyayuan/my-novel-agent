@@ -1,6 +1,6 @@
 import unittest
 
-from eval_judge import parse_judge_output, JudgeResult, JudgeSchemaError
+from eval_judge import parse_judge_output, JudgeResult, JudgeSchemaError, judge_run
 
 
 class TestJudgeSchema(unittest.TestCase):
@@ -136,6 +136,85 @@ ok
 """
         with self.assertRaises(JudgeSchemaError):
             parse_judge_output(bad)
+
+
+from unittest.mock import MagicMock
+
+
+class TestJudgeRun(unittest.TestCase):
+    def test_judge_run_calls_client_and_parses(self):
+        fake_response = MagicMock()
+        fake_response.content = [MagicMock(type="text", text=self._valid_output())]
+        fake_response.stop_reason = "end_turn"
+        client = MagicMock()
+        client.messages.create.return_value = fake_response
+
+        result = judge_run(
+            rubric_text="## 硬性通过项\n...",
+            for_judge_text="## Request 1 [lead]\n[tool_call] send_message(...)",
+            model="test-model",
+            client=client,
+            max_retries=1,
+        )
+        self.assertEqual(result.result, "pass")
+        self.assertEqual(result.process_quality, 4)
+        client.messages.create.assert_called_once()
+
+    def test_judge_run_retries_on_schema_error(self):
+        bad_response = MagicMock()
+        bad_response.content = [MagicMock(type="text", text="garbage no frontmatter")]
+        bad_response.stop_reason = "end_turn"
+        good_response = MagicMock()
+        good_response.content = [MagicMock(type="text", text=self._valid_output())]
+        good_response.stop_reason = "end_turn"
+        client = MagicMock()
+        client.messages.create.side_effect = [bad_response, good_response]
+
+        result = judge_run(
+            rubric_text="...",
+            for_judge_text="...",
+            model="test-model",
+            client=client,
+            max_retries=2,
+        )
+        self.assertEqual(client.messages.create.call_count, 2)
+        self.assertEqual(result.result, "pass")
+
+    def test_judge_run_raises_after_max_retries(self):
+        bad_response = MagicMock()
+        bad_response.content = [MagicMock(type="text", text="garbage")]
+        bad_response.stop_reason = "end_turn"
+        client = MagicMock()
+        client.messages.create.return_value = bad_response
+
+        with self.assertRaises(JudgeSchemaError):
+            judge_run(
+                rubric_text="...",
+                for_judge_text="...",
+                model="test-model",
+                client=client,
+                max_retries=2,
+            )
+        self.assertEqual(client.messages.create.call_count, 2)
+
+    def _valid_output(self):
+        return """---
+result: pass
+process_quality: 4
+overall: 4
+---
+
+## reason
+ok
+
+## evidence
+- [过程-推理] transcript L1
+
+## improvements
+- [workflow] ok
+- [eval] ok
+- [capability] ok
+"""
 
 
 if __name__ == "__main__":
