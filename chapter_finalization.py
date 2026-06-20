@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -16,72 +14,28 @@ from novel_ledgers import update_ledgers
 from novel_ledgers import validate_ledger_updates
 
 
-FINALIZATION_SCHEMA_VERSION = 1
+FINALIZATION_SCHEMA_VERSION = 2
 FINALIZATION_PLAN_FILENAME = "finalization.json"
-CANONICAL_DOMAIN_DRAFTS = (
-    {"field": "ledger_actions", "filename": "ledger_actions.json", "label": "ledger"},
-    {"field": "card_actions", "filename": "card_actions.json", "label": "cards"},
-    {"field": "graph_actions", "filename": "graph_actions.json", "label": "graph"},
-)
-LEGACY_BASELINE_CHAPTERS = {"CH-001"}
-NEXT_CHAPTER_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"下一章",
-        r"下章",
-        r"next\s+chapter",
-        r"\bchapter\s+\d+\b",
-        r"\bch-\d{3}\b",
-        r"第[0-9一二三四五六七八九十百]+章",
-        r"继续写",
-        r"续写",
-        r"规划.*章",
-        r"计划.*章",
-        r"生成.*章",
-        r"写.*章",
-    )
-)
-
-
-LedgerApply = Callable[[str, List[Dict[str, Any]]], Dict[str, Any]]
-CardApply = Callable[[str, List[Dict[str, Any]]], Dict[str, Any]]
-GraphApply = Callable[[List[Dict[str, Any]]], Dict[str, Any]]
+DOMAIN_FILENAMES: Dict[str, str] = {
+    "ledger": "ledger_actions.json",
+    "cards": "card_actions.json",
+    "graph": "graph_actions.json",
+}
 
 
 class ChapterFinalizationError(RuntimeError):
     """Raised when a chapter finalization command cannot be completed."""
 
 
-def build_finalization_task_request(chapter_id: str, chapter_path: str) -> Dict[str, str]:
-    normalized_chapter_id = str(chapter_id).strip().upper()
-    parse_chapter_id(normalized_chapter_id)
-    normalized_chapter_path = str(chapter_path or "").strip().replace("\\", "/")
-    if not normalized_chapter_path:
-        raise ChapterFinalizationError("Chapter path is required.")
-    description = "\n".join(
-        [
-            f"Write graph finalization draft for {normalized_chapter_id}.",
-            f"1. Read the chapter at `{normalized_chapter_path}`.",
-            f"2. Read ledger draft at `planning/finalizations/{normalized_chapter_id}/ledger_actions.json` and card draft at `planning/finalizations/{normalized_chapter_id}/card_actions.json` for consistency.",
-            f"3. Use `graph_read_cypher` to directly query Neo4j for current graph state, timeline links, cognition locks, relationships, states, and ledger mappings.",
-            f"4. Write the graph draft with `write_file` to `planning/finalizations/{normalized_chapter_id}/graph_actions.json`. Include `old` (current Neo4j properties) and `new` (proposed changes) for each upsert_node action.",
-            f"5. Do NOT apply graph mutations. Do NOT run `/finalize_apply`.",
-            (
-                f"6. Report completion or blockers to lead via `send_message`, then mark this task completed. "
-                f"Lead/user will review `planning/finalizations/{normalized_chapter_id}/` "
-                f"and run `/finalize_apply {normalized_chapter_id}`."
-            ),
-        ]
-    )
-    return {
-        "subject": f"Write graph draft for {normalized_chapter_id}",
-        "context": description,
-        "owner": "graph_agent",
-    }
-
-
 class ChapterFinalizationManager:
-    """Manage explicit chapter finalization drafts, review, apply, and retry."""
+    """Manage chapter finalization with fixed-path action files.
+
+    All action files live directly under ``planning/finalizations/``:
+      - ``finalization.json`` — last completed chapter identity
+      - ``ledger_actions.json`` — current chapter ledger ops
+      - ``card_actions.json`` — current chapter card ops
+      - ``graph_actions.json`` — current chapter graph ops
+    """
 
     def __init__(
         self,
@@ -89,180 +43,138 @@ class ChapterFinalizationManager:
         ledger_root: Path,
         finalization_dir: Optional[Path] = None,
         project_id: Optional[str] = None,
-        graph_node_reader: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
     ):
         self.workdir = Path(workdir).resolve()
         self.ledger_root = Path(ledger_root)
-        self.finalization_dir = Path(finalization_dir) if finalization_dir else self.workdir / "planning" / "finalizations"
+        self.finalization_dir = (
+            Path(finalization_dir) if finalization_dir else self.workdir / "planning" / "finalizations"
+        )
         self.project_id = project_id or os.getenv("NEO4J_PROJECT_ID", "my-novel-agent")
-        self.graph_node_reader = graph_node_reader
 
-    def chapter_reference(self, chapter_id: str, chapter_path: str) -> Dict[str, str]:
-        chapter_id, path, _chapter_text, chapter_hash = self._chapter_metadata(chapter_id, chapter_path)
-        return {
-            "chapter_id": chapter_id,
-            "chapter_path": self._relative_path(path),
-            "chapter_hash": chapter_hash,
-        }
+    # ------------------------------------------------------------------
+    # Plan (finalization.json)
+    # ------------------------------------------------------------------
 
-    def apply_chapter(
-        self,
-        chapter_id: str,
-        ledger_apply: Optional[LedgerApply] = None,
-        card_apply: Optional[CardApply] = None,
-        graph_apply: Optional[GraphApply] = None,
-    ) -> Dict[str, Any]:
-        plan = self._load_plan(self._normalize_chapter_id(chapter_id))
-        if plan.get("status") == "skipped":
-            return {"ok": True, "plan": plan, "message": f"{plan['chapter_id']} is skipped."}
+    def load_plan(self) -> Optional[Dict[str, Any]]:
+        """Read finalization.json. Returns None if missing."""
+        path = self.finalization_dir / FINALIZATION_PLAN_FILENAME
+        if not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (json.JSONDecodeError, OSError):
+            return None
 
-        stale = self._stale_reason(plan)
-        if stale:
-            plan["status"] = "stale"
-            plan["updated_at"] = self._now()
-            plan.setdefault("errors", []).append(stale)
-            self._write_plan(plan)
-            return {"ok": False, "plan": plan, "errors": [stale]}
-
-        ledger_actions = self._ensure_action_list(plan.get("ledger_actions"), "ledger_actions")
-        card_actions = self._ensure_action_list(plan.get("card_actions"), "card_actions")
-        plan["card_actions"] = card_actions
-        graph_actions = self._ensure_action_list(plan.get("graph_actions"), "graph_actions")
-        validation = self.validate_actions(plan["chapter_id"], ledger_actions, graph_actions, card_actions)
-        plan["validation"] = validation
-        if not validation["ledger"]["ok"]:
-            plan["status"] = "draft_invalid"
-            plan["updated_at"] = self._now()
-            self._write_plan(plan)
-            return {"ok": False, "plan": plan, "errors": validation["ledger"]["errors"]}
-        if not validation["cards"]["ok"]:
-            plan["status"] = "draft_invalid"
-            plan["updated_at"] = self._now()
-            self._write_plan(plan)
-            return {"ok": False, "plan": plan, "errors": validation["cards"]["errors"]}
-        if not validation["graph"]["ok"]:
-            plan["status"] = "draft_invalid"
-            plan["updated_at"] = self._now()
-            self._write_plan(plan)
-            return {"ok": False, "plan": plan, "errors": validation["graph"]["errors"]}
-
-        if plan.get("ledger_status") != "applied":
-            ledger_apply = ledger_apply or self._default_ledger_apply
-            ledger_result = ledger_apply(plan["chapter_id"], ledger_actions)
-            plan["ledger_result"] = ledger_result
-            if not ledger_result.get("ok"):
-                plan["ledger_status"] = "failed"
-                plan["status"] = "ledger_failed"
-                plan["updated_at"] = self._now()
-                self._write_plan(plan)
-                return {"ok": False, "plan": plan, "errors": ledger_result.get("errors", [])}
-            plan["ledger_status"] = "applied"
-
-        if plan.get("card_status") != "applied":
-            if not card_actions:
-                plan["card_status"] = "skipped"
-                plan["card_result"] = {"ok": True, "applied": [], "errors": []}
-            else:
-                card_apply = card_apply or self._default_card_apply
-                card_result = card_apply(plan["chapter_id"], card_actions)
-                plan["card_result"] = card_result
-                if not card_result.get("ok"):
-                    plan["card_status"] = "failed"
-                    plan["status"] = "card_failed"
-                    plan["updated_at"] = self._now()
-                    self._write_plan(plan)
-                    return {"ok": False, "plan": plan, "errors": card_result.get("errors", [])}
-                plan["card_status"] = "applied"
-
-        if not graph_actions:
-            plan["graph_status"] = "skipped"
-            plan["graph_result"] = {"ok": True, "applied": [], "errors": []}
-            plan["status"] = "finalized"
-        else:
-            graph_result = self._apply_graph_actions(graph_actions, graph_apply)
-            plan["graph_result"] = graph_result
-            if graph_result.get("ok"):
-                plan["graph_status"] = "applied"
-                plan["status"] = "finalized"
-            else:
-                plan["graph_status"] = "pending"
-                plan["status"] = "graph_pending"
-                plan.setdefault("warnings", []).append("Graph update is pending; use /finalize_retry_graph to retry.")
-
-        plan["updated_at"] = self._now()
-        self._write_plan(plan)
-        return {"ok": plan["status"] in {"finalized", "graph_pending"}, "plan": plan}
-
-    def retry_graph(self, chapter_id: str, graph_apply: Optional[GraphApply] = None) -> Dict[str, Any]:
-        plan = self._load_plan(self._normalize_chapter_id(chapter_id))
-        if plan.get("ledger_status") != "applied":
-            return {"ok": False, "plan": plan, "errors": ["Ledger updates must be applied before graph retry."]}
-        if plan.get("card_status") not in {"applied", "skipped"}:
-            return {"ok": False, "plan": plan, "errors": ["Character card updates must be applied before graph retry."]}
-        graph_actions = self._ensure_action_list(plan.get("graph_actions"), "graph_actions")
-        if not graph_actions:
-            plan["graph_status"] = "skipped"
-            plan["status"] = "finalized"
-            plan["updated_at"] = self._now()
-            self._write_plan(plan)
-            return {"ok": True, "plan": plan}
-
-        validation = self.validate_actions(plan["chapter_id"], [], graph_actions)["graph"]
-        if not validation["ok"]:
-            plan["graph_status"] = "pending"
-            plan.setdefault("validation", {})["graph"] = validation
-            plan["updated_at"] = self._now()
-            self._write_plan(plan)
-            return {"ok": False, "plan": plan, "errors": validation["errors"]}
-
-        graph_result = self._apply_graph_actions(graph_actions, graph_apply)
-        plan["graph_result"] = graph_result
-        if graph_result.get("ok"):
-            plan["graph_status"] = "applied"
-            plan["status"] = "finalized"
-        else:
-            plan["graph_status"] = "pending"
-            plan["status"] = "graph_pending"
-        plan["updated_at"] = self._now()
-        self._write_plan(plan)
-        return {"ok": bool(graph_result.get("ok")), "plan": plan, "errors": graph_result.get("errors", [])}
-
-    def skip_chapter(self, chapter_id: str, reason: str) -> Dict[str, Any]:
-        chapter_id = self._normalize_chapter_id(chapter_id)
-        if not reason.strip():
-            raise ChapterFinalizationError("Skip reason is required.")
-        path = self._find_chapter_path(chapter_id)
-        chapter_hash = None
-        chapter_path = None
-        if path and path.exists():
-            chapter_text = path.read_text(encoding="utf-8")
-            chapter_hash = self._hash_text(chapter_text)
-            chapter_path = self._relative_path(path)
-        plan = {
+    def save_plan(self, chapter_id: str, chapter_path: str, chapter_hash: str) -> None:
+        """Write finalization.json with chapter identity."""
+        self.finalization_dir.mkdir(parents=True, exist_ok=True)
+        plan: Dict[str, Any] = {
             "schema_version": FINALIZATION_SCHEMA_VERSION,
             "chapter_id": chapter_id,
             "chapter_path": chapter_path,
             "chapter_hash": chapter_hash,
-            "summary": "",
-            "ledger_actions": [],
-            "card_actions": [],
-            "graph_actions": [],
-            "warnings": [f"Finalization skipped: {reason.strip()}"],
-            "validation": {
-                "ledger": {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []},
-                "cards": {"ok": True, "planned": [], "created_ids": {}, "warnings": [], "errors": []},
-                "graph": {"ok": True, "planned": [], "errors": []},
-            },
-            "ledger_status": "skipped",
-            "card_status": "skipped",
-            "graph_status": "skipped",
-            "status": "skipped",
-            "skip_reason": reason.strip(),
-            "created_at": self._now(),
-            "updated_at": self._now(),
         }
-        self._write_plan(plan)
-        return plan
+        (self.finalization_dir / FINALIZATION_PLAN_FILENAME).write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    def update_chapter_id(self, chapter_id: str) -> None:
+        """Update chapter_id in finalization.json (new chapter start)."""
+        plan = self.load_plan()
+        if plan is None:
+            plan = {"schema_version": FINALIZATION_SCHEMA_VERSION}
+        plan["chapter_id"] = chapter_id
+        self.finalization_dir.mkdir(parents=True, exist_ok=True)
+        (self.finalization_dir / FINALIZATION_PLAN_FILENAME).write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    # ------------------------------------------------------------------
+    # Query helpers
+    # ------------------------------------------------------------------
+
+    def has_pending_actions(self) -> bool:
+        """True if any action file has a non-empty actions array."""
+        for domain in DOMAIN_FILENAMES:
+            actions = self._load_actions(domain)
+            if actions:
+                return True
+        return False
+
+    def pending_summary(self) -> Dict[str, int]:
+        """Return {domain: count} for non-empty action files."""
+        summary: Dict[str, int] = {}
+        for domain in DOMAIN_FILENAMES:
+            count = len(self._load_actions(domain))
+            if count > 0:
+                summary[domain] = count
+        return summary
+
+    # ------------------------------------------------------------------
+    # Apply
+    # ------------------------------------------------------------------
+
+    def apply_op(
+        self,
+        domain: str,
+        op_index: int,
+        ledger_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+        card_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+        graph_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Apply a single op by index. On success, remove it from the action file."""
+        self._validate_domain(domain)
+        actions = self._load_actions(domain)
+        if op_index < 0 or op_index >= len(actions):
+            return {"ok": False, "errors": [f"op_index {op_index} out of range (0..{len(actions) - 1})"]}
+        result = self._apply_single(domain, [actions[op_index]], ledger_apply, card_apply, graph_apply)
+        if result.get("ok"):
+            actions.pop(op_index)
+            self._save_actions(domain, actions)
+        return result
+
+    def apply_all(
+        self,
+        domain: str,
+        ledger_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+        card_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+        graph_apply: Optional[Callable[..., Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Apply all ops in a domain. Removes successful ones, keeps failures."""
+        self._validate_domain(domain)
+        actions = self._load_actions(domain)
+        if not actions:
+            return {"ok": True, "applied": [], "errors": []}
+
+        applied_indices: List[int] = []
+        all_errors: List[str] = []
+        all_applied: List[str] = []
+
+        # Apply in reverse order so indices stay valid during removal
+        for idx in range(len(actions) - 1, -1, -1):
+            result = self._apply_single(domain, [actions[idx]], ledger_apply, card_apply, graph_apply)
+            if result.get("ok"):
+                applied_indices.append(idx)
+                all_applied.extend(result.get("applied", []))
+            else:
+                all_errors.extend(result.get("errors", []))
+
+        # Remove successful ops (highest index first keeps lower indices valid)
+        for idx in sorted(applied_indices):
+            actions.pop(idx)
+
+        self._save_actions(domain, actions)
+        return {"ok": len(all_errors) == 0, "applied": all_applied, "errors": all_errors}
+
+    def clear_all(self) -> None:
+        """Clear all action files (write empty actions arrays)."""
+        for domain in DOMAIN_FILENAMES:
+            self._save_actions(domain, [])
+
+    # ------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------
 
     def validate_actions(
         self,
@@ -271,417 +183,98 @@ class ChapterFinalizationManager:
         graph_actions: List[Dict[str, Any]],
         card_actions: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        graph_store = NovelGraphStore(driver=None, project_id=self.project_id)
+        """Validate actions using existing validators from each domain module."""
         card_actions = card_actions or []
+        graph_store = NovelGraphStore(driver=None, project_id=self.project_id)
         return {
             "ledger": validate_ledger_updates(self.ledger_root, chapter_id, ledger_actions),
             "cards": validate_character_card_updates(self.workdir, chapter_id, card_actions),
             "graph": graph_store.validate_graph_actions(graph_actions),
         }
 
-    def render_status(self) -> str:
-        rows = self.chapter_status_rows()
-        if not rows:
-            return "No chapter files or finalization drafts found."
-        lines = ["# Chapter Finalization Status", ""]
-        for row in rows:
-            line = f"- {row['chapter_id']}: {row['status']}"
-            if row.get("chapter_path"):
-                line += f" ({row['chapter_path']})"
-            if row.get("graph_status") == "pending":
-                line += " [graph pending]"
-            if row.get("message"):
-                line += f" - {row['message']}"
-            lines.append(line)
-        return "\n".join(lines)
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
 
-    def chapter_status_rows(self) -> List[Dict[str, Any]]:
-        chapter_ids = set()
-        chapter_paths: Dict[str, Path] = {}
-        for path in self._chapter_files():
-            chapter_id = self._chapter_id_from_path(path)
-            if chapter_id:
-                chapter_ids.add(chapter_id)
-                chapter_paths[chapter_id] = path
-        for path in self.finalization_dir.glob("CH-*"):
-            if path.is_dir():
-                has_any = any(
-                    (path / spec["filename"]).exists()
-                    for spec in CANONICAL_DOMAIN_DRAFTS
-                )
-                if has_any:
-                    chapter_ids.add(path.name)
-        for path in self.finalization_dir.glob("CH-*.json"):
-            chapter_ids.add(path.stem)
-
-        rows = []
-        for chapter_id in sorted(chapter_ids, key=parse_chapter_id):
-            plan = self._try_load_plan(chapter_id)
-            path = chapter_paths.get(chapter_id) or self._path_from_plan(plan)
-            rows.append(self._status_row(chapter_id, path, plan))
-        return rows
-
-    def guard_query(self, query: str) -> Optional[str]:
-        if not self._looks_like_next_chapter_request(query):
-            return None
-        row = self.first_unfinished_chapter()
-        if not row:
-            return None
-        chapter_id = row["chapter_id"]
-        chapter_path = row.get("chapter_path") or "<chapter-path>"
-        if row["status"] == "stale":
-            return (
-                f"{chapter_id} finalization draft is stale because the chapter file changed. "
-                f"Run /chapter_done {chapter_id} {chapter_path} to assign graph_agent a regeneration task "
-                "before starting the next chapter."
+    def _validate_domain(self, domain: str) -> None:
+        if domain not in DOMAIN_FILENAMES:
+            raise ChapterFinalizationError(
+                f"Unknown domain '{domain}'. Expected one of: {', '.join(DOMAIN_FILENAMES)}"
             )
-        return (
-            f"{chapter_id} is not finalized ({row['status']}). "
-            f"Run /chapter_done {chapter_id} {chapter_path} to assign graph_agent the review draft, "
-            f"then review planning/finalizations/{chapter_id}/{FINALIZATION_PLAN_FILENAME} and run "
-            f"/finalize_apply {chapter_id} before starting the next chapter."
-        )
 
-    def graph_pending_notice(self, query: str) -> Optional[str]:
-        if not self._looks_like_next_chapter_request(query):
-            return None
-        pending = self.graph_pending_chapters()
-        if not pending:
-            return None
-        ids = ", ".join(item["chapter_id"] for item in pending)
-        return f"Graph update pending for {ids}. Continuing is allowed; run /finalize_retry_graph {pending[0]['chapter_id']} when Neo4j is available."
+    def _action_path(self, domain: str) -> Path:
+        return self.finalization_dir / DOMAIN_FILENAMES[domain]
 
-    def first_unfinished_chapter(self) -> Optional[Dict[str, Any]]:
-        for row in self.chapter_status_rows():
-            if not self._is_complete_enough(row):
-                return row
-        return None
-
-    def graph_pending_chapters(self) -> List[Dict[str, Any]]:
-        return [row for row in self.chapter_status_rows() if row.get("graph_status") == "pending"]
-
-    def plan_path(self, chapter_id: str) -> Path:
-        return self.draft_dir(chapter_id) / FINALIZATION_PLAN_FILENAME
-
-    def draft_dir(self, chapter_id: str) -> Path:
-        return self.finalization_dir / self._normalize_chapter_id(chapter_id)
-
-    def legacy_plan_path(self, chapter_id: str) -> Path:
-        return self.finalization_dir / f"{self._normalize_chapter_id(chapter_id)}.json"
-
-    def _status_row(self, chapter_id: str, path: Optional[Path], plan: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        if chapter_id in LEGACY_BASELINE_CHAPTERS and not plan:
-            return {
-                "chapter_id": chapter_id,
-                "chapter_path": self._relative_path(path) if path else None,
-                "status": "legacy_baseline",
-                "ledger_status": "legacy",
-                "card_status": "legacy",
-                "graph_status": "legacy",
-                "message": "Existing CH-001 seed is treated as finalized baseline.",
-            }
-        if not plan:
-            return {
-                "chapter_id": chapter_id,
-                "chapter_path": self._relative_path(path) if path else None,
-                "status": "needs_finalization",
-                "ledger_status": "missing",
-                "card_status": "missing",
-                "graph_status": "missing",
-            }
-        stale = self._stale_reason(plan)
-        status = "stale" if stale else str(plan.get("status") or "draft")
-        return {
-            "chapter_id": chapter_id,
-            "chapter_path": plan.get("chapter_path") or (self._relative_path(path) if path else None),
-            "status": status,
-            "ledger_status": plan.get("ledger_status"),
-            "card_status": plan.get("card_status"),
-            "graph_status": plan.get("graph_status"),
-            "message": stale,
-        }
-
-    def _is_complete_enough(self, row: Dict[str, Any]) -> bool:
-        if row["status"] in {"legacy_baseline", "finalized", "skipped", "graph_pending"}:
-            return True
-        if row.get("ledger_status") != "applied":
-            return False
-        if row.get("graph_status") != "pending":
-            return False
-        return row.get("card_status") in {None, "applied", "skipped"}
-
-    def _looks_like_next_chapter_request(self, query: str) -> bool:
-        text = str(query or "")
-        return any(pattern.search(text) for pattern in NEXT_CHAPTER_PATTERNS)
-
-    def _apply_graph_actions(self, graph_actions: List[Dict[str, Any]], graph_apply: Optional[GraphApply]) -> Dict[str, Any]:
-        try:
-            apply = graph_apply or self._default_graph_apply
-            result = apply(graph_actions)
-            if not isinstance(result, dict):
-                return {"ok": False, "applied": [], "errors": ["Graph apply did not return an object."]}
-            return result
-        except Exception as exc:
-            return {"ok": False, "applied": [], "errors": [str(exc)]}
-
-    def _default_ledger_apply(self, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
-        return update_ledgers(self.ledger_root, chapter_id, actions)
-
-    def _default_card_apply(self, chapter_id: str, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
-        return update_character_cards(self.workdir, chapter_id, actions)
-
-    def _default_graph_apply(self, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
-        store = NovelGraphStore.from_env()
-        try:
-            return store.update_graph(actions)
-        finally:
-            store.close()
-
-    def _ensure_action_list(self, value: Any, field: str) -> List[Dict[str, Any]]:
-        if value is None:
+    def _load_actions(self, domain: str) -> List[Dict[str, Any]]:
+        """Read an action file. Handles both dict-with-actions-key and bare-list formats."""
+        path = self._action_path(domain)
+        if not path.exists():
             return []
-        if not isinstance(value, list):
-            raise ChapterFinalizationError(f"{field} must be a list.")
-        for index, item in enumerate(value):
-            if not isinstance(item, dict):
-                raise ChapterFinalizationError(f"{field}[{index}] must be an object.")
-        return value
-
-    def _chapter_metadata(self, chapter_id: str, chapter_path: str) -> tuple[str, Path, str, str]:
-        chapter_id = self._normalize_chapter_id(chapter_id)
-        path = self._safe_workspace_path(chapter_path)
-        if not path.exists():
-            raise ChapterFinalizationError(f"Chapter file does not exist: {chapter_path}")
-        derived_id = self._chapter_id_from_path(path)
-        if derived_id and derived_id != chapter_id:
-            raise ChapterFinalizationError(f"Chapter path looks like {derived_id}, not {chapter_id}")
-        chapter_text = path.read_text(encoding="utf-8")
-        return chapter_id, path, chapter_text, self._hash_text(chapter_text)
-
-    def _load_plan(self, chapter_id: str) -> Dict[str, Any]:
-        """Build a plan from three independent domain JSON files.
-
-        Checks finalization.json first for stored state (chapter_hash, statuses)
-        so that stale detection and apply-progress tracking work correctly.
-        """
-        draft_dir = self.draft_dir(chapter_id)
-        if not draft_dir.exists():
-            raise ChapterFinalizationError(f"No finalization drafts found for {chapter_id}.")
-
-        # Try to load stored state from finalization.json
-        stored_plan = self._load_stored_plan(chapter_id)
-
-        any_file = False
-        ledger_actions = []
-        card_actions = []
-        graph_actions = []
-        chapter_path_candidate = None
-
-        for spec in CANONICAL_DOMAIN_DRAFTS:
-            path = draft_dir / spec["filename"]
-            if path.exists():
-                any_file = True
-                try:
-                    payload = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(payload, dict):
-                        payload_chapter_id = str(payload.get("chapter_id") or chapter_id).upper()
-                        if payload_chapter_id != chapter_id:
-                            raise ChapterFinalizationError(
-                                f"{spec['filename']} belongs to {payload_chapter_id}, not {chapter_id}."
-                            )
-                        actions_value = payload.get("actions", [])
-                        if not chapter_path_candidate and payload.get("chapter_path"):
-                            chapter_path_candidate = payload["chapter_path"]
-                    elif isinstance(payload, list):
-                        actions_value = payload
-                    else:
-                        raise ChapterFinalizationError(f"{spec['filename']} must be an object or array.")
-                    plan_field = spec["field"]
-                    if plan_field == "ledger_actions":
-                        ledger_actions = self._ensure_action_list(actions_value, plan_field)
-                    elif plan_field == "card_actions":
-                        card_actions = self._ensure_action_list(actions_value, plan_field)
-                    elif plan_field == "graph_actions":
-                        graph_actions = self._ensure_action_list(actions_value, plan_field)
-                except (json.JSONDecodeError, KeyError) as exc:
-                    raise ChapterFinalizationError(f"Invalid {spec['filename']}: {exc}") from exc
-
-        if not any_file:
-            raise ChapterFinalizationError(f"No finalization drafts found for {chapter_id}.")
-
-        # Use stored chapter_path if not found in domain files
-        if not chapter_path_candidate and stored_plan and stored_plan.get("chapter_path"):
-            chapter_path_candidate = stored_plan["chapter_path"]
-
-        # Derive chapter_hash: prefer stored value (for stale detection), else compute
-        chapter_hash = None
-        if stored_plan and stored_plan.get("chapter_hash"):
-            chapter_hash = stored_plan["chapter_hash"]
-        elif chapter_path_candidate:
-            try:
-                chapter_file = self._safe_workspace_path(chapter_path_candidate)
-                if chapter_file.exists():
-                    chapter_hash = self._hash_text(chapter_file.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        if not chapter_path_candidate:
-            found = self._find_chapter_path(chapter_id)
-            if found:
-                chapter_path_candidate = self._relative_path(found)
-                if not chapter_hash:
-                    chapter_hash = self._hash_text(found.read_text(encoding="utf-8"))
-
-        now = self._now()
-        validation = self.validate_actions(chapter_id, ledger_actions, graph_actions, card_actions)
-
-        # Preserve applied statuses from stored plan
-        ledger_status = "draft"
-        card_status = "draft"
-        graph_status = "draft"
-        if stored_plan:
-            if stored_plan.get("ledger_status") == "applied":
-                ledger_status = "applied"
-            if stored_plan.get("card_status") in ("applied", "skipped"):
-                card_status = stored_plan["card_status"]
-            if stored_plan.get("graph_status") in ("applied", "skipped", "pending"):
-                graph_status = stored_plan["graph_status"]
-
-        return {
-            "schema_version": FINALIZATION_SCHEMA_VERSION,
-            "chapter_id": chapter_id,
-            "chapter_path": chapter_path_candidate,
-            "chapter_hash": chapter_hash,
-            "summary": "",
-            "ledger_actions": ledger_actions,
-            "card_actions": card_actions,
-            "graph_actions": graph_actions,
-            "warnings": [],
-            "validation": validation,
-            "ledger_status": ledger_status,
-            "card_status": card_status,
-            "graph_status": graph_status,
-            "status": "draft" if validation["ledger"]["ok"] and validation["graph"]["ok"] and validation["cards"]["ok"] else "draft_invalid",
-            "created_at": now,
-            "updated_at": now,
-        }
-
-    def _load_stored_plan(self, chapter_id: str) -> Optional[Dict[str, Any]]:
-        """Load stored plan from finalization.json if it exists."""
-        path = self.plan_path(chapter_id)
-        if not path.exists():
-            legacy_path = self.legacy_plan_path(chapter_id)
-            if legacy_path.exists():
-                path = legacy_path
-        if not path.exists():
-            return None
         try:
-            plan = json.loads(path.read_text(encoding="utf-8"))
-            return plan if isinstance(plan, dict) else None
-        except Exception:
-            return None
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return []
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        if isinstance(payload, dict):
+            actions = payload.get("actions", [])
+            if isinstance(actions, list):
+                return [item for item in actions if isinstance(item, dict)]
+        return []
 
-    def _try_load_plan(self, chapter_id: str) -> Optional[Dict[str, Any]]:
-        # First try loading from finalization.json (written by skip_chapter/apply_chapter)
-        path = self.plan_path(chapter_id)
-        if not path.exists():
-            legacy_path = self.legacy_plan_path(chapter_id)
-            if legacy_path.exists():
-                path = legacy_path
+    def _save_actions(self, domain: str, actions: List[Dict[str, Any]]) -> None:
+        """Write action file. Preserves chapter_id from existing file if present."""
+        self.finalization_dir.mkdir(parents=True, exist_ok=True)
+        # Preserve chapter_id from existing file
+        chapter_id: Optional[str] = None
+        path = self._action_path(domain)
         if path.exists():
             try:
-                plan = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(plan, dict):
-                    # Re-merge domain JSON files to pick up any edits since finalization.json was written
-                    try:
-                        plan = self._merge_domain_into_plan(plan, chapter_id)
-                    except Exception:
-                        pass
-                    return plan
-            except Exception:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    chapter_id = existing.get("chapter_id")
+            except (json.JSONDecodeError, OSError):
                 pass
-        # Fallback: try loading from domain JSON files only
-        draft_dir = self.draft_dir(chapter_id)
-        has_domain_files = draft_dir.exists() and any(
-            (draft_dir / spec["filename"]).exists()
-            for spec in CANONICAL_DOMAIN_DRAFTS
-        )
-        if has_domain_files:
-            try:
-                return self._load_plan(chapter_id)
-            except Exception:
-                return {"schema_version": FINALIZATION_SCHEMA_VERSION, "chapter_id": chapter_id, "status": "invalid_draft"}
-        return None
+        payload: Dict[str, Any] = {
+            "schema_version": 1,
+            "domain": domain,
+            "actions": actions,
+        }
+        if chapter_id:
+            payload["chapter_id"] = chapter_id
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def _merge_domain_into_plan(self, plan: Dict[str, Any], chapter_id: str) -> Dict[str, Any]:
-        """Merge domain JSON files into an existing plan, picking up any edits."""
-        draft_dir = self.draft_dir(chapter_id)
-        if not draft_dir.exists():
-            return plan
-        for spec in CANONICAL_DOMAIN_DRAFTS:
-            path = draft_dir / spec["filename"]
-            if not path.exists():
-                continue
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(payload, dict):
-                    actions_value = payload.get("actions", [])
-                elif isinstance(payload, list):
-                    actions_value = payload
-                else:
-                    continue
-                plan[spec["field"]] = self._ensure_action_list(actions_value, spec["field"])
-            except Exception:
-                continue
-        return plan
+    def _apply_single(
+        self,
+        domain: str,
+        ops: List[Dict[str, Any]],
+        ledger_apply: Optional[Callable[..., Dict[str, Any]]],
+        card_apply: Optional[Callable[..., Dict[str, Any]]],
+        graph_apply: Optional[Callable[..., Dict[str, Any]]],
+    ) -> Dict[str, Any]:
+        """Dispatch to the appropriate apply callback, with sensible defaults."""
+        plan = self.load_plan()
+        chapter_id = plan.get("chapter_id", "CH-000") if plan else "CH-000"
 
-    def _write_plan(self, plan: Dict[str, Any]) -> None:
-        draft_dir = self.draft_dir(plan["chapter_id"])
-        draft_dir.mkdir(parents=True, exist_ok=True)
-        self.plan_path(plan["chapter_id"]).write_text(
-            json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-    def _stale_reason(self, plan: Dict[str, Any]) -> Optional[str]:
-        chapter_path = plan.get("chapter_path")
-        chapter_hash = plan.get("chapter_hash")
-        if not chapter_path or not chapter_hash:
-            return None
-        path = self._safe_workspace_path(chapter_path)
-        if not path.exists():
-            return f"Chapter file is missing: {chapter_path}"
-        current_hash = self._hash_text(path.read_text(encoding="utf-8"))
-        if current_hash != chapter_hash:
-            return "Chapter file changed after finalization draft was generated."
-        return None
-
-    def _path_from_plan(self, plan: Optional[Dict[str, Any]]) -> Optional[Path]:
-        if not plan or not plan.get("chapter_path"):
-            return None
         try:
-            return self._safe_workspace_path(plan["chapter_path"])
-        except Exception:
-            return None
-
-    def _chapter_files(self) -> List[Path]:
-        chapters_dir = self.workdir / "chapters"
-        if not chapters_dir.exists():
-            return []
-        return sorted(path for path in chapters_dir.glob("*.md") if self._chapter_id_from_path(path))
-
-    def _find_chapter_path(self, chapter_id: str) -> Optional[Path]:
-        for path in self._chapter_files():
-            if self._chapter_id_from_path(path) == chapter_id:
-                return path
-        return None
-
-    def _chapter_id_from_path(self, path: Path) -> Optional[str]:
-        stem = path.stem
-        match = re.search(r"(?:chapter|ch)[_-]?(\d+)$", stem, re.IGNORECASE)
-        if not match:
-            match = re.search(r"CH-(\d{3})", stem, re.IGNORECASE)
-        if not match:
-            return None
-        return f"CH-{int(match.group(1)):03d}"
+            if domain == "ledger":
+                callback = ledger_apply or (lambda _cid, _ops: update_ledgers(self.ledger_root, _cid, _ops))
+                return callback(chapter_id, ops)
+            elif domain == "cards":
+                callback = card_apply or (lambda _cid, _ops: update_character_cards(self.workdir, _cid, _ops))
+                return callback(chapter_id, ops)
+            elif domain == "graph":
+                if graph_apply:
+                    return graph_apply(ops)
+                store = NovelGraphStore.from_env()
+                try:
+                    return store.update_graph(ops)
+                finally:
+                    store.close()
+            else:
+                return {"ok": False, "applied": [], "errors": [f"Unknown domain: {domain}"]}
+        except Exception as exc:
+            return {"ok": False, "applied": [], "errors": [str(exc)]}
 
     def _safe_workspace_path(self, path: str | Path) -> Path:
         raw = Path(path)
@@ -692,18 +285,5 @@ class ChapterFinalizationManager:
             raise ChapterFinalizationError(f"Path escapes workspace: {path}") from exc
         return resolved
 
-    def _relative_path(self, path: Optional[Path]) -> Optional[str]:
-        if path is None:
-            return None
-        return str(path.resolve().relative_to(self.workdir)).replace("\\", "/")
-
-    def _normalize_chapter_id(self, chapter_id: str) -> str:
-        normalized = str(chapter_id).strip().upper()
-        parse_chapter_id(normalized)
-        return normalized
-
     def _hash_text(self, text: str) -> str:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-    def _now(self) -> str:
-        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
