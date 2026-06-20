@@ -73,7 +73,10 @@ def parse_trace_session(traces_root: Path, session_id: str) -> TraceSession:
             line = line.strip()
             if not line:
                 continue
-            record = json.loads(line)
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # skip corrupted lines
             if record.get("session_id") != session_id:
                 continue
             event = record.get("event")
