@@ -1,0 +1,19 @@
+# evals/cases/write-ch-011/meta.yaml
+id: write-ch-011
+version: 1
+category: end-to-end
+difficulty: medium
+timeout_s: 1200
+chapter_id: CH-011
+
+# 扣分阈值（可调）
+thresholds:
+  missing_chapter: 100
+  invalid_ref: 5
+  invalid_ref_cap: 30
+  bad_ledger_path: 10
+  missing_finalization: 20
+  token_overage: 10
+  duration_overage: 10
+  raw_cypher: 10
+  missing_step: 10
