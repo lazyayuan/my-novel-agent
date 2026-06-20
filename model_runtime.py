@@ -388,9 +388,9 @@ class ContextUsageTracker:
             self._previous_actual_input_tokens = input_tokens
             self._previous_model_id = str(model_id or "")
             self._calibration_ratio = float(input_tokens) / float(units)
-            self._last_context_input_tokens = input_tokens
+            self._last_context_input_tokens = input_tokens + cache_read + cache_create
             if isinstance(context_window, int) and context_window > 0:
-                self._last_context_used_ratio = float(input_tokens) / float(context_window)
+                self._last_context_used_ratio = float(input_tokens + cache_read + cache_create) / float(context_window)
             else:
                 self._last_context_used_ratio = None
 

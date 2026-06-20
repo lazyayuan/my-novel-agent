@@ -10,6 +10,16 @@ def _neo4j_live_ready() -> bool:
     return os.getenv(LIVE_SMOKE_ENV) == "1" and bool(os.getenv("NEO4J_PASSWORD"))
 
 
+class FakeTransaction:
+    """Minimal ManagedTransaction stand-in that delegates run to the session."""
+
+    def __init__(self, session):
+        self._session = session
+
+    def run(self, cypher, parameters=None, **kwargs):
+        return self._session.run(cypher, parameters, **kwargs)
+
+
 class FakeSession:
     def __init__(self, driver):
         self.driver = driver
@@ -27,6 +37,9 @@ class FakeSession:
             if marker in cypher:
                 return rows
         return []
+
+    def execute_write(self, tx_func):
+        return tx_func(FakeTransaction(self))
 
 
 class FakeDriver:
@@ -452,6 +465,93 @@ class NodeConflictDetectionTests(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual(1, len(result["applied"]))
+
+
+@unittest.skipUnless(_neo4j_live_ready(), f"set {LIVE_SMOKE_ENV}=1 and NEO4J_PASSWORD to run")
+class Neo4jTransactionRollbackTests(unittest.TestCase):
+    """Verify that uncommitted explicit transactions are rolled back on session close."""
+
+    TAG = "rollback_test"
+
+    def setUp(self):
+        from neo4j import GraphDatabase
+        from novel_graph import GraphConfig
+        cfg = GraphConfig.from_env()
+        self.driver = GraphDatabase.driver(cfg.uri, auth=(cfg.username, cfg.password))
+        self.database = cfg.database
+        self.project_id = cfg.project_id
+        # clean up any leftover test nodes
+        self._cleanup()
+
+    def tearDown(self):
+        self._cleanup()
+        self.driver.close()
+
+    def _session(self):
+        kwargs = {"database": self.database} if self.database else {}
+        return self.driver.session(**kwargs)
+
+    def _cleanup(self):
+        with self._session() as s:
+            s.run(
+                "MATCH (n:GraphNode) WHERE n.uid STARTS WITH $prefix DETACH DELETE n",
+                {"prefix": f"{self.project_id}:{self.TAG}"},
+            )
+
+    def _count_tagged(self) -> int:
+        with self._session() as s:
+            rec = s.run(
+                "MATCH (n:GraphNode) WHERE n.uid STARTS WITH $prefix RETURN count(n) AS c",
+                {"prefix": f"{self.project_id}:{self.TAG}"},
+            ).single()
+            return rec["c"]
+
+    # -- test --
+
+    def test_begin_transaction_no_commit_rolls_back(self):
+        """Write a node via begin_transaction(), close session without commit -> data gone."""
+        uid = f"{self.project_id}:{self.TAG}-001"
+
+        # Phase 1: open explicit tx, write, then close session WITHOUT commit
+        with self._session() as session:
+            tx = session.begin_transaction()
+            tx.run(
+                "CREATE (n:GraphNode {uid: $uid, id: $id, kind: $kind, project_id: $pid})",
+                {"uid": uid, "id": f"{self.TAG}-001", "kind": "Event", "pid": self.project_id},
+            )
+            # explicitly close tx without commit (rollback)
+            tx.close()
+
+        self.assertEqual(0, self._count_tagged(), "node should not exist after tx.close() without commit")
+
+    def test_begin_transaction_session_exit_without_commit_rolls_back(self):
+        """Write a node via begin_transaction(), let session __exit__ without commit -> data gone."""
+        uid = f"{self.project_id}:{self.TAG}-002"
+
+        # Phase 1: open explicit tx, write, let session context manager close (no tx.commit)
+        with self._session() as session:
+            tx = session.begin_transaction()
+            tx.run(
+                "CREATE (n:GraphNode {uid: $uid, id: $id, kind: $kind, project_id: $pid})",
+                {"uid": uid, "id": f"{self.TAG}-002", "kind": "Event", "pid": self.project_id},
+            )
+            # no tx.commit(), no tx.close() — session __exit__ should roll back
+
+        self.assertEqual(0, self._count_tagged(), "node should not exist after session exit without commit")
+
+    def test_begin_transaction_commit_persists(self):
+        """Control: write + commit -> data persists. Confirms the mechanism works both ways."""
+        uid = f"{self.project_id}:{self.TAG}-003"
+
+        with self._session() as session:
+            tx = session.begin_transaction()
+            tx.run(
+                "CREATE (n:GraphNode {uid: $uid, id: $id, kind: $kind, project_id: $pid})",
+                {"uid": uid, "id": f"{self.TAG}-003", "kind": "Event", "pid": self.project_id},
+            )
+            tx.commit()
+
+        self.assertEqual(1, self._count_tagged(), "node should exist after explicit commit")
 
 
 if __name__ == "__main__":

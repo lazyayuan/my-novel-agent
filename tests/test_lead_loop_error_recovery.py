@@ -2,7 +2,23 @@ import ast
 import copy
 import types
 import unittest
+import uuid
 from pathlib import Path
+
+
+def _make_stream_func(client_obj):
+    """Create a mock stream_messages_create that delegates to client.messages.create."""
+    def stream_messages_create(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+        if not print_stream:
+            try:
+                return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
+            except KeyboardInterrupt:
+                return None
+        try:
+            return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
+        except KeyboardInterrupt:
+            return None
+    return stream_messages_create
 
 
 class _ToolUseBlock:
@@ -58,6 +74,15 @@ def _load_agent_loop_func(globals_dict: dict):
 class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
     def _base_globals(self, client_obj, events: list, tool_handlers: dict):
         return {
+            "_callable_or_default": lambda c, d: c if callable(c) else d,
+            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
+            "_prepare_turn_memory_block": lambda _rt, _qt: "",
+            "_resolve_stream_enabled": lambda _agent: False,
+            "max_output_tokens_for_model": lambda _model: 4096,
+            "_get_novel_context": lambda: "",
+            "_render_todo_progress": lambda output: str(output),
+            "safe_print_text": lambda text: None,
+            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
             "microcompact": lambda _messages: None,
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
@@ -69,11 +94,14 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
             "lead_tools": lambda: [{"name": "bash"}],
             "log_event": lambda event, component, payload: events.append((event, component, payload)),
             "client": client_obj,
+            "stream_messages_create": _make_stream_func(client_obj),
             "MODEL": "test-model",
             "snapshot_usage": lambda _resp: {},
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": tool_handlers,
             "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TRACE": None,
+            "uuid": uuid,
             "time": __import__("time"),
         }
 
@@ -157,6 +185,105 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
 
         self.assertEqual(1, len(summary_calls))
         self.assertEqual("lead", summary_calls[0][0])
+        self.assertEqual(1, len(end_scope_calls))
+
+    def test_lead_loop_interrupt_returns_none_from_llm(self):
+        """stream_messages_create 返回 None → 中断，messages 不追加 assistant message。"""
+        client_obj = _FakeClient([])  # No responses needed
+        events = []
+        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
+
+        # Make stream_messages_create return None (simulates Ctrl+C during LLM call)
+        def interrupted_stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+            return None
+        globals_dict["stream_messages_create"] = interrupted_stream
+
+        loop_func = _load_agent_loop_func(globals_dict)
+        messages = [{"role": "user", "content": "hello"}]
+        loop_func(messages)
+
+        # Should have user message only, no assistant message appended
+        self.assertEqual(1, len(messages))
+        self.assertEqual("user", messages[0]["role"])
+
+        # Should have turn_interrupted event
+        interrupted_events = [p for e, _, p in events if e == "turn_interrupted"]
+        self.assertEqual(1, len(interrupted_events))
+
+    def test_lead_loop_interrupt_preserves_partial_tool_results(self):
+        """工具执行期间中断 → 已完成的工具结果被保留到 messages。"""
+        # First response has 2 tool calls; we'll interrupt after the first tool
+        call_count = {"n": 0}
+
+        class _SlowFakeMessages:
+            def __init__(self):
+                self.calls = []
+
+            def create(self, **kwargs):
+                self.calls.append(copy.deepcopy(kwargs))
+                call_count["n"] += 1
+                if call_count["n"] == 1:
+                    return _Response("tool_use", [
+                        _ToolUseBlock("tool-1", "bash", {"command": "ok"}),
+                        _ToolUseBlock("tool-2", "bash", {"command": "ok"}),
+                    ])
+                return _Response("end_turn", [_TextBlock("done")])
+
+        class _SlowFakeClient:
+            def __init__(self):
+                self.messages = _SlowFakeMessages()
+
+        client_obj = _SlowFakeClient()
+        events = []
+        tool_call_count = {"n": 0}
+
+        def bash_handler(**_kw):
+            tool_call_count["n"] += 1
+            if tool_call_count["n"] == 1:
+                return "first tool done"
+            raise KeyboardInterrupt  # Simulate interrupt during second tool
+
+        globals_dict = self._base_globals(client_obj, events, {"bash": bash_handler})
+        globals_dict["stream_messages_create"] = _make_stream_func(client_obj)
+
+        loop_func = _load_agent_loop_func(globals_dict)
+        messages = [{"role": "user", "content": "hello"}]
+        loop_func(messages)
+
+        # messages should have: user, assistant (tool_use), user (partial tool results)
+        self.assertEqual(3, len(messages))
+        # The partial results should contain the first tool's result
+        tool_results = messages[2]["content"]
+        self.assertTrue(any(r.get("tool_use_id") == "tool-1" for r in tool_results))
+
+        # Should have turn_interrupted event
+        interrupted_events = [p for e, _, p in events if e == "turn_interrupted"]
+        self.assertEqual(1, len(interrupted_events))
+
+    def test_lead_loop_interrupt_calls_close_usage_scope(self):
+        """中断时 close_usage_scope 被调用。"""
+        client_obj = _FakeClient([])
+        events = []
+        summary_calls = []
+        end_scope_calls = []
+
+        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
+        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "lead"}
+        globals_dict["emit_token_summary"] = (
+            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
+        )
+        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
+
+        def interrupted_stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+            return None
+        globals_dict["stream_messages_create"] = interrupted_stream
+
+        loop_func = _load_agent_loop_func(globals_dict)
+        messages = [{"role": "user", "content": "hello"}]
+        loop_func(messages)
+
+        # close_usage_scope should have been called
+        self.assertEqual(1, len(summary_calls))
         self.assertEqual(1, len(end_scope_calls))
 
 
