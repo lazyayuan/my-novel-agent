@@ -65,3 +65,76 @@ class WorktreeIsolation:
             pass
         self._run_git("worktree", "prune")
         self._worktree_path = None
+
+
+import socket
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("localhost", 0))
+        return s.getsockname()[1]
+
+
+@dataclass
+class Neo4jIsolation:
+    """Neo4j 生产快照 + 临时实例隔离。
+
+    setup: dump 生产 → 找空闲端口 + 临时 data 目录 → load dump → 起临时实例 → 返回临时凭证。
+    teardown: 停临时实例 + 删临时 data 目录 + 删 dump 文件（幂等）。
+    """
+
+    prod_database: str
+    neo4j_admin_bin: str
+    neo4j_bin: str
+    prod_uri: str
+    prod_password: str
+    _dump_path: Optional[Path] = None
+    _tmp_data_dir: Optional[str] = None
+    _tmp_port: Optional[int] = None
+    _started: bool = False
+
+    def setup(self) -> Dict[str, str]:
+        self._dump_path = Path(tempfile.mkdtemp(prefix="eval-neo4j-dump-")) / "prod.dump"
+        self._tmp_data_dir = tempfile.mkdtemp(prefix="eval-neo4j-data-")
+        self._tmp_port = find_free_port()
+        tmp_password = f"eval-{uuid.uuid4().hex[:8]}"
+
+        # 1. dump 生产
+        subprocess.run(
+            [self.neo4j_admin_bin, "dump", "--database", self.prod_database, "--to", str(self._dump_path)],
+            capture_output=True, text=True, check=True,
+        )
+        # 2. load 到临时 data 目录
+        subprocess.run(
+            [self.neo4j_admin_bin, "load", "--from", str(self._dump_path), "--database", self.prod_database, "--to-data-dir", self._tmp_data_dir],
+            capture_output=True, text=True, check=True,
+        )
+        # 3. 起临时实例（指向临时 data 目录 + 临时端口）
+        subprocess.run(
+            [self.neo4j_bin, "start", "--data-dir", self._tmp_data_dir, "--port", str(self._tmp_port)],
+            capture_output=True, text=True, check=True,
+        )
+        self._started = True
+
+        return {
+            "NEO4J_URI": f"bolt://localhost:{self._tmp_port}",
+            "NEO4J_USERNAME": "neo4j",
+            "NEO4J_PASSWORD": tmp_password,
+            "NEO4J_DATABASE": self.prod_database,
+        }
+
+    def teardown(self):
+        if self._started:
+            try:
+                subprocess.run([self.neo4j_bin, "stop"], capture_output=True, text=True, check=False)
+            except Exception:
+                pass
+            self._started = False
+        if self._tmp_data_dir and Path(self._tmp_data_dir).exists():
+            shutil.rmtree(self._tmp_data_dir, ignore_errors=True)
+        if self._dump_path and self._dump_path.exists():
+            self._dump_path.unlink(missing_ok=True)
+        self._tmp_data_dir = None
+        self._dump_path = None
+        self._tmp_port = None

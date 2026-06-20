@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from eval_isolation import WorktreeIsolation
+from eval_isolation import WorktreeIsolation, Neo4jIsolation
 
 
 class TestWorktreeIsolation(unittest.TestCase):
@@ -63,6 +63,62 @@ class TestWorktreeIsolation(unittest.TestCase):
         iso.teardown()
         status = subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(status.stdout.strip(), "")
+
+
+class TestNeo4jIsolation(unittest.TestCase):
+    def _capture_calls(self, mock_run):
+        calls = []
+        def side_effect(cmd, **kwargs):
+            calls.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        mock_run.side_effect = side_effect
+        return calls
+
+    @patch("eval_isolation.subprocess.run")
+    @patch("eval_isolation.find_free_port", return_value=17787)
+    @patch("eval_isolation.tempfile.mkdtemp", return_value="/tmp/fake-data")
+    def test_setup_dumps_loads_and_starts_tmp_instance(self, _mkdtemp, _port, mock_run):
+        calls = self._capture_calls(mock_run)
+        iso = Neo4jIsolation(
+            prod_database="neo4j",
+            neo4j_admin_bin="neo4j-admin",
+            neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687",
+            prod_password="prod-pwd",
+        )
+        creds = iso.setup()
+        # 应先 dump 生产
+        self.assertEqual(calls[0][0], "neo4j-admin")
+        self.assertEqual(calls[0][1], "dump")
+        # 再 load 到临时 data
+        self.assertEqual(calls[1][0], "neo4j-admin")
+        self.assertEqual(calls[1][1], "load")
+        # 临时实例凭证指向随机端口
+        self.assertEqual(creds["NEO4J_URI"], "bolt://localhost:17787")
+        self.assertNotEqual(creds["NEO4J_PASSWORD"], "prod-pwd")
+
+    @patch("eval_isolation.subprocess.run")
+    @patch("eval_isolation.tempfile.mkdtemp", return_value="/tmp/fake-data")
+    def test_teardown_stops_instance_and_cleans_data(self, _mkdtemp, mock_run):
+        calls = self._capture_calls(mock_run)
+        iso = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+        )
+        iso.setup()
+        iso.teardown()
+        # teardown 应调用 neo4j stop
+        stop_cmds = [c for c in calls if c[0] == "neo4j" and "stop" in c]
+        self.assertTrue(len(stop_cmds) > 0)
+
+    @patch("eval_isolation.subprocess.run")
+    def test_teardown_idempotent_without_setup(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        iso = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+        )
+        iso.teardown()  # 未 setup 直接 teardown 不抛异常
 
 
 if __name__ == "__main__":
