@@ -271,7 +271,7 @@ class NovelGraphStore:
             result["errors"].append(str(exc))
         return result
 
-    def update_graph(self, actions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    def update_graph(self, actions: Sequence[Dict[str, Any]], *, tx: Any = None) -> Dict[str, Any]:
         result = {"ok": True, "applied": [], "warnings": [], "errors": []}
         try:
             validation = self.validate_graph_actions(actions)
@@ -279,52 +279,64 @@ class NovelGraphStore:
                 raise ValueError(validation["errors"][0])
             result["warnings"] = list(validation.get("warnings") or [])
             planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
-            for action in planned:
-                op = action["op"]
-                if op == "upsert_node":
-                    if "old" in action or "new" in action:
-                        node = action["node"]
-                        kind = _require_kind(node.get("kind"))
-                        node_id = _require_text(node.get("id"), "node.id")
-                        old = action.get("old", {})
-                        new = action.get("new", {})
-                        conflict_result = self._check_node_conflict(kind, node_id, old, action.get("old_injection_failed", False))
-                        if conflict_result["status"] == "create":
-                            self.upsert_node_from_new(kind, node_id, new)
-                        elif conflict_result["status"] == "update":
-                            self.upsert_node_from_new(kind, node_id, new)
+
+            def _execute_batch(tx: Any) -> None:
+                for action in planned:
+                    op = action["op"]
+                    if op == "upsert_node":
+                        if "old" in action or "new" in action:
+                            node = action["node"]
+                            kind = _require_kind(node.get("kind"))
+                            node_id = _require_text(node.get("id"), "node.id")
+                            old = action.get("old", {})
+                            new = action.get("new", {})
+                            conflict_result = self._check_node_conflict(
+                                kind, node_id, old, action.get("old_injection_failed", False), tx=tx,
+                            )
+                            if conflict_result["status"] == "create":
+                                self.upsert_node_from_new(kind, node_id, new, tx=tx)
+                            elif conflict_result["status"] == "update":
+                                self.upsert_node_from_new(kind, node_id, new, tx=tx)
+                            else:
+                                raise ValueError(conflict_result["error"])
                         else:
-                            raise ValueError(conflict_result["error"])
-                    else:
-                        self.upsert_node(action["node"])
-                    result["applied"].append(self._describe_action(action))
-                elif op == "upsert_relationship":
-                    self.upsert_relationship(
-                        action["from_id"],
-                        action["to_id"],
-                        action["type"],
-                        action.get("properties", {}),
-                    )
-                    result["applied"].append(self._describe_action(action))
-                elif op == "replace_current_state":
-                    self.replace_current_state(action)
-                    result["applied"].append(self._describe_action(action))
-                elif op == "record_belief":
-                    self.record_belief(action)
-                    result["applied"].append(self._describe_action(action))
-                elif op == "record_info_gap":
-                    self.record_info_gap(action)
-                    result["applied"].append(self._describe_action(action))
-                elif op == "link_ledger_ref":
-                    self.link_ledger_ref(action)
-                    result["applied"].append(self._describe_action(action))
+                            self.upsert_node(action["node"], tx=tx)
+                        result["applied"].append(self._describe_action(action))
+                    elif op == "upsert_relationship":
+                        self.upsert_relationship(
+                            action["from_id"],
+                            action["to_id"],
+                            action["type"],
+                            action.get("properties", {}),
+                            tx=tx,
+                        )
+                        result["applied"].append(self._describe_action(action))
+                    elif op == "replace_current_state":
+                        self.replace_current_state(action, tx=tx)
+                        result["applied"].append(self._describe_action(action))
+                    elif op == "record_belief":
+                        self.record_belief(action, tx=tx)
+                        result["applied"].append(self._describe_action(action))
+                    elif op == "record_info_gap":
+                        self.record_info_gap(action, tx=tx)
+                        result["applied"].append(self._describe_action(action))
+                    elif op == "link_ledger_ref":
+                        self.link_ledger_ref(action, tx=tx)
+                        result["applied"].append(self._describe_action(action))
+
+            if tx is not None:
+                _execute_batch(tx)
+            else:
+                session_kwargs = {"database": self.database} if self.database else {}
+                with self.driver.session(**session_kwargs) as session:
+                    session.execute_write(_execute_batch)
         except Exception as exc:
             result["ok"] = False
             result["applied"] = []
             result["errors"].append(str(exc))
         return result
 
-    def upsert_node(self, node: Dict[str, Any]) -> None:
+    def upsert_node(self, node: Dict[str, Any], *, tx: Any = None) -> None:
         kind = _require_kind(node.get("kind"))
         node_id = _require_text(node.get("id"), "node.id")
         props = _node_props(self.project_id, node_id, kind, node)
@@ -338,6 +350,7 @@ class NovelGraphStore:
             RETURN n.uid AS uid
             """,
             {"uid": props["uid"], "props": props},
+            tx=tx,
         )
 
     def _check_node_conflict(
@@ -346,6 +359,8 @@ class NovelGraphStore:
         node_id: str,
         old: Dict[str, Any],
         old_injection_failed: bool = False,
+        *,
+        tx: Any = None,
     ) -> Dict[str, Any]:
         """Check whether an upsert_node with old/new can proceed.
 
@@ -361,6 +376,7 @@ class NovelGraphStore:
         rows = self._run(
             "MATCH (n:GraphNode {uid: $uid}) RETURN n",
             {"uid": uid},
+            tx=tx,
         )
 
         if not rows:
@@ -386,7 +402,7 @@ class NovelGraphStore:
 
         return {"status": "update"}
 
-    def upsert_node_from_new(self, kind: str, node_id: str, new: Dict[str, Any]) -> None:
+    def upsert_node_from_new(self, kind: str, node_id: str, new: Dict[str, Any], *, tx: Any = None) -> None:
         """Write only new properties + identity fields to Neo4j (SET n += $new_props)."""
         props = dict(new)
         props["id"] = node_id
@@ -403,10 +419,11 @@ class NovelGraphStore:
             RETURN n.uid AS uid
             """,
             {"uid": props["uid"], "props": props},
+            tx=tx,
         )
 
     def upsert_relationship(
-        self, from_id: str, to_id: str, rel_type: str, properties: Optional[Dict[str, Any]] = None
+        self, from_id: str, to_id: str, rel_type: str, properties: Optional[Dict[str, Any]] = None, *, tx: Any = None
     ) -> None:
         rel_type = _require_relationship(rel_type)
         props = dict(properties or {})
@@ -421,9 +438,10 @@ class NovelGraphStore:
             RETURN type(r) AS type
             """,
             {"from_uid": self.uid(from_id), "to_uid": self.uid(to_id), "props": props},
+            tx=tx,
         )
 
-    def replace_current_state(self, action: Dict[str, Any]) -> None:
+    def replace_current_state(self, action: Dict[str, Any], *, tx: Any = None) -> None:
         state = dict(action["state"])
         state["kind"] = "State"
         subject_id = _require_text(action.get("subject_id") or state.get("subject_id"), "subject_id")
@@ -450,61 +468,62 @@ class NovelGraphStore:
                 "valid_from_chapter": valid_from_chapter,
                 "valid_from_event": valid_from_event,
             },
+            tx=tx,
         )
-        self.upsert_node(state)
-        self.upsert_relationship(state["id"], subject_id, _state_subject_relationship(subject_kind))
+        self.upsert_node(state, tx=tx)
+        self.upsert_relationship(state["id"], subject_id, _state_subject_relationship(subject_kind), tx=tx)
         if valid_from_event:
-            self.upsert_relationship(valid_from_event, state["id"], "ESTABLISHES")
+            self.upsert_relationship(valid_from_event, state["id"], "ESTABLISHES", tx=tx)
 
-    def record_belief(self, action: Dict[str, Any]) -> None:
+    def record_belief(self, action: Dict[str, Any], *, tx: Any = None) -> None:
         belief = dict(action["belief"])
         belief["kind"] = "Belief"
         holder_id = _require_text(action.get("holder_id") or belief.get("holder_id"), "holder_id")
         belief["holder_id"] = holder_id
         belief.setdefault("is_active", True)
-        self.upsert_node(belief)
-        self.upsert_relationship(holder_id, belief["id"], "BELIEVES")
+        self.upsert_node(belief, tx=tx)
+        self.upsert_relationship(holder_id, belief["id"], "BELIEVES", tx=tx)
         source_event_id = action.get("source_event_id") or belief.get("source_event_id")
         if source_event_id:
-            self.upsert_relationship(belief["id"], source_event_id, "SOURCE_EVENT")
+            self.upsert_relationship(belief["id"], source_event_id, "SOURCE_EVENT", tx=tx)
         for about_id in action.get("about_ids", []):
-            self.upsert_relationship(belief["id"], about_id, "ABOUT")
+            self.upsert_relationship(belief["id"], about_id, "ABOUT", tx=tx)
         if action.get("contradicts_truth_id"):
-            self.upsert_relationship(belief["id"], action["contradicts_truth_id"], "CONTRADICTS")
+            self.upsert_relationship(belief["id"], action["contradicts_truth_id"], "CONTRADICTS", tx=tx)
         if action.get("matches_truth_id"):
-            self.upsert_relationship(belief["id"], action["matches_truth_id"], "MATCHES")
+            self.upsert_relationship(belief["id"], action["matches_truth_id"], "MATCHES", tx=tx)
 
-    def record_info_gap(self, action: Dict[str, Any]) -> None:
+    def record_info_gap(self, action: Dict[str, Any], *, tx: Any = None) -> None:
         info_gap = dict(action["info_gap"])
         info_gap["kind"] = "InfoGap"
-        self.upsert_node(info_gap)
+        self.upsert_node(info_gap, tx=tx)
         gap_id = info_gap["id"]
         for truth_id in action.get("truth_ids", []):
-            self.upsert_relationship(gap_id, truth_id, "HAS_TRUTH")
+            self.upsert_relationship(gap_id, truth_id, "HAS_TRUTH", tx=tx)
         for belief_id in action.get("belief_ids", []):
-            self.upsert_relationship(gap_id, belief_id, "HAS_BELIEF")
+            self.upsert_relationship(gap_id, belief_id, "HAS_BELIEF", tx=tx)
         for character_id in action.get("visible_to", []):
-            self.upsert_relationship(gap_id, character_id, "VISIBLE_TO")
+            self.upsert_relationship(gap_id, character_id, "VISIBLE_TO", tx=tx)
         for character_id in action.get("hidden_from", []):
-            self.upsert_relationship(gap_id, character_id, "HIDDEN_FROM")
+            self.upsert_relationship(gap_id, character_id, "HIDDEN_FROM", tx=tx)
         if action.get("reader_visible"):
-            self.upsert_relationship(gap_id, action["reader_visible"], "VISIBLE_TO_READER")
+            self.upsert_relationship(gap_id, action["reader_visible"], "VISIBLE_TO_READER", tx=tx)
         if action.get("created_by"):
-            self.upsert_relationship(gap_id, action["created_by"], "CREATED_BY")
+            self.upsert_relationship(gap_id, action["created_by"], "CREATED_BY", tx=tx)
         for event_id in action.get("used_by", []):
-            self.upsert_relationship(gap_id, event_id, "USED_BY")
+            self.upsert_relationship(gap_id, event_id, "USED_BY", tx=tx)
         for event_id in action.get("revealed_by", []):
-            self.upsert_relationship(gap_id, event_id, "REVEALED_BY")
+            self.upsert_relationship(gap_id, event_id, "REVEALED_BY", tx=tx)
         if action.get("ledger_id"):
-            self.upsert_relationship(gap_id, action["ledger_id"], "REFS_LEDGER")
+            self.upsert_relationship(gap_id, action["ledger_id"], "REFS_LEDGER", tx=tx)
 
-    def link_ledger_ref(self, action: Dict[str, Any]) -> None:
+    def link_ledger_ref(self, action: Dict[str, Any], *, tx: Any = None) -> None:
         ledger = dict(action["ledger"])
         ledger["kind"] = "LedgerRef"
-        self.upsert_node(ledger)
+        self.upsert_node(ledger, tx=tx)
         if action.get("event_id"):
             relationship = action.get("relationship", "CREATES_LEDGER")
-            self.upsert_relationship(action["event_id"], ledger["id"], relationship)
+            self.upsert_relationship(action["event_id"], ledger["id"], relationship, tx=tx)
 
     def lookup_graph(self, query: Dict[str, Any]) -> Dict[str, Any]:
         """Legacy structured lookup helper; do not expose as a model tool."""
@@ -723,7 +742,15 @@ class NovelGraphStore:
             params,
         )
 
-    def _run(self, cypher: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _run(
+        self,
+        cypher: str,
+        params: Dict[str, Any],
+        tx: Any = None,
+    ) -> List[Dict[str, Any]]:
+        if tx is not None:
+            result = tx.run(cypher, params)
+            return [_json_safe_record(record) for record in result]
         session_kwargs = {"database": self.database} if self.database else {}
         with self.driver.session(**session_kwargs) as session:
             result = session.run(cypher, params)
