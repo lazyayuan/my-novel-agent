@@ -2152,7 +2152,7 @@ class LeadInboxPoller:
             if not self._active.is_set():
                 continue
             try:
-                msgs = self._bus.peek_inbox("lead")
+                msgs = self._bus.peek_inbox("lead_agent")
                 if msgs and len(msgs) > self._last_count:
                     new_count = len(msgs) - self._last_count
                     types = {m.get("type", "message") for m in msgs[self._last_count:]}
@@ -4996,7 +4996,7 @@ def main():
                 if query is None:
                     if lead_poller:
                         lead_poller.inbox_event.clear()
-                    pending = BUS.peek_inbox("lead")
+                    pending = BUS.peek_inbox("lead_agent")
                     if pending:
                         log_event("inbox_wakeup", "repl", {"count": len(pending)})
                         if lead_poller:
@@ -5072,7 +5072,7 @@ def main():
                 # agent_loop, process them immediately without waiting for
                 # user input.
                 while True:
-                    pending = BUS.peek_inbox("lead")
+                    pending = BUS.peek_inbox("lead_agent")
                     if not pending:
                         break
                     log_event("auto_inbox_drain", "repl", {"count": len(pending)})

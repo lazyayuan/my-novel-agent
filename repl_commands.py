@@ -36,7 +36,7 @@ REPL_COMMANDS = [
     ReplCommand("/compact", "手动触发上下文压缩。"),
     ReplCommand("/tasks", "列出任务板全部任务。"),
     ReplCommand("/team", "列出固定队友状态。"),
-    ReplCommand("/inbox", "查看 lead 收件箱。"),
+    ReplCommand("/inbox", "查看 lead_agent 收件箱。"),
     ReplCommand("/chapter_status", "显示章节终稿流程状态。"),
     ReplCommand("/chapter_done CH-### chapters/chapter_N.md", "创建章节终稿审阅任务。", "/chapter_done "),
     ReplCommand("/finalize_apply CH-###", "应用已审阅的章节终稿草案。", "/finalize_apply "),
