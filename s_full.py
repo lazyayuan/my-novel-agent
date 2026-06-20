@@ -299,7 +299,11 @@ def observe_context_actual(agent: str, model_id: str, payload_units: int, usage:
     # Print actual context usage after API response.
     _ctx_request_count += 1
     if _ctx_request_count % _CTX_PRINT_INTERVAL == 0:
-        actual_input = int(usage.get("input_tokens") or 0)
+        actual_input = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+        )
         if isinstance(window, int) and window > 0 and actual_input > 0:
             actual_pct = float(actual_input) / float(window) * 100.0
             safe_print_text(_compact_ctx_line(agent, actual_pct, actual_input, window))
@@ -968,12 +972,23 @@ def run_bash(command: str) -> str:
     except subprocess.TimeoutExpired:
         return "Error: Timeout (120s)"
 
-def run_read(path: str, limit: int = None) -> str:
+def run_read(path: str, limit: int = None, start_line: int = None, end_line: int = None) -> str:
     try:
         validated = validate_file_source_path(WORKDIR, "read_file", path)
         lines = validated.path.read_text(encoding="utf-8").splitlines()
+        total = len(lines)
+        # start_line / end_line: 1-based, inclusive
+        if start_line or end_line:
+            s = max(1, start_line or 1) - 1  # convert to 0-based
+            e = min(total, end_line or total)  # end_line is inclusive, slice is exclusive
+            if s >= total:
+                return f"Error: start_line ({start_line}) exceeds total lines ({total})"
+            if e < s:
+                return f"Error: end_line ({end_line}) < start_line ({start_line})"
+            selected = lines[s:e]
+            return "\n".join(selected)[:50000]
         if limit and limit < len(lines):
-            lines = lines[:limit] + [f"... ({len(lines) - limit} more)"]
+            lines = lines[:limit] + [f"... ({len(lines) - limit} more lines; use start_line/end_line to read a specific range)"]
         return "\n".join(lines)[:50000]
     except Exception as e:
         return f"Error: {e}"
@@ -1242,10 +1257,15 @@ def _subagent_tool_schema(name: str) -> dict:
     if name == "read_file":
         return {
             "name": "read_file",
-            "description": "Read file.",
+            "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。",
             "input_schema": {
                 "type": "object",
-                "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}},
+                "properties": {
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer", "description": "最大返回行数（从头截断）。建议改用 start_line/end_line。"},
+                    "start_line": {"type": "integer", "description": "起始行号（1-based，含）。"},
+                    "end_line": {"type": "integer", "description": "终止行号（1-based，含）。"},
+                },
                 "required": ["path"],
             },
         }
@@ -1414,7 +1434,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
 
     sub_handlers = {
         "bash": lambda **kw: run_bash(kw["command"]),
-        "read_file": lambda **kw: run_read(kw["path"], kw.get("limit")),
+        "read_file": lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
@@ -3276,9 +3296,24 @@ def _handle_read_inbox() -> str:
     return json.dumps({"messages": []}, indent=2, ensure_ascii=False)
 
 
+def _task_create_with_guard(**kw):
+    """task_create with chapter_id finalization guard."""
+    chapter_id = kw.get("chapter_id", "")
+    plan = FINALIZATION.load_plan()
+    has_pending = FINALIZATION.has_pending_actions()
+    if has_pending and plan and plan.get("chapter_id") != chapter_id:
+        return json.dumps(
+            {"error": f"当前 {plan['chapter_id']} 的 finalization 未完成，请先提醒用户审核再开始创作新章节"},
+            ensure_ascii=False,
+        )
+    if not has_pending:
+        FINALIZATION.update_chapter_id(chapter_id)
+    return TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner"), kw.get("blocked_by"))
+
+
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
-    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
+    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
     "write_file":       lambda **kw: run_write(kw["path"], kw["content"]),
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True)),
@@ -3310,14 +3345,14 @@ TOOL_HANDLERS = {
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
-    "task_create":      lambda **kw: TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner"), kw.get("blocked_by")),
+    "task_create":      _task_create_with_guard,
     "task_get":         lambda **kw: TASK_MGR.get(kw["task_id"]),
     "task_update":      lambda **kw: TASK_MGR.update(kw["task_id"], kw.get("status"), kw.get("add_blocked_by"), kw.get("remove_blocked_by")),
     "task_list":        lambda **kw: TASK_MGR.list_all(),
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: (
-        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], kw.get("timeout", 360)), ensure_ascii=False)
+        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], 360), ensure_ascii=False)
         if kw.get("blocking")
         else BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message"))
     ),
@@ -3332,10 +3367,12 @@ TOOL_HANDLERS = {
 TOOLS = [
     {"name": "bash", "description": "执行 shell 命令。",
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-    {"name": "read_file", "description": "读取文件内容。",
+    {"name": "read_file", "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。对已知行号的内容，也可用 bash 的 sed -n '起始,终止p' 命令替代。",
      "input_schema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
-         "limit": {"type": "integer", "description": "可选最大返回字符数，省略则读取全文。", "minimum": 1}
+         "limit": {"type": "integer", "description": "最大返回行数（从头截断），省略则读取全文。建议改用 start_line/end_line 精确指定范围。", "minimum": 1},
+         "start_line": {"type": "integer", "description": "起始行号（1-based，含）。配合 end_line 使用可只读取文件的指定区间。", "minimum": 1},
+         "end_line": {"type": "integer", "description": "终止行号（1-based，含）。配合 start_line 使用。", "minimum": 1},
      }, "required": ["path"]}},
     {"name": "write_file", "description": "写入文件内容（覆盖）。",
      "input_schema": {"type": "object", "properties": {
@@ -3414,13 +3451,14 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
     {"name": "check_background", "description": "查询后台任务状态。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
-    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。",
+    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。chapter_id 为必填，传入当前创作的章节 ID（如 CH-003）。",
      "input_schema": {"type": "object", "properties": {
          "subject": {"type": "string", "description": "简短任务标题。"},
          "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
          "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/graph_agent。"},
-         "blocked_by": {"type": "array", "description": "前置依赖任务 ID 列表。这些任务完成后，本任务才会解除阻塞。", "items": {"type": "integer"}}
-     }, "required": ["subject", "context"]}},
+         "blocked_by": {"type": "array", "description": "前置依赖任务 ID 列表。这些任务完成后，本任务才会解除阻塞。", "items": {"type": "integer"}},
+         "chapter_id": {"type": "string", "description": "当前创作的章节 ID（如 CH-003）。必填。"}
+     }, "required": ["subject", "context", "chapter_id"]}},
     {"name": "task_get", "description": "按 ID 获取任务详情。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "task_create 返回的任务 ID。", "minimum": 1}}, "required": ["task_id"]}},
     {"name": "task_update", "description": "更新任务状态或依赖。",
@@ -3441,8 +3479,7 @@ TOOLS = [
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
          "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
-         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。", "default": False},
-         "timeout": {"type": "integer", "description": "blocking=true 时的超时秒数，默认 60。", "default": 60}
+         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
@@ -3460,7 +3497,12 @@ TOOLS = [
 
 TOOL_META = {
     "read_file": {
-        "formatter": lambda kwargs: f"读取 {os.path.basename(kwargs.get('path', ''))}",
+        "formatter": lambda kwargs: (
+            f"读取 {kwargs.get('path', '')}"
+            + (f" (lines {kwargs.get('start_line', '')}-{kwargs.get('end_line', '')})"
+                if kwargs.get("start_line") or kwargs.get("end_line")
+                else f" (limit {kwargs['limit']} lines)" if kwargs.get("limit") else "")
+        ),
     },
     "write_file": {
         "formatter": lambda kwargs: f"写入 {os.path.basename(kwargs.get('path', ''))}",
@@ -5047,8 +5089,37 @@ def _replay_history(history: list) -> None:
                 print_formatted_text(ANSI(f"[36m{content}[0m"))
 
 
+def _check_graph_connectivity() -> dict:
+    """启动时探测 Neo4j 图谱连接，返回状态字典（不阻塞启动）。"""
+    try:
+        store = NovelGraphStore.from_env()
+    except Exception as exc:
+        return {"ok": False, "error": f"创建连接失败: {exc}"}
+    try:
+        store.driver.verify_connectivity()
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": f"连接不通: {exc}"}
+    finally:
+        store.close()
+
+
 def main():
     _start_repl_session()
+
+    # ── 启动时探测 Neo4j 连接 ──
+    graph_status = _check_graph_connectivity()
+    if graph_status["ok"]:
+        safe_print_text("\033[32m[graph] Neo4j 图谱连接正常 ✓\033[0m")
+        log_event("graph_connectivity_check", "startup", {"ok": True})
+    else:
+        safe_print_text(
+            f"\033[33m[graph] ⚠ Neo4j 图谱连接失败: {graph_status.get('error', '未知错误')}\033[0m\n"
+            "  图谱相关功能（update_graph / graph_read_cypher / 章节终稿落盘）将不可用。\n"
+            "  请检查 NEO4J_URI / NEO4J_PASSWORD 环境变量或确认 Neo4j 服务已启动。\n"
+        )
+        log_event("graph_connectivity_check", "startup", {"ok": False, "error": graph_status.get("error")})
+
     stale_ids = TASK_MGR.reset_stale_tasks()
     if stale_ids:
         safe_print_text(f"[team] 已重置中断任务: {', '.join('#' + tid for tid in stale_ids)}")

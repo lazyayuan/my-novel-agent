@@ -129,7 +129,7 @@ class LeadToolWiringTests(unittest.TestCase):
             "resolve_character_ids": ["names"],
             "get_character_cards": ["character_ids"],
             "ask_user": ["question", "context", "options"],
-            "task_create": ["subject", "context", "owner"],
+            "task_create": ["subject", "context", "owner", "chapter_id"],
             "task_get": ["task_id"],
             "task_update": ["task_id", "status", "add_blocked_by", "remove_blocked_by"],
             "send_message": ["to", "content", "msg_type"],
@@ -148,6 +148,25 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn("from file_source_rules import validate_file_source_path", source)
         self.assertIn('validate_file_source_path(WORKDIR, "read_file", path)', source)
         self.assertIn('validate_file_source_path(WORKDIR, "write_file", path)', source)
+
+    def test_task_create_schema_requires_chapter_id(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        tools_block = source.split("TOOLS = [", 1)[1].split("def tool_schemas_by_name", 1)[0]
+        task_create_block = tools_block.split('{"name": "task_create"', 1)[1].split(
+            '\n    {"name": "', 1
+        )[0]
+        self.assertIn('"chapter_id"', task_create_block)
+        self.assertIn('"required": ["subject", "context", "chapter_id"]', task_create_block)
+
+    def test_task_create_handler_uses_guard_function(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        self.assertIn("def _task_create_with_guard(**kw):", source)
+        self.assertIn('"task_create":      _task_create_with_guard', source)
+        self.assertNotIn('"task_create":      lambda', source)
 
     def test_chapter_done_creates_graph_agent_task_instead_of_finalize_agent(self):
         root = Path(__file__).resolve().parents[1]
