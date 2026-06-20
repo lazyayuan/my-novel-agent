@@ -2036,7 +2036,7 @@ class BackgroundManager:
 
 
 # === SECTION: messaging (s09) ===
-_INBOX_ALIASES = {"lead_agent": "lead"}
+_INBOX_ALIASES = {"lead": "lead_agent"}
 
 class MessageBus:
     def __init__(self):
@@ -2316,7 +2316,7 @@ class TeammateManager:
         # 1. 向所有在运行的 fixed teammate 发送 shutdown_request
         for name in fixed_teammate_names():
             if self._is_thread_running(name):
-                self.bus.send("lead", name, "Session restart — clearing history.", "shutdown_request")
+                self.bus.send("lead_agent", name, "Session restart — clearing history.", "shutdown_request")
                 shutdown_names.append(name)
 
         # 2. 等待线程退出（最多 10 秒）
@@ -2400,7 +2400,7 @@ class TeammateManager:
             # 自动向 lead 播报队友 todo 进度
             try:
                 progress = TODO.render()
-                self.bus.send(name, "lead", f"[todo 进度]\n{progress}", msg_type="todo_progress")
+                self.bus.send(name, "lead_agent", f"[todo 进度]\n{progress}", msg_type="todo_progress")
             except Exception:
                 pass  # 播报失败不影响正常流程
             return str(result)
@@ -3198,7 +3198,7 @@ def _submit_pending_answer(answer: str, *, question_id: str = "", source: str = 
 def handle_shutdown_request(teammate: str) -> str:
     req_id = str(uuid.uuid4())[:8]
     shutdown_requests[req_id] = {"target": teammate, "status": "pending"}
-    BUS.send("lead", teammate, "Please shut down.", "shutdown_request", {"request_id": req_id})
+    BUS.send("lead_agent", teammate, "Please shut down.", "shutdown_request", {"request_id": req_id})
     return f"Shutdown request {req_id} sent to '{teammate}'"
 
 # === SECTION: plan_approval (s10) ===
@@ -3206,7 +3206,7 @@ def handle_plan_review(request_id: str, approve: bool, feedback: str = "") -> st
     req = plan_requests.get(request_id)
     if not req: return f"Error: Unknown plan request_id '{request_id}'"
     req["status"] = "approved" if approve else "rejected"
-    BUS.send("lead", req["from"], feedback, "plan_approval_response",
+    BUS.send("lead_agent", req["from"], feedback, "plan_approval_response",
              {"request_id": request_id, "approve": approve, "feedback": feedback})
     return f"Plan {req['status']} for '{req['from']}'"
 
@@ -3243,7 +3243,7 @@ def _normalize_tool_input(tool_input: dict, tool_schema: dict) -> dict:
 
 def _handle_read_inbox() -> str:
     """read_inbox handler: return messages immediately, no blocking."""
-    msgs = BUS.read_inbox("lead")
+    msgs = BUS.read_inbox("lead_agent")
     if msgs:
         return json.dumps(msgs, indent=2, ensure_ascii=False)
     return json.dumps({"messages": []}, indent=2, ensure_ascii=False)
@@ -3305,12 +3305,12 @@ TOOL_HANDLERS = {
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
     "send_message":     lambda **kw: (
-        json.dumps(BUS.send_blocking("lead", kw["to"], kw["content"], 360), ensure_ascii=False)
+        json.dumps(BUS.send_blocking("lead_agent", kw["to"], kw["content"], 360), ensure_ascii=False)
         if kw.get("blocking")
-        else BUS.send("lead", kw["to"], kw["content"], kw.get("msg_type", "message"))
+        else BUS.send("lead_agent", kw["to"], kw["content"], kw.get("msg_type", "message"))
     ),
     "read_inbox":       lambda **kw: _handle_read_inbox(),
-    "broadcast":        lambda **kw: BUS.broadcast("lead", kw["content"], TEAM.member_names()),
+    "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead does not idle.",
@@ -3434,7 +3434,7 @@ TOOLS = [
          "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
          "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
      }, "required": ["to", "content"]}},
-    {"name": "read_inbox", "description": "读取并清空 lead 的收件箱。",
+    {"name": "read_inbox", "description": "读取并清空 lead_agent 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "broadcast", "description": "向所有队友广播消息。",
      "input_schema": {"type": "object", "properties": {"content": {"type": "string", "description": "广播内容。"}}, "required": ["content"]}},
@@ -4055,7 +4055,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "",
             )
         # s10: check lead inbox
-        inbox = BUS.read_inbox("lead")
+        inbox = BUS.read_inbox("lead_agent")
         if inbox:
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2, ensure_ascii=False)}</inbox>"})
             log_event("agent_inbox_messages", "lead_loop", {"agent_name": "lead", "count": len(inbox), "messages": inbox})
@@ -4799,7 +4799,7 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
         log_event("repl_command", "repl", {"command": "/team", "output": team_output})
         return "continue"
     if cmd == "/inbox":
-        inbox_output = json.dumps(BUS.read_inbox("lead"), indent=2, ensure_ascii=False)
+        inbox_output = json.dumps(BUS.read_inbox("lead_agent"), indent=2, ensure_ascii=False)
         print(inbox_output)
         log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
         return "continue"

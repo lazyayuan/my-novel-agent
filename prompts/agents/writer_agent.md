@@ -47,5 +47,5 @@ dynamic:
 13. 用 `write_file` 写入 `planning/finalizations/CH-###/card_actions.json`。
 
 ### 通知 Lead
-14. 用 `send_message` 通知 lead：ledger + card 草案已完成，需 graph draft。
+14. 用 `send_message` 通知 lead_agent：ledger + card 草案已完成，需 graph draft。
 15. 更新你自己拥有的任务，然后 `idle`。

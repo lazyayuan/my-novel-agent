@@ -58,7 +58,7 @@ You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.
 ```
 
 6. **更新任务状态**为已完成。
-7. **发送消息给 lead**，汇报结果。
+7. **发送消息给 lead_agent**，汇报结果。
 
 ## 图谱查询纪律
 
