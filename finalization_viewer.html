@@ -1778,8 +1778,13 @@ async function readActionFile(domain) {
 async function writeActionFile(domain, data) {
   const handle = await getActionFileHandle(domain);
   if (!handle) return null;
+  // Only persist essential fields; strip stale metadata (summary, warnings, validation, etc.)
+  const clean = { actions: data.actions || [] };
+  if (data.chapter_id) clean.chapter_id = data.chapter_id;
+  if (data.schema_version) clean.schema_version = data.schema_version;
+  if (data.domain) clean.domain = data.domain;
   const writable = await handle.createWritable();
-  await writable.write(JSON.stringify(data, null, 2));
+  await writable.write(JSON.stringify(clean, null, 2));
   await writable.close();
 }
 
