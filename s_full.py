@@ -21,7 +21,6 @@ from character_cards import get_character_cards as build_character_cards
 from character_cards import resolve_character_ids as build_character_id_resolution
 from character_cards import update_character_cards as apply_character_card_updates
 from character_cards import validate_character_card_updates as preview_character_card_updates
-from chapter_finalization import build_finalization_task_request
 from chapter_finalization import ChapterFinalizationError
 from chapter_finalization import ChapterFinalizationManager
 from context_compaction import CompactionDecision
@@ -1154,55 +1153,6 @@ def apply_graph_actions(actions: list) -> dict:
     return with_graph_store(work)
 
 
-def create_chapter_finalization_task(chapter_id: str, chapter_path: str) -> dict:
-    reference = FINALIZATION.chapter_reference(chapter_id, chapter_path)
-    task_request = build_finalization_task_request(reference["chapter_id"], reference["chapter_path"])
-    task = json.loads(
-        TASK_MGR.create(
-            task_request["subject"],
-            task_request["context"],
-            task_request["owner"],
-        )
-    )
-    log_event(
-        "chapter_finalization_task_created",
-        "chapter_finalization",
-        {
-            "command": "/chapter_done",
-            "chapter_id": reference["chapter_id"],
-            "chapter_path": reference["chapter_path"],
-            "chapter_hash": reference["chapter_hash"],
-            "task_id": task.get("id"),
-            "owner": task.get("owner"),
-        },
-    )
-    return {
-        "chapter_id": reference["chapter_id"],
-        "chapter_path": reference["chapter_path"],
-        "chapter_hash": reference["chapter_hash"],
-        "task": task,
-    }
-
-
-def summarize_finalization_result(result: dict) -> str:
-    plan = result.get("plan", result)
-    chapter_id = plan.get("chapter_id", "?")
-    status = plan.get("status", "?")
-    ledger_status = plan.get("ledger_status", "?")
-    card_status = plan.get("card_status", "?")
-    graph_status = plan.get("graph_status", "?")
-    lines = [
-        f"{chapter_id} finalization status: {status}",
-        f"ledger={ledger_status}, cards={card_status}, graph={graph_status}",
-    ]
-    errors = result.get("errors") or plan.get("errors") or []
-    if errors:
-        lines.append("Errors:")
-        lines.extend(f"- {error}" for error in errors)
-    if plan.get("warnings"):
-        lines.append("Warnings:")
-        lines.extend(f"- {warning}" for warning in plan["warnings"][-5:])
-    return "\n".join(lines)
 
 
 # === SECTION: todos (s03) ===
@@ -4870,129 +4820,32 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
 
 
 def _handle_repl_finalization_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/chapter_status":
-        status_output = FINALIZATION.render_status()
-        safe_print_text(status_output)
-        log_event("repl_command", "chapter_finalization", {"command": "/chapter_status", "output": status_output})
-        return "continue"
-    if cmd.startswith("/chapter_done"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            print("Usage: /chapter_done CH-### chapters/chapter_N.md")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": "invalid_usage"})
-            return "continue"
-        try:
-            result = create_chapter_finalization_task(parts[1], parts[2])
-            task = result["task"]
-            owner = task.get("owner", "")
-            if owner != "graph_agent":
-                safe_print_text(f"Warning: expected task owner graph_agent, got {owner}")
-            safe_print_text(
-                f"Finalization task created: #{task['id']} @graph_agent\n"
-                f"chapter={result['chapter_id']} path={result['chapter_path']}\n"
-                f"Wait for graph_agent to write planning/finalizations/{result['chapter_id']}/finalization.json, "
-                f"review it, then run /finalize_apply {result['chapter_id']}."
-            )
-            log_event(
-                "repl_command",
-                "chapter_finalization",
-                {
-                    "command": "/chapter_done",
-                    "chapter_id": result.get("chapter_id"),
-                    "chapter_path": result.get("chapter_path"),
-                    "task_id": task.get("id"),
-                    "owner": task.get("owner"),
-                },
-            )
-        except ChapterFinalizationError as e:
-            safe_print_text(f"Finalization error: {e}")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
-        except Exception as e:
-            safe_print_text(f"Finalization error: {e}")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/chapter_done", "error": str(e)})
-        return "continue"
-    if cmd.startswith("/finalize_apply"):
-        parts = cmd.split(maxsplit=1)
-        if len(parts) != 2:
-            print("Usage: /finalize_apply CH-###")
+    if cmd == "/finalize_apply" or cmd.startswith("/finalize_apply "):
+        parts = cmd.split()
+        if len(parts) != 1:
+            print("Usage: /finalize_apply")
             log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_apply", "error": "invalid_usage"})
             return "continue"
-        result = FINALIZATION.apply_chapter(
-            parts[1],
-            ledger_apply=lambda chapter_id, actions: apply_ledger_updates(LEDGER_ROOT, chapter_id, actions),
-            card_apply=lambda chapter_id, actions: apply_character_card_updates(WORKDIR, chapter_id, actions),
-            graph_apply=apply_graph_actions,
-        )
-        safe_print_text(summarize_finalization_result(result))
-        plan = result.get("plan", {})
-        log_event(
-            "repl_command",
-            "chapter_finalization",
-            {
-                "command": "/finalize_apply",
-                "chapter_id": plan.get("chapter_id", parts[1]),
-                "ok": result.get("ok"),
-                "status": plan.get("status"),
-                "ledger_status": plan.get("ledger_status"),
-                "card_status": plan.get("card_status"),
-                "graph_status": plan.get("graph_status"),
-                "warnings": plan.get("warnings", []),
-                "errors": result.get("errors") or plan.get("errors") or [],
-            },
-        )
-        return "continue"
-    if cmd.startswith("/finalize_retry_graph"):
-        parts = cmd.split(maxsplit=1)
-        if len(parts) != 2:
-            print("Usage: /finalize_retry_graph CH-###")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_retry_graph", "error": "invalid_usage"})
+        if not FINALIZATION.has_pending_actions():
+            safe_print_text("无待落盘内容")
             return "continue"
-        result = FINALIZATION.retry_graph(parts[1], graph_apply=apply_graph_actions)
-        safe_print_text(summarize_finalization_result(result))
-        plan = result.get("plan", {})
-        log_event(
-            "repl_command",
-            "chapter_finalization",
-            {
-                "command": "/finalize_retry_graph",
-                "chapter_id": plan.get("chapter_id", parts[1]),
-                "ok": result.get("ok"),
-                "status": plan.get("status"),
-                "ledger_status": plan.get("ledger_status"),
-                "card_status": plan.get("card_status"),
-                "graph_status": plan.get("graph_status"),
-                "warnings": plan.get("warnings", []),
-                "errors": result.get("errors") or plan.get("errors") or [],
-            },
-        )
-        return "continue"
-    if cmd.startswith("/finalize_skip"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            print("Usage: /finalize_skip CH-### <reason>")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": "invalid_usage"})
-            return "continue"
-        try:
-            plan = FINALIZATION.skip_chapter(parts[1], parts[2])
-            safe_print_text(f"{plan['chapter_id']} finalization skipped: {plan['skip_reason']}")
-            log_event(
-                "repl_command",
-                "chapter_finalization",
-                {
-                    "command": "/finalize_skip",
-                    "chapter_id": plan.get("chapter_id"),
-                    "status": plan.get("status"),
-                    "ledger_status": plan.get("ledger_status"),
-                    "card_status": plan.get("card_status"),
-                    "graph_status": plan.get("graph_status"),
-                    "skip_reason": plan.get("skip_reason"),
-                    "warnings": plan.get("warnings", []),
-                    "errors": plan.get("errors", []),
-                },
-            )
-        except ChapterFinalizationError as e:
-            safe_print_text(f"Finalization error: {e}")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_skip", "error": str(e)})
+        plan = FINALIZATION.load_plan()
+        chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
+        ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
+        card_apply = lambda cid, ops: apply_character_card_updates(WORKDIR, cid, ops)
+        results = {}
+        for domain in ("ledger", "cards", "graph"):
+            r = FINALIZATION.apply_all(domain, ledger_apply=ledger_apply, card_apply=card_apply, graph_apply=apply_graph_actions)
+            results[domain] = r
+        FINALIZATION.clear_all()
+        lines = []
+        for domain, r in results.items():
+            status = "ok" if r["ok"] else "failed"
+            lines.append(f"  {domain}: {status} (applied={len(r.get('applied', []))}, errors={len(r.get('errors', []))})")
+            for err in r.get("errors", []):
+                lines.append(f"    - {err}")
+        safe_print_text("finalize_apply 结果:\n" + "\n".join(lines))
+        log_event("finalize_apply", "chapter_finalization", {"chapter_id": chapter_id, "results": {k: {"ok": v["ok"]} for k, v in results.items()}})
         return "continue"
     return None
 
@@ -5204,16 +5057,6 @@ def main():
                     break
                 if command_action == "continue":
                     continue
-                guard_message = FINALIZATION.guard_query(query)
-                if guard_message:
-                    safe_print_text(guard_message)
-                    log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "blocked", "message": guard_message})
-                    continue
-                log_event("next_chapter_guard", "chapter_finalization", {"query": query, "status": "allowed"})
-                graph_pending_notice = FINALIZATION.graph_pending_notice(query)
-                if graph_pending_notice:
-                    safe_print_text(graph_pending_notice)
-                    log_event("graph_pending_notice", "chapter_finalization", {"query": query, "message": graph_pending_notice})
                 _sync_openviking_message("user", query)
                 history_len_before = len(history)
                 history.append({"role": "user", "content": query})

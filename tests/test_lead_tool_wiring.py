@@ -168,18 +168,19 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('"task_create":      _task_create_with_guard', source)
         self.assertNotIn('"task_create":      lambda', source)
 
-    def test_chapter_done_creates_graph_agent_task_instead_of_finalize_agent(self):
+    def test_finalize_apply_only_no_chapter_done(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
         finalization_block = source.split("def _handle_repl_finalization_commands", 1)[1].split("def _dispatch_repl_command", 1)[0]
-        self.assertIn('if cmd.startswith("/chapter_done")', finalization_block)
-        self.assertIn("create_chapter_finalization_task", finalization_block)
-        self.assertNotIn("FINALIZATION.draft_chapter", finalization_block)
-        self.assertNotIn("run_chapter_finalizer", finalization_block)
-        self.assertNotIn("run_chapter_finalization_graph_context", finalization_block)
-        self.assertNotIn('"finalize_agent"', finalization_block)
-        self.assertIn('"graph_agent"', finalization_block)
+        self.assertNotIn('/chapter_done', finalization_block)
+        self.assertNotIn("create_chapter_finalization_task", finalization_block)
+        self.assertNotIn("finalize_retry_graph", finalization_block)
+        self.assertNotIn("finalize_skip", finalization_block)
+        self.assertIn('"/finalize_apply"', finalization_block)
+        self.assertIn("apply_all", finalization_block)
+        self.assertIn("apply_graph_actions", finalization_block)
+        self.assertIn("clear_all", finalization_block)
 
 
 
