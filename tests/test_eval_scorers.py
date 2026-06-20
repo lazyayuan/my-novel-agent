@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_scorers import ArtifactScorer, ArtifactReport, EfficiencyScorer
+from eval_scorers import ArtifactScorer, ArtifactReport, EfficiencyScorer, BaselineScorer
 from eval_trace import TraceSession, TraceRequest, TraceResponse
 
 
@@ -161,6 +161,41 @@ class TestRawCypherDetection(unittest.TestCase):
         scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
         report = scorer.score(session)
         self.assertTrue(report.checks["H5"])
+
+
+class TestBaselineScorer(unittest.TestCase):
+    def _session_with_tool_names(self, tool_names):
+        s = TraceSession(session_id="s", model="m")
+        reqs = []
+        for i, tn in enumerate(tool_names):
+            reqs.append(TraceRequest(
+                request_id=f"r{i}", agent="lead", model="m", system_prompt="", tools=[],
+                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": tn, "input": {}}]}],
+                metadata={},
+            ))
+        s.requests = reqs
+        return s
+
+    def test_missing_required_tool_step_deducts(self):
+        # 基线要求终稿 task_create，本次没调用
+        session = self._session_with_tool_names(["send_message", "peek_inbox"])
+        scorer = BaselineScorer(
+            baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000},
+            required_tool_steps=["task_create"],
+        )
+        report = scorer.score(session)
+        self.assertFalse(report.checks["baseline_task_create"])
+        self.assertEqual(report.score, 90)
+
+    def test_all_required_steps_present_no_deduction(self):
+        session = self._session_with_tool_names(["send_message", "task_create", "update_graph"])
+        scorer = BaselineScorer(
+            baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000},
+            required_tool_steps=["task_create"],
+        )
+        report = scorer.score(session)
+        self.assertTrue(report.checks["baseline_task_create"])
+        self.assertEqual(report.score, 100)
 
 
 if __name__ == "__main__":

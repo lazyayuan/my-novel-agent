@@ -173,3 +173,46 @@ class EfficiencyScorer:
         self._check_duration_overage(metrics, report)
         self._check_raw_cypher(session, report)
         return report
+
+
+@dataclass
+class BaselineReport:
+    score: int = 100
+    deductions: List[Dict[str, Any]] = field(default_factory=list)
+    checks: Dict[str, bool] = field(default_factory=dict)
+
+    def _deduct(self, check_key: str, passed: bool, amount: int, reason: str):
+        self.checks[check_key] = passed
+        if not passed:
+            self.score = max(0, self.score - amount)
+            self.deductions.append({"check": check_key, "amount": amount, "reason": reason})
+
+
+class BaselineScorer:
+    """基线对比：关键步骤缺失检查（MVP 不做 LCS 步骤对齐）。"""
+
+    def __init__(self, baseline_metrics: Dict[str, Any], required_tool_steps: List[str], thresholds: Dict[str, int] = None):
+        self.baseline = baseline_metrics
+        self.required_tool_steps = required_tool_steps
+        self.thresholds = thresholds or {}
+
+    def _collect_tool_names(self, session) -> set:
+        names = set()
+        for req in session.requests:
+            for msg in req.messages:
+                content = msg.get("content")
+                if not isinstance(content, list):
+                    continue
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        names.add(block.get("name"))
+        return names
+
+    def score(self, session) -> BaselineReport:
+        report = BaselineReport()
+        called = self._collect_tool_names(session)
+        per_missing = self.thresholds.get("missing_step", 10)
+        for step in self.required_tool_steps:
+            present = step in called
+            report._deduct(f"baseline_{step}", present, per_missing, f"关键步骤 {step} 缺失")
+        return report
