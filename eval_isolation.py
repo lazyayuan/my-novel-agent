@@ -36,7 +36,16 @@ class WorktreeIsolation:
         if result.returncode != 0:
             raise RuntimeError(f"git worktree add failed: {result.stderr}")
         self._patch_env()
+        self._copy_uncommitted_work()
         return self._worktree_path
+
+    def _copy_uncommitted_work(self):
+        """复制未提交的工作产物（章节、账本、角色卡、规划）到 worktree。"""
+        for dirname in ("chapters", "ledgers", "characters", "planning"):
+            src = self.repo_root / dirname
+            if src.exists():
+                dst = self._worktree_path / dirname
+                shutil.copytree(src, dst, dirs_exist_ok=True)
 
     def _patch_env(self):
         env_path = self._worktree_path / ".env"
