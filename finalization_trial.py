@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
 from novel_ledgers import (
-    LedgerRecord,
     _check_ledger_conflict,
     locate_ledger,
     parse_chapter_id,
