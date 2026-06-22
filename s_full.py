@@ -30,7 +30,7 @@ from context_compaction import rule_compact_messages
 from context_compaction import shrink_summary_delta
 from context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
-from file_source_rules import validate_file_source_path
+from permissions import PermissionResult, check_permission, load_permissions
 
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief
@@ -81,6 +81,10 @@ if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
 WORKDIR = Path.cwd()
+PERMISSIONS_CONFIG = load_permissions(WORKDIR)
+
+_READ_DENY_DEFAULT = "没有权限读取该文件"
+_WRITE_DENY_DEFAULT = "没有权限写入该文件"
 ACTIVE_GRAPH_PROJECT_ID = apply_active_novel_graph_project(
     WORKDIR,
     env=os.environ,
@@ -971,10 +975,17 @@ def run_bash(command: str) -> str:
     except subprocess.TimeoutExpired:
         return "Error: Timeout (120s)"
 
-def run_read(path: str, limit: int = None, start_line: int = None, end_line: int = None) -> str:
+def run_read(path: str, limit: int = None, start_line: int = None, end_line: int = None, role: str = "lead") -> str:
     try:
-        validated = validate_file_source_path(WORKDIR, "read_file", path)
-        lines = validated.path.read_text(encoding="utf-8").splitlines()
+        target = safe_path(path)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    result = check_permission(PERMISSIONS_CONFIG, role, "read", target, WORKDIR)
+    if not result.allowed:
+        return f"Error: {result.reason or _READ_DENY_DEFAULT}"
+    try:
+        fp = target
+        lines = fp.read_text(encoding="utf-8").splitlines()
         total = len(lines)
         # start_line / end_line: 1-based, inclusive
         if start_line or end_line:
@@ -992,10 +1003,16 @@ def run_read(path: str, limit: int = None, start_line: int = None, end_line: int
     except Exception as e:
         return f"Error: {e}"
 
-def run_write(path: str, content: str) -> str:
+def run_write(path: str, content: str, role: str = "lead") -> str:
     try:
-        validated = validate_file_source_path(WORKDIR, "write_file", path)
-        fp = validated.path
+        target = safe_path(path)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
+    if not result.allowed:
+        return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
+    try:
+        fp = target
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
         return f"Wrote {len(content)} bytes to {path}"
@@ -1003,10 +1020,16 @@ def run_write(path: str, content: str) -> str:
         return f"Error: {e}"
 
 def run_edit(path: str, old_string: str, new_string: str,
-             replace_all: bool = False) -> str:
+             replace_all: bool = False, role: str = "lead") -> str:
     try:
-        validated = validate_file_source_path(WORKDIR, "edit_file", path)
-        fp = validated.path
+        target = safe_path(path)
+    except ValueError as exc:
+        return f"Error: {exc}"
+    result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
+    if not result.allowed:
+        return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
+    try:
+        fp = target
         if not fp.exists():
             return f"Error: File not found: {path}"
         c = fp.read_text(encoding="utf-8")

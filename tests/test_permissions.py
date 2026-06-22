@@ -1,7 +1,11 @@
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from permissions import (
     _match_prefix, _match_glob, _match_exact, _classify_and_match,
@@ -286,3 +290,52 @@ class RepoConfigTests(unittest.TestCase):
 
         # lead 显式空配置存在
         self.assertIn("lead", cfg.roles)
+
+
+class RunFunctionPermissionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        _write_config(self.root, _SAMPLE_CONFIG)
+        # 切换 WORKDIR 到临时根并重载配置
+        import s_full
+        self._orig_workdir = s_full.WORKDIR
+        self._orig_cfg = getattr(s_full, "PERMISSIONS_CONFIG", None)
+        s_full.WORKDIR = self.root
+        s_full.PERMISSIONS_CONFIG = load_permissions(self.root)
+
+    def tearDown(self):
+        import s_full
+        s_full.WORKDIR = self._orig_workdir
+        if self._orig_cfg is not None:
+            s_full.PERMISSIONS_CONFIG = self._orig_cfg
+
+    def test_run_read_denied_with_reason(self):
+        import s_full
+        out = s_full.run_read("planning/outlines/global.md", role="writer_agent")
+        self.assertIn("大纲已在系统提示中", out)
+
+    def test_run_read_denied_default_message(self):
+        import s_full
+        out = s_full.run_read("secret.md", role="writer_agent")
+        self.assertIn("没有权限读取该文件", out)
+
+    def test_run_read_allowed(self):
+        # 先建文件再读
+        (self.root / "planning" / "outlines" / "volumes").mkdir(parents=True)
+        (self.root / "planning" / "outlines" / "volumes" / "VOL-001.md").write_text("hello", encoding="utf-8")
+        import s_full
+        out = s_full.run_read("planning/outlines/volumes/VOL-001.md", role="writer_agent")
+        self.assertIn("hello", out)
+
+    def test_run_write_denied(self):
+        import s_full
+        out = s_full.run_write("ledgers/desire/active/DES-001.md", "x", role="writer_agent")
+        self.assertIn("没有权限写入该文件", out)
+
+    def test_run_write_allowed(self):
+        import s_full
+        out = s_full.run_write("chapters/chapter_2.md", "content", role="writer_agent")
+        self.assertIn("Wrote", out)
+        self.assertTrue((self.root / "chapters" / "chapter_2.md").exists())

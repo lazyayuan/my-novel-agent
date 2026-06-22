@@ -145,9 +145,9 @@ class LeadToolWiringTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        self.assertIn("from file_source_rules import validate_file_source_path", source)
-        self.assertIn('validate_file_source_path(WORKDIR, "read_file", path)', source)
-        self.assertIn('validate_file_source_path(WORKDIR, "write_file", path)', source)
+        self.assertIn("from permissions import PermissionResult, check_permission, load_permissions", source)
+        self.assertIn('check_permission(PERMISSIONS_CONFIG, role, "read"', source)
+        self.assertIn('check_permission(PERMISSIONS_CONFIG, role, "write"', source)
 
     def test_task_create_schema_requires_chapter_id(self):
         root = Path(__file__).resolve().parents[1]
