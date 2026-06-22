@@ -123,8 +123,11 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
     }
 
 
-def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path) -> str:
-    """在 worktree 启动 s_full.py，stdin 注入写章指令，轮询完成，返回 session_id。"""
+def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path,
+                chapter_id: str = "") -> str:
+    """在 worktree 启动 s_full.py，stdin 注入写章指令，等完成后再退出。"""
+    import threading
+
     env = {
         **os.environ,
         "NOVEL_AGENT_TRACE": "1",
@@ -133,16 +136,43 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         "PYTHONIOENCODING": "utf-8",
     }
     proc = subprocess.Popen(
-        ["python", "s_full.py"],
+        [sys.executable, "s_full.py"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(worktree),
         env=env,
     )
-    task_input = (task_text + "\n/exit\n").encode("utf-8")
+
+    # 只发任务文本，不发 /exit
+    task_bytes = (task_text.strip() + "\n").encode("utf-8")
     try:
-        raw_out, raw_err = proc.communicate(input=task_input, timeout=timeout_s)
+        proc.stdin.write(task_bytes)
+        proc.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+
+    # 独立线程：等完成信号后发 /exit
+    def _wait_and_exit():
+        if chapter_id:
+            completed = _wait_for_completion(worktree, chapter_id, timeout_s)
+            if not completed:
+                print(f"[eval]   [WARN] timeout waiting for {chapter_id}")
+        else:
+            # 没指定 chapter_id，用固定等待（不太精确，兜底）
+            time.sleep(min(timeout_s, 600))
+        try:
+            proc.stdin.write(b"/exit\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+
+    waiter = threading.Thread(target=_wait_and_exit, daemon=True)
+    waiter.start()
+
+    # 主线程等进程退出（额外 buffer 给清理留时间）
+    try:
+        raw_out, raw_err = proc.communicate(timeout=timeout_s + 60)
     except subprocess.TimeoutExpired:
         proc.kill()
         raw_out, raw_err = proc.communicate()
@@ -269,7 +299,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         print(f"[eval]   worktree: {worktree}")
 
         print(f"[eval] [3/7] 跑被测程序 (timeout={timeout_s}s) ...")
-        session_id = run_subject(worktree, case["task"], timeout_s, traces_root)
+        session_id = run_subject(worktree, case["task"], timeout_s, traces_root, chapter_id)
         print(f"[eval]   session: {session_id}")
         session = parse_trace_session(traces_root, session_id)
 
