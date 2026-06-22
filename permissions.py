@@ -42,6 +42,12 @@ class PermissionConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class PermissionResult:
+    allowed: bool
+    reason: str | None
+
+
+@dataclass(frozen=True)
 class PermissionRule:
     pattern: str
     reason: str | None
@@ -97,3 +103,35 @@ def load_permissions(workdir: Path) -> PermissionsConfig:
         raise PermissionConfigError("'roles' must be a mapping")
     roles = {str(name): _parse_dimensions(dim) for name, dim in roles_raw.items()}
     return PermissionsConfig(global_rules=global_rules, roles=roles)
+
+
+def _effective_rules(config: PermissionsConfig, role: str, which: str) -> tuple[PermissionRule, ...]:
+    global_rules = getattr(config.global_rules, which)
+    role_dims = config.roles.get(role)
+    if role_dims is None:
+        return global_rules
+    return global_rules + getattr(role_dims, which)
+
+
+def _rel_path(target_path: Path, workdir: Path) -> str:
+    rel = target_path.resolve().relative_to(workdir.resolve())
+    return rel.as_posix()
+
+
+def check_permission(
+    config: PermissionsConfig, role: str, action: str, target_path: Path, workdir: Path
+) -> PermissionResult:
+    deny_attr = f"{action}_deny"
+    allow_attr = f"{action}_allow"
+
+    rel = _rel_path(target_path, workdir)
+
+    for rule in _effective_rules(config, role, deny_attr):
+        if _classify_and_match(rel, rule.pattern):
+            return PermissionResult(allowed=False, reason=rule.reason)
+
+    for rule in _effective_rules(config, role, allow_attr):
+        if _classify_and_match(rel, rule.pattern):
+            return PermissionResult(allowed=True, reason=None)
+
+    return PermissionResult(allowed=False, reason=None)

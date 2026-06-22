@@ -7,9 +7,12 @@ from permissions import (
     _match_prefix, _match_glob, _match_exact, _classify_and_match,
     PermissionConfigError,
     PermissionDimensions,
+    PermissionResult,
     PermissionRule,
     PermissionsConfig,
+    check_permission,
     load_permissions,
+    _effective_rules,
 )
 
 
@@ -127,3 +130,83 @@ class LoadPermissionsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CheckPermissionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        _write_config(self.root, _SAMPLE_CONFIG)
+        self.cfg = load_permissions(self.root)
+
+    def _check(self, role, action, rel):
+        return check_permission(self.cfg, role, action, self.root / rel, self.root)
+
+    def test_deny_wins_over_allow(self):
+        # global.md 同时在 read_allow 和 read_deny → deny 胜
+        r = self._check("writer_agent", "read", "planning/outlines/global.md")
+        self.assertFalse(r.allowed)
+        self.assertEqual(r.reason, "大纲已在系统提示中")
+
+    def test_allow_only_passes(self):
+        r = self._check("writer_agent", "read", "planning/outlines/volumes/VOL-001.md")
+        self.assertTrue(r.allowed)
+        self.assertIsNone(r.reason)
+
+    def test_neither_hits_denies_by_default(self):
+        r = self._check("writer_agent", "read", "ledgers/desire/active/DES-001.md")
+        self.assertFalse(r.allowed)
+        self.assertIsNone(r.reason)
+
+    def test_deny_without_reason_returns_none(self):
+        config = {
+            "global": {"read_allow": [], "read_deny": [{"pattern": "secret.md"}], "write_allow": [], "write_deny": []},
+            "roles": {},
+        }
+        _write_config(self.root, config)
+        cfg = load_permissions(self.root)
+        r = check_permission(cfg, "lead", "read", self.root / "secret.md", self.root)
+        self.assertFalse(r.allowed)
+        self.assertIsNone(r.reason)
+
+    def test_global_deny_applies_to_all_roles(self):
+        r = self._check("lead", "read", "planning/outlines/global.md")
+        self.assertFalse(r.allowed)
+        self.assertEqual(r.reason, "大纲已在系统提示中")
+
+    def test_role_append_allow_extra_path(self):
+        # writer 追加 chapters/ 写权限，其他角色没有
+        r = self._check("writer_agent", "write", "chapters/chapter_2.md")
+        self.assertTrue(r.allowed)
+        r2 = self._check("lead", "write", "chapters/chapter_2.md")
+        self.assertFalse(r2.allowed)
+
+    def test_unknown_role_falls_back_to_global_only(self):
+        r = self._check("nobody", "read", "planning/outlines/volumes/VOL-001.md")
+        self.assertTrue(r.allowed)
+
+    def test_write_action_uses_write_dimensions(self):
+        r = self._check("writer_agent", "write", "chapters/chapter_2.md")
+        self.assertTrue(r.allowed)
+        r2 = self._check("writer_agent", "write", "ledgers/desire/active/DES-001.md")
+        self.assertFalse(r2.allowed)
+
+
+class EffectiveRulesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        _write_config(self.root, _SAMPLE_CONFIG)
+        self.cfg = load_permissions(self.root)
+
+    def test_global_plus_role_append(self):
+        rules = _effective_rules(self.cfg, "writer_agent", "write_allow")
+        patterns = [r.pattern for r in rules]
+        self.assertEqual(patterns, ["chapters/", "planning/finalizations/"])
+
+    def test_unknown_role_returns_global_only(self):
+        rules = _effective_rules(self.cfg, "nobody", "read_allow")
+        patterns = [r.pattern for r in rules]
+        self.assertEqual(patterns, ["planning/outlines/global.md", "planning/outlines/volumes/*.md"])
