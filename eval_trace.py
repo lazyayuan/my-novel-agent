@@ -21,15 +21,15 @@ class TraceResponse:
 
     @property
     def input_tokens(self) -> int:
-        return self.usage.get("input_tokens", 0)
+        return self.usage.get("input_tokens", 0) or 0
 
     @property
     def output_tokens(self) -> int:
-        return self.usage.get("output_tokens", 0)
+        return self.usage.get("output_tokens", 0) or 0
 
     @property
     def cache_read_tokens(self) -> int:
-        return self.usage.get("cache_read_input_tokens", 0)
+        return self.usage.get("cache_read_input_tokens", 0) or 0
 
 
 @dataclass

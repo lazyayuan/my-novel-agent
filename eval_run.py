@@ -138,15 +138,15 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         stderr=subprocess.PIPE,
         cwd=str(worktree),
         env=env,
-        encoding="utf-8",
-        errors="replace",
     )
-    task_input = task_text + "\n/exit\n"
+    task_input = (task_text + "\n/exit\n").encode("utf-8")
     try:
-        stdout, stderr = proc.communicate(input=task_input, timeout=timeout_s)
+        raw_out, raw_err = proc.communicate(input=task_input, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         proc.kill()
-        stdout, stderr = proc.communicate()
+        raw_out, raw_err = proc.communicate()
+    stdout = raw_out.decode("utf-8", errors="replace") if raw_out else ""
+    stderr = raw_err.decode("utf-8", errors="replace") if raw_err else ""
 
     # 记录 s_full.py 输出用于诊断
     if proc.returncode != 0:
