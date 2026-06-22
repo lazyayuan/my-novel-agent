@@ -14,7 +14,7 @@
 ## Request 2 [lead] (req_id=req_28b2f7f6)
 [assistant] Let me read the eval case file to understand the request.
 [tool_call] read_file(path="evals/cases/write-ch-011/task.md")
-[tool_result] Error: read_file path 'evals/cases/write-ch-011/task.md' is not allowed by promp...[truncated, total 581 chars]
+[tool_result ERROR] Error: read_file path 'evals/cases/write-ch-011/task.md' is not allowed by prompts/sections/read_file_sources.md. Allowed patterns: planning/outlines/global.md, planning/outlines/volumes/<VOL-ID>.md, planning/outlines/chapters/<CH-ID>.md, characters/base/<character_id>.md, ledgers/desire/<state>/<DE...[truncated, total 581 chars]
 [response] stop=tool_use tool_use=1 duration=7358ms
 
 ## Request 3 [lead] (req_id=req_d20065f4)
@@ -269,7 +269,7 @@ Context:
 
 ## Request 32 [plan_agent] (req_id=req_0eccf1f4)
 [tool_call] claim_task({"task_id": 1})
-[tool_result] Error: plan_agent may only claim pending tasks owned by plan_agent
+[tool_result ERROR] Error: plan_agent may only claim pending tasks owned by plan_agent
 [response] stop=tool_use tool_use=1 duration=5623ms
 
 ## Request 33 [lead] (req_id=req_e06b9689)
@@ -295,7 +295,7 @@ Context:
 [tool_call] read_file(path="planning/outlines/volumes/VOL-001.md")
 [tool_call] read_file(path="planning/outlines/chapters/CH-010.md")
 [tool_call] get_ledger_brief(current_chapter="CH-011")
-[tool_result] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-a...[truncated, total 161 chars]
+[tool_result ERROR] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-agent\\.eval-worktrees\\eval-wt-292755c1\\planning\\outlines\\chapters\\CH-011.md'
 [tool_result] # 第一卷：笼中鸟 · 卷纲
 
 ## 卷目概述
@@ -376,9 +376,9 @@ Context:
 天光从通风口渗进来的时候，苏言已经睁眼很久了。
 
 他躺在客室的窄床上，盯着天花板上那道浅浅的裂纹。昨天日落前交了方...[truncated, total 4079 chars]
-[tool_result] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-a...[truncated, total 154 chars]
-[tool_result] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-a...[truncated, total 161 chars]
-[tool_result] Error: read_file path 'ledgers/desive/active/DES-003.md' is not allowed by promp...[truncated, total 581 chars]
+[tool_result ERROR] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-agent\\.eval-worktrees\\eval-wt-292755c1\\characters\\base\\char_su_yan.md'
+[tool_result ERROR] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-agent\\.eval-worktrees\\eval-wt-292755c1\\characters\\base\\char_shen_huai_jin.md'
+[tool_result ERROR] Error: read_file path 'ledgers/desive/active/DES-003.md' is not allowed by prompts/sections/read_file_sources.md. Allowed patterns: planning/outlines/global.md, planning/outlines/volumes/<VOL-ID>.md, planning/outlines/chapters/<CH-ID>.md, characters/base/<character_id>.md, ledgers/desire/<state>/<DE...[truncated, total 581 chars]
 [response] stop=tool_use tool_use=3 duration=4356ms
 
 ## Request 41 [graph_agent] (req_id=req_b934b812)
@@ -539,7 +539,7 @@ aliases:
 [tool_call] bash(command="ls planning/finalizations/applied/ 2>/dev/null")
 [tool_call] read_file(path="planning/outlines/chapters/CH-011.md")
 [tool_result] 系统找不到指定的路径。
-[tool_result] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-a...[truncated, total 161 chars]
+[tool_result ERROR] Error: [Errno 2] No such file or directory: 'D:\\develop\\NovelAgent\\my-novel-agent\\.eval-worktrees\\eval-wt-292755c1\\planning\\outlines\\chapters\\CH-011.md'
 [user] <reminder>Update your todos.</reminder>
 [response] stop=tool_use tool_use=2 duration=5680ms
 

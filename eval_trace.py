@@ -217,7 +217,7 @@ def _render_tool_result(block: Dict[str, Any]) -> str:
     if isinstance(content, list):
         content = json.dumps(content, ensure_ascii=False)
     s = str(content)
-    is_err = block.get("is_error", False)
+    is_err = block.get("is_error", False) or s.lstrip().startswith("Error")
     if is_err:
         return f"[tool_result ERROR] {_truncate(s, _MESSAGE_CONTENT_TRUNCATE_LEN)}"
     return f"[tool_result] {_truncate(s, _TOOL_RESULT_OK_LEN)}"

@@ -323,6 +323,22 @@ class TestForJudgeSummary(unittest.TestCase):
         # 不含旧的 bash 命令
         self.assertNotIn("cat a", r2_section)
 
+    def test_error_content_without_is_error_flag(self):
+        """is_error 未设置但内容以 Error: 开头时，仍按错误处理。"""
+        error_text = "Error: read_file path 'evals/cases/write-ch-011/task.md' is not allowed by prompt rules for this agent role."
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "read_file", "input": {"path": "x.md"}}]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": error_text}
+                ]}
+            ], metadata={}, response=TraceResponse(request_id="r1", stop_reason="tool_use", usage={}, content_summary={"tool_use_blocks": 1}, duration_ms=100)),
+        ]
+        summary = render_for_judge(session)
+        self.assertIn("[tool_result ERROR]", summary)
+        self.assertIn("is not allowed", summary)
+
     def test_response_line_format(self):
         session = TraceSession(session_id="s", model="m")
         session.requests = [
