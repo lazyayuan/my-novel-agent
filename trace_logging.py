@@ -38,12 +38,12 @@ class TraceLogger:
     def __init__(
         self,
         enabled: Optional[bool] = None,
-        log_dir: str = ".traces",
+        log_dir: str = None,
     ):
         if enabled is None:
             enabled = os.environ.get("NOVEL_AGENT_TRACE", "").lower() in ("1", "true", "yes")
         self.enabled = enabled
-        self.log_dir = Path(log_dir)
+        self.log_dir = Path(log_dir or os.environ.get("NOVEL_AGENT_TRACE_DIR", ".traces"))
         self._session_id: Optional[str] = None
         self._seq: int = 0
         self._file = None

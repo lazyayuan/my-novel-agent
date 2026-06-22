@@ -78,10 +78,15 @@ def find_free_port() -> int:
 
 @dataclass
 class Neo4jIsolation:
-    """Neo4j 生产快照 + 临时实例隔离。
+    """Neo4j 隔离：支持 Docker 容器模式和本地模式。
 
-    setup: dump 生产 → 找空闲端口 + 临时 data 目录 → load dump → 起临时实例 → 返回临时凭证。
-    teardown: 停临时实例 + 删临时 data 目录 + 删 dump 文件（幂等）。
+    Docker 模式（docker_container 非空）：
+      setup:   stop → dump 快照 → start（返回原始凭证，测试直接跑在生产实例上）
+      teardown: stop → load 快照 → start（恢复原始状态）
+
+    本地模式（原有行为）：
+      setup:   dump 生产 → load 到临时 data 目录 → 起临时实例
+      teardown: 停临时实例 → 删临时数据
     """
 
     prod_database: str
@@ -89,12 +94,88 @@ class Neo4jIsolation:
     neo4j_bin: str
     prod_uri: str
     prod_password: str
-    _dump_path: Optional[Path] = None
-    _tmp_data_dir: Optional[str] = None
-    _tmp_port: Optional[int] = None
-    _started: bool = False
+    docker_container: str = ""  # Docker 容器名，非空则走 Docker 模式
+    docker_image: str = "neo4j:5"  # Docker 模式下临时操作容器镜像
+    _dump_path: Optional[Path] = field(default=None, repr=False)
+    _tmp_data_dir: Optional[str] = field(default=None, repr=False)
+    _tmp_port: Optional[int] = field(default=None, repr=False)
+    _started: bool = field(default=False, repr=False)
 
-    def setup(self) -> Dict[str, str]:
+    @property
+    def _is_docker(self) -> bool:
+        return bool(self.docker_container)
+
+    def _docker_exec(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        """在 Docker 容器内执行命令。"""
+        return subprocess.run(
+            ["docker", "exec", self.docker_container, *args],
+            capture_output=True, text=True, check=check, encoding="utf-8", errors="replace",
+        )
+
+    def _docker_run_with_volumes(self, cmd: str, check: bool = True) -> subprocess.CompletedProcess:
+        """启动临时容器共享数据卷执行命令。"""
+        return subprocess.run(
+            ["docker", "run", "--rm", "--volumes-from", self.docker_container,
+             self.docker_image, "sh", "-c", cmd],
+            capture_output=True, text=True, check=check, encoding="utf-8", errors="replace",
+        )
+
+    def _docker_stop(self):
+        subprocess.run(["docker", "stop", self.docker_container],
+                       capture_output=True, text=True, check=True, encoding="utf-8", errors="replace")
+
+    def _docker_start(self):
+        subprocess.run(["docker", "start", self.docker_container],
+                       capture_output=True, text=True, check=True, encoding="utf-8", errors="replace")
+
+    # -- Docker 模式 --
+
+    def _setup_docker(self) -> Dict[str, str]:
+        """Docker 模式：dump 生产快照，返回原始凭证。"""
+        # 用字符串而非 Path，避免 Windows 路径分隔符被带入 Linux 容器
+        self._dump_path = f"/data/eval-snapshot-{uuid.uuid4().hex[:8]}"
+        self._started = True
+
+        # stop → dump → start
+        self._docker_stop()
+        self._docker_run_with_volumes(
+            f"mkdir -p {self._dump_path} && "
+            f"neo4j-admin database dump {self.prod_database} --to-path={self._dump_path}"
+        )
+        self._docker_start()
+
+        # 返回原始凭证（测试直接跑在生产实例上，teardown 会恢复）
+        return {
+            "NEO4J_URI": self.prod_uri,
+            "NEO4J_USERNAME": "neo4j",
+            "NEO4J_PASSWORD": self.prod_password,
+            "NEO4J_DATABASE": self.prod_database,
+        }
+
+    def _teardown_docker(self):
+        """Docker 模式：从快照恢复生产数据库。"""
+        if not self._started or not self._dump_path:
+            return
+        try:
+            self._docker_stop()
+            self._docker_run_with_volumes(
+                f"neo4j-admin database load {self.prod_database} "
+                f"--from-path={self._dump_path} --overwrite-destination"
+            )
+            self._docker_start()
+        finally:
+            # 清理快照目录
+            try:
+                self._docker_run_with_volumes(f"rm -rf {self._dump_path}", check=False)
+            except Exception:
+                pass
+            self._dump_path = None
+            self._started = False
+
+    # -- 本地模式 --
+
+    def _setup_local(self) -> Dict[str, str]:
+        """本地模式：dump → load 到临时目录 → 起临时实例。"""
         self._dump_path = Path(tempfile.mkdtemp(prefix="eval-neo4j-dump-")) / "prod.dump"
         self._tmp_data_dir = tempfile.mkdtemp(prefix="eval-neo4j-data-")
         self._tmp_port = find_free_port()
@@ -124,7 +205,8 @@ class Neo4jIsolation:
             "NEO4J_DATABASE": self.prod_database,
         }
 
-    def teardown(self):
+    def _teardown_local(self):
+        """本地模式：停临时实例 + 清理数据。"""
         if self._started:
             try:
                 subprocess.run([self.neo4j_bin, "stop"], capture_output=True, text=True, check=False)
@@ -138,3 +220,16 @@ class Neo4jIsolation:
         self._tmp_data_dir = None
         self._dump_path = None
         self._tmp_port = None
+
+    # -- 公共接口 --
+
+    def setup(self) -> Dict[str, str]:
+        if self._is_docker:
+            return self._setup_docker()
+        return self._setup_local()
+
+    def teardown(self):
+        if self._is_docker:
+            self._teardown_docker()
+        else:
+            self._teardown_local()

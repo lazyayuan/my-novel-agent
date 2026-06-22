@@ -125,7 +125,12 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
 
 def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path) -> str:
     """在 worktree 启动 s_full.py，stdin 注入写章指令，轮询完成，返回 session_id。"""
-    env = {**os.environ, "NOVEL_AGENT_TRACE": "1"}
+    env = {
+        **os.environ,
+        "NOVEL_AGENT_TRACE": "1",
+        "NOVEL_AGENT_TRACE_DIR": str(traces_root.resolve()),
+        "TERM": "dumb",
+    }
     proc = subprocess.Popen(
         ["python", "s_full.py"],
         stdin=subprocess.PIPE,
@@ -133,13 +138,23 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         stderr=subprocess.PIPE,
         cwd=str(worktree),
         env=env,
+        encoding="utf-8",
+        errors="replace",
     )
-    task_input = (task_text + "\n/exit\n").encode("utf-8")
+    task_input = task_text + "\n/exit\n"
     try:
-        proc.communicate(input=task_input, timeout=timeout_s)
+        stdout, stderr = proc.communicate(input=task_input, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.communicate()
+        stdout, stderr = proc.communicate()
+
+    # 记录 s_full.py 输出用于诊断
+    if proc.returncode != 0:
+        print(f"[eval]   [WARN] s_full.py exit code: {proc.returncode}")
+        if stderr:
+            print(f"[eval]   stderr ({len(stderr.splitlines())} lines):")
+            for line in stderr.splitlines()[-30:]:
+                print(f"     | {line}")
 
     # 找本次 session（取最新）
     session_id = _latest_session_id(traces_root)
@@ -238,14 +253,23 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         neo4j_bin=os.environ.get("NEO4J_BIN", "neo4j"),
         prod_uri=os.environ.get("NEO4J_URI", "bolt://localhost:7687"),
         prod_password=os.environ.get("NEO4J_PASSWORD", ""),
+        docker_container=os.environ.get("NEO4J_DOCKER_CONTAINER", ""),
     )
 
     try:
+        print(f"[eval] 题目: {case_dir.name}  章节: {chapter_id}  超时: {timeout_s}s")
+        print(f"[eval] 产物目录: {run_dir}")
+
+        print("[eval] [1/7] 隔离环境: Neo4j dump ...")
         n4j_creds = n4j_iso.setup()
         wt_iso.neo4j_overrides = n4j_creds
+        print("[eval] [2/7] 隔离环境: git worktree ...")
         worktree = wt_iso.setup()
+        print(f"[eval]   worktree: {worktree}")
 
+        print(f"[eval] [3/7] 跑被测程序 (timeout={timeout_s}s) ...")
         session_id = run_subject(worktree, case["task"], timeout_s, traces_root)
+        print(f"[eval]   session: {session_id}")
         session = parse_trace_session(traces_root, session_id)
 
         for_judge_text = render_for_judge(session)
@@ -258,19 +282,22 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         # 复制产物
         _copy_artifacts(worktree, run_dir / "artifacts", chapter_id)
 
-        # 确定性评分
+        print("[eval] [4/7] 确定性评分 ...")
         art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
         eff_report = EfficiencyScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(session)
         bl_report = BaselineScorer(baseline_metrics=baseline_metrics, required_tool_steps=required_tool_steps, thresholds=thresholds).score(session)
+        print(f"[eval]   artifact={art_report.score}  efficiency={eff_report.score}  baseline={bl_report.score}")
 
-        # Judge
+        print(f"[eval] [5/7] Judge 评分 (model={judge_model}) ...")
         judge_result = judge_run(
             rubric_text=case["rubric"],
             for_judge_text=for_judge_text,
             model=judge_model,
             client=judge_client,
         )
+        print(f"[eval]   judge.overall={judge_result.overall}  process_quality={judge_result.process_quality}")
 
+        print("[eval] [6/7] 合成分数 ...")
         score = compose_score(art_report.score, eff_report.score, bl_report.score, judge_result.overall)
         score["deterministic"]["artifact_checks"] = art_report.checks
         score["deterministic"]["efficiency_checks"] = eff_report.checks
@@ -278,15 +305,19 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         score["judge"]["process_quality"] = judge_result.process_quality
         score["summary"] = judge_result.reason
 
+        print("[eval] [7/7] 归档产物 ...")
         artifact.write_score(score)
         artifact.write_review(_format_review(judge_result))
         workflow_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True).stdout.strip()
         artifact.write_meta(workflow_rev, started_at, datetime.now().isoformat())
 
+        print(f"[eval] 完成: {score['result'].upper()} (score={score['trial_score']})")
         return score
     finally:
+        print("[eval] 清理: teardown worktree + Neo4j ...")
         wt_iso.teardown()
         n4j_iso.teardown()
+        print("[eval] 清理完成")
 
 
 def load_baseline(case_id: str, baselines_root: Path):

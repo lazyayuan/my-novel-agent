@@ -121,5 +121,87 @@ class TestNeo4jIsolation(unittest.TestCase):
         iso.teardown()  # 未 setup 直接 teardown 不抛异常
 
 
+class TestNeo4jDockerIsolation(unittest.TestCase):
+    """Docker 模式的 Neo4jIsolation 测试。"""
+
+    def _capture_calls(self, mock_run):
+        calls = []
+        def side_effect(cmd, **kwargs):
+            calls.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        mock_run.side_effect = side_effect
+        return calls
+
+    @patch("eval_isolation.subprocess.run")
+    def test_setup_docker_stops_dumps_starts(self, mock_run):
+        calls = self._capture_calls(mock_run)
+        iso = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+            docker_container="neo4j-novel",
+        )
+        creds = iso.setup()
+        # 应按顺序：docker stop → docker run(dump) → docker start
+        self.assertEqual(calls[0][:3], ["docker", "stop", "neo4j-novel"])
+        self.assertEqual(calls[1][0], "docker")
+        self.assertEqual(calls[1][1], "run")
+        self.assertIn("--volumes-from", calls[1])
+        # dump 命令包含在 sh -c 参数中
+        sh_idx = calls[1].index("sh")
+        self.assertIn("neo4j-admin database dump neo4j", calls[1][sh_idx + 2])
+        self.assertEqual(calls[2][:3], ["docker", "start", "neo4j-novel"])
+        # 返回原始凭证（Docker 模式下测试跑在生产实例上）
+        self.assertEqual(creds["NEO4J_URI"], "bolt://localhost:7687")
+        self.assertEqual(creds["NEO4J_PASSWORD"], "prod-pwd")
+
+    @patch("eval_isolation.subprocess.run")
+    def test_teardown_docker_stops_loads_starts(self, mock_run):
+        calls = self._capture_calls(mock_run)
+        iso = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+            docker_container="neo4j-novel",
+        )
+        iso.setup()
+        calls.clear()
+        iso.teardown()
+        # teardown：docker stop → docker run(load) → docker start → docker run(rm)
+        self.assertEqual(calls[0][:3], ["docker", "stop", "neo4j-novel"])
+        self.assertEqual(calls[1][0], "docker")
+        self.assertEqual(calls[1][1], "run")
+        sh_idx = calls[1].index("sh")
+        self.assertIn("neo4j-admin database load neo4j", calls[1][sh_idx + 2])
+        self.assertIn("--overwrite-destination", calls[1][sh_idx + 2])
+        self.assertEqual(calls[2][:3], ["docker", "start", "neo4j-novel"])
+        # 最后一次 docker run 是清理快照（rm -rf）
+        sh_idx_rm = calls[3].index("sh")
+        self.assertIn("rm -rf", calls[3][sh_idx_rm + 2])
+
+    @patch("eval_isolation.subprocess.run")
+    def test_teardown_docker_idempotent_without_setup(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        iso = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+            docker_container="neo4j-novel",
+        )
+        iso.teardown()  # 未 setup 直接 teardown 不抛异常
+        mock_run.assert_not_called()
+
+    def test_is_docker_property(self):
+        iso_local = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+        )
+        self.assertFalse(iso_local._is_docker)
+
+        iso_docker = Neo4jIsolation(
+            prod_database="neo4j", neo4j_admin_bin="neo4j-admin", neo4j_bin="neo4j",
+            prod_uri="bolt://localhost:7687", prod_password="prod-pwd",
+            docker_container="neo4j-novel",
+        )
+        self.assertTrue(iso_docker._is_docker)
+
+
 if __name__ == "__main__":
     unittest.main()
