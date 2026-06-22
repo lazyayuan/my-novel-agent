@@ -103,6 +103,15 @@ warning：
 ["“林暮晨误以为苏晚晴已经放下过去”应作为 Belief / cognition lock 写入 graph_actions，不应固化进角色卡。"]
 ```
 
+## 试落盘自检
+
+写入 `planning/finalizations/card_actions.json` 后，系统会自动在隔离临时区跑一遍真实 `update_character_cards`，返回 `--- Trial Apply ---` 报告追加在 `write_file` 返回值末尾。
+
+- **status: PASS**：actions 通过校验与真实落盘，可通知 lead。
+- **status: FAIL**：报告里 `Action {i}` 标明每条失败的 action 及原因。修正后重新 `write_file` 覆写同一文件，系统会再次自动试落盘，直到 PASS。
+- 试落盘不修改真实 `characters/base/` 文件，只在临时区跑、报告、删除。
+- 试落盘报告最多约 2000 字符；超长时 errors/file_diff 会被截断，注意 `... (truncated, N more)` 提示。
+
 ## 禁止发生的情况
 
 - 禁止直接写 `characters/base/` 文件；只能写 finalization draft。

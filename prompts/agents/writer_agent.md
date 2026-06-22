@@ -40,11 +40,17 @@ dynamic:
 8. 调用 `get_ledger_brief(current_chapter="CH-###")` 获取当前账本状态（old）。
 9. 根据章节内容判断三类账本的变化，按 `update_ledgers` section 指导撰写 actions 列表（new）。
 10. 用 `write_file` 写入 `planning/finalizations/ledger_actions.json`。
+    - 写入后返回值会附 `--- Trial Apply (domain=ledger, CH-###) ---` 段。
+    - **status: PASS** → 继续写 Card 草案。
+    - **status: FAIL** → 根据报告中 `Action {i}` 定位错误，修正对应 action，重新 `write_file` 覆写同一文件；重复直到 PASS。
 
 ### 写 Character Card 草案
 11. 对涉及的角色，读取 `characters/base/<id>.md` 获取旧卡内容（old）。
 12. 判断本章变化是否足够稳定进入角色卡，按 `update_characters` section 指导撰写 card actions（new）。
 13. 用 `write_file` 写入 `planning/finalizations/card_actions.json`。
+    - 写入后返回值会附 `--- Trial Apply (domain=cards, CH-###) ---` 段。
+    - **status: PASS** → 继续通知 Lead。
+    - **status: FAIL** → 根据报告中 `Action {i}` 定位错误，修正对应 action，重新 `write_file` 覆写同一文件；重复直到 PASS。
 
 ### 通知 Lead
 14. 用 `send_message` 通知 lead_agent：ledger + card 草案已完成，需 graph draft。
