@@ -151,8 +151,13 @@ def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
     }
 
 
-_SYSTEM_PROMPT_TRUNCATE_LEN = 200
+_SYSTEM_PROMPT_TRUNCATE_LEN = 200  # 保留兼容，render 不再使用
 _MESSAGE_CONTENT_TRUNCATE_LEN = 300
+_TOOL_RESULT_OK_LEN = 80
+_ASSISTANT_TEXT_LEN = 200
+_USER_TEXT_LEN = 200
+_BASH_COMMAND_LEN = 120
+_TOOL_INPUT_FALLBACK_LEN = 200
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -161,64 +166,154 @@ def _truncate(text: str, limit: int) -> str:
     return text[:limit] + f"...[truncated, total {len(text)} chars]"
 
 
-def _extract_tool_uses(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """从 messages 里抽出所有 tool_use block。"""
-    uses = []
-    for msg in messages:
-        content = msg.get("content")
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
-                    uses.append(block)
-    return uses
+def _text_from_content(content) -> str:
+    """从 message content（str 或 block list）提取纯文本。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "text":
+                parts.append(b.get("text", ""))
+        return "".join(parts)
+    return str(content)
 
 
-def _extract_tool_results(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """从 messages 里抽出所有 tool_result block。"""
-    results = []
-    for msg in messages:
-        content = msg.get("content")
-        if isinstance(content, list):
+def _summarize_tool_input(name: str, inp: Dict[str, Any]) -> str:
+    if name == "read_file":
+        return f'read_file(path="{inp.get("path", "?")}")'
+    if name == "bash":
+        cmd = str(inp.get("command", ""))
+        return f'bash(command="{_truncate(cmd, _BASH_COMMAND_LEN)}")'
+    if name == "task_create":
+        parts = [f'subject="{inp.get("subject", "?")}"']
+        if "chapter_id" in inp:
+            parts.append(f'chapter_id="{inp["chapter_id"]}"')
+        if "owner" in inp:
+            parts.append(f'owner="{inp["owner"]}"')
+        return f"task_create({', '.join(parts)})"
+    if name == "task_update":
+        parts = [f'task_id={inp.get("task_id", "?")}']
+        if "status" in inp:
+            parts.append(f'status="{inp["status"]}"')
+        return f"task_update({', '.join(parts)})"
+    if name == "send_message":
+        parts = [f'to="{inp.get("to", "?")}"']
+        if "blocking" in inp:
+            parts.append(f'blocking={str(inp["blocking"]).lower()}')
+        return f"send_message({', '.join(parts)})"
+    if name == "get_ledger_brief":
+        return f'get_ledger_brief(current_chapter="{inp.get("current_chapter", "?")}")'
+    if name == "get_character_cards":
+        return f"get_character_cards(character_ids={json.dumps(inp.get('character_ids', []), ensure_ascii=False)})"
+    if name == "shift_story_date":
+        return f'shift_story_date(base_date="{inp.get("base_date", "?")}", offset_days={inp.get("offset_days", "?")})'
+    raw = json.dumps(inp, ensure_ascii=False)
+    return f"{name}({_truncate(raw, _TOOL_INPUT_FALLBACK_LEN)})"
+
+
+def _render_tool_result(block: Dict[str, Any]) -> str:
+    content = block.get("content", "")
+    if isinstance(content, list):
+        content = json.dumps(content, ensure_ascii=False)
+    s = str(content)
+    is_err = block.get("is_error", False)
+    if is_err:
+        return f"[tool_result ERROR] {_truncate(s, _MESSAGE_CONTENT_TRUNCATE_LEN)}"
+    return f"[tool_result] {_truncate(s, _TOOL_RESULT_OK_LEN)}"
+
+
+def _render_message(msg: Dict[str, Any]) -> List[str]:
+    role = msg.get("role", "?")
+    content = msg.get("content")
+    out: List[str] = []
+    if isinstance(content, str):
+        if role == "user":
+            out.append(f"[user] {_truncate(content, _USER_TEXT_LEN)}")
+        elif role == "assistant":
+            out.append(f"[assistant] {_truncate(content, _ASSISTANT_TEXT_LEN)}")
+        return out
+    if not isinstance(content, list):
+        return out
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if role == "assistant":
+            if btype == "thinking":
+                continue  # 跳过
+            elif btype == "text":
+                txt = block.get("text", "")
+                if txt:
+                    out.append(f"[assistant] {_truncate(txt, _ASSISTANT_TEXT_LEN)}")
+            elif btype == "tool_use":
+                name = block.get("name", "?")
+                inp = block.get("input", {})
+                out.append(f"[tool_call] {_summarize_tool_input(name, inp)}")
+        elif role == "user":
+            if btype == "tool_result":
+                out.append(_render_tool_result(block))
+            elif btype == "text":
+                txt = block.get("text", "")
+                if txt:
+                    out.append(f"[user] {_truncate(txt, _USER_TEXT_LEN)}")
+    return out
+
+
+def _render_response(resp: TraceResponse) -> str:
+    return (
+        f"[response] stop={resp.stop_reason} "
+        f"tool_use={resp.tool_use_blocks} duration={resp.duration_ms}ms"
+    )
+
+
+def _render_overview(session: TraceSession) -> str:
+    from collections import OrderedDict
+    stats: Dict[str, Dict[str, int]] = OrderedDict()
+    for req in session.requests:
+        a = req.agent
+        if a not in stats:
+            stats[a] = {"requests": 0, "tool_calls": 0, "errors": 0}
+        s = stats[a]
+        s["requests"] += 1
+        if req.response is not None:
+            s["tool_calls"] += req.response.tool_use_blocks
+        for msg in req.messages:
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    results.append(block)
-    return results
+                if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error", False):
+                    s["errors"] += 1
+    lines = ["## Overview"]
+    for a, s in stats.items():
+        lines.append(f"- {a}: {s['requests']} requests, {s['tool_calls']} tool_calls, {s['errors']} errors")
+    total = {"r": 0, "t": 0, "e": 0}
+    for s in stats.values():
+        total["r"] += s["requests"]
+        total["t"] += s["tool_calls"]
+        total["e"] += s["errors"]
+    lines.append(f"- session totals: {total['r']} requests, {total['t']} tool_calls, {total['e']} errors")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def render_for_judge(session: TraceSession) -> str:
-    """生成判卷用压缩摘要：保留工具调用、关键参数、指标；截断冗长系统提示与文件 dump。"""
+    """生成判卷用压缩摘要：增量 tool_call、Overview 头部、assistant 决策文本。"""
     lines = [f"# Session {session.session_id} (model={session.model})", ""]
+    lines.append(_render_overview(session))
+    cursor: Dict[str, int] = {}
     for idx, req in enumerate(session.requests, 1):
         lines.append(f"## Request {idx} [{req.agent}] (req_id={req.request_id})")
-        if req.system_prompt:
-            if len(req.system_prompt) > _SYSTEM_PROMPT_TRUNCATE_LEN:
-                sp_preview = req.system_prompt[:_SYSTEM_PROMPT_TRUNCATE_LEN]
-                lines.append(f"[system_prompt truncated ({len(req.system_prompt)} chars)] {sp_preview}")
-            else:
-                lines.append(f"[system_prompt] {req.system_prompt}")
-        tool_names = [t.get("name", "?") for t in req.tools]
-        if tool_names:
-            lines.append(f"[tools available] {', '.join(tool_names)}")
-        for tu in _extract_tool_uses(req.messages):
-            name = tu.get("name", "?")
-            inp = tu.get("input", {})
-            inp_str = _truncate(json.dumps(inp, ensure_ascii=False), _MESSAGE_CONTENT_TRUNCATE_LEN)
-            lines.append(f"[tool_call] {name}({inp_str})")
-        for tr in _extract_tool_results(req.messages):
-            content = tr.get("content", "")
-            if isinstance(content, list):
-                content = json.dumps(content, ensure_ascii=False)
-            content_str = _truncate(str(content), _MESSAGE_CONTENT_TRUNCATE_LEN)
-            is_err = tr.get("is_error", False)
-            tag = "[tool_result ERROR]" if is_err else "[tool_result]"
-            lines.append(f"{tag} {content_str}")
+        agent = req.agent
+        start = cursor.get(agent, 0)
+        if len(req.messages) < start:
+            start = 0  # compaction 防御
+        new_msgs = req.messages[start:]
+        cursor[agent] = len(req.messages)
+        for msg in new_msgs:
+            lines.extend(_render_message(msg))
         if req.response is not None:
-            r = req.response
-            lines.append(
-                f"[response] stop={r.stop_reason} "
-                f"input_tokens={r.input_tokens} output_tokens={r.output_tokens} "
-                f"cache_read={r.cache_read_tokens} "
-                f"tool_use_blocks={r.tool_use_blocks} duration_ms={r.duration_ms}"
-            )
+            lines.append(_render_response(req.response))
         lines.append("")
     return "\n".join(lines)
