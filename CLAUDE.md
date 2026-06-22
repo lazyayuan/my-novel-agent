@@ -43,6 +43,8 @@ python -m unittest tests.test_permissions -v
 python -m unittest tests.test_graph_dryrun -v
 python -m unittest tests.test_message_bus -v
 python -m unittest tests.test_context_compaction -v
+python -m unittest tests.test_finalization_trial -v
+python -m unittest tests.test_trial_integration -v
 ```
 
 Neo4j live smoke（需 `RUN_LIVE_SMOKE=1`）：
@@ -117,6 +119,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
   │     novel_workspace.py     工作区管理
   ├── 终稿审阅
   │     finalization_http_proxy.py  本地 HTTP 代理（viewer 落盘 graph/ledger/card）
+  │     finalization_trial.py  试落盘（隔离临时区真实 apply + file_diff 报告）
   │     finalization_viewer.html    浏览器审阅 UI（逐条 apply/skip + loading 动画）
   │     trace_viewer.html           追踪可视化
   │     log_viewer.html             日志可视化
@@ -168,7 +171,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 
 ## 改动后最少测试集
 
-改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。改 `finalization_http_proxy.py` 跑 `test_finalization_http_proxy`。改 `graph_dryrun.py` 跑 `test_graph_dryrun`。改 `permissions.py` 跑 `test_permissions`；改 `prompt_runtime.py` 跑 `test_prompt_runtime`。
+改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。改 `finalization_http_proxy.py` 跑 `test_finalization_http_proxy`。改 `graph_dryrun.py` 跑 `test_graph_dryrun`。改 `permissions.py` 跑 `test_permissions`；改 `prompt_runtime.py` 跑 `test_prompt_runtime`。改 `finalization_trial.py` 跑 `test_finalization_trial`。
 
 ## 工作准则
 
