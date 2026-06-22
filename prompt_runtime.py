@@ -171,6 +171,10 @@ class PromptRuntime:
     def _render_permissions(self, context: dict) -> str:
         if self._permissions_config is None:
             return ""
+        # Coupling note: the `agent_name` in context must match a role key in
+        # permissions.json (e.g. "lead_agent", "writer_agent").  The value is
+        # passed directly to describe_permissions() as the role, so a mismatch
+        # silently produces an empty permissions list.
         role = str(context.get("agent_name", "") or "")
         return describe_permissions(self._permissions_config, role)
 

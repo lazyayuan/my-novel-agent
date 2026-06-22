@@ -1405,9 +1405,16 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 return str(edit_gate(caller, path, old_string, new_string, replace_all))
         return run_edit(path, old_string, new_string, replace_all)
 
+    def _delegated_read(path: str, limit=None, start_line=None, end_line=None) -> str:
+        if caller_is_fixed:
+            read_gate = getattr(globals().get("TEAM"), "_read_file_for_member", None)
+            if callable(read_gate):
+                return str(read_gate(caller, path, limit, start_line, end_line))
+        return run_read(path, limit, start_line, end_line)
+
     sub_handlers = {
         "bash": lambda **kw: run_bash(kw["command"]),
-        "read_file": lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
+        "read_file": lambda **kw: _delegated_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
@@ -2389,6 +2396,10 @@ class TeammateManager:
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
         return run_write(path, content, role=name)
 
+    def _read_file_for_member(self, name: str, path: str, limit: int = None,
+                               start_line: int = None, end_line: int = None) -> str:
+        return run_read(path, limit, start_line, end_line, role=name)
+
     def _edit_file_for_member(self, name: str, path: str, old_string: str,
                               new_string: str, replace_all: bool = False) -> str:
         return run_edit(path, old_string, new_string, replace_all, role=name)
@@ -2439,6 +2450,14 @@ class TeammateManager:
                 tool_input["old_string"],
                 tool_input["new_string"],
                 tool_input.get("replace_all", False),
+            )
+        if tool_name == "read_file":
+            return self._read_file_for_member(
+                name,
+                tool_input["path"],
+                tool_input.get("limit"),
+                tool_input.get("start_line"),
+                tool_input.get("end_line"),
             )
         if tool_name == "task":
             return run_subagent(
