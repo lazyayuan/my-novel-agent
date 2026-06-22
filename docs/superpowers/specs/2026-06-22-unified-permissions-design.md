@@ -94,7 +94,10 @@
   - `ledgers/cost/<state>/<COST-ID>.md` → `ledgers/cost/*/*.md`
   - `ledgers/info_gap/<state>/<INFO-ID>.md` → `ledgers/info_gap/*/*.md`
   - `chapters/<chapter_file>.md` → `chapters/*.md`
-  - `planning/finalizations/*.json` 四条保持 glob 形态。
+  - `planning/finalizations/<CH-ID>/finalization.json` → `planning/finalizations/*/finalization.json`
+  - `planning/finalizations/<CH-ID>/ledger_actions.json` → `planning/finalizations/*/ledger_actions.json`
+  - `planning/finalizations/<CH-ID>/card_actions.json` → `planning/finalizations/*/card_actions.json`
+  - `planning/finalizations/<CH-ID>/graph_actions.json` → `planning/finalizations/*/graph_actions.json`
   - ID 占位符一律简化为 `*`（ID 本身是字母数字加连字符，glob 的 `*` 足够，不需要保留正则精度）。
 - **路径归一化**：求值前把目标路径 `resolve()` 后相对 workspace root 求 POSIX 相对路径，pattern 统一 POSIX 斜杠。逃逸 workspace 的路径在更早的 `safe_path` 已拦，权限层不再重复处理逃逸。
 - **求值顺序**（每个维度独立，以 read 为例）：
@@ -191,7 +194,10 @@ def describe_permissions(config: PermissionsConfig, role: str) -> str
 - ledgers/cost/*/*.md
 - ledgers/info_gap/*/*.md
 - chapters/*.md
-- planning/finalizations/*.json
+- planning/finalizations/*/finalization.json
+- planning/finalizations/*/ledger_actions.json
+- planning/finalizations/*/card_actions.json
+- planning/finalizations/*/graph_actions.json
 
 ## 禁读路径（read_deny）
 - planning/outlines/global.md  — 大纲已在系统提示中，无需重复读取
