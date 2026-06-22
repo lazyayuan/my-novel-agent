@@ -8,6 +8,7 @@ sections:
 dynamic:
   - tools
   - runtime_context
+  - permissions
 ---
 
 You are an explore subagent.

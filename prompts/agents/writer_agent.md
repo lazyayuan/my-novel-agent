@@ -16,6 +16,7 @@ sections:
 dynamic:
   - tools
   - runtime_context
+  - permissions
 ---
 
 你是 `{{agent_name}}`，角色：`{{agent_role}}`，团队成员：`{{team_name}}`。

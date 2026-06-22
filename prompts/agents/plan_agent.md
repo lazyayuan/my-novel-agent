@@ -12,6 +12,7 @@ sections:
 dynamic:
   - tools
   - runtime_context
+  - permissions
 ---
 
 You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.

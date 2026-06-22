@@ -484,5 +484,21 @@ class PermissionsDynamicSectionTests(unittest.TestCase):
             self.assertNotIn("# Permissions for", text)
 
 
+class AgentFrontmatterMigrationTests(unittest.TestCase):
+    def test_all_agents_drop_read_file_sources_and_add_permissions_dynamic(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        agents_dir = repo_root / "prompts" / "agents"
+        for agent_file in agents_dir.glob("*.md"):
+            text = agent_file.read_text(encoding="utf-8")
+            # front matter 在 --- 之间
+            fm = text.split("---")[1]
+            self.assertNotIn("read_file_sources", fm, f"{agent_file.name} still references read_file_sources section")
+            self.assertIn("permissions", fm, f"{agent_file.name} missing permissions dynamic section")
+
+    def test_read_file_sources_section_file_deleted(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        self.assertFalse((repo_root / "prompts" / "sections" / "read_file_sources.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
