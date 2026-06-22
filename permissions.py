@@ -135,3 +135,25 @@ def check_permission(
             return PermissionResult(allowed=True, reason=None)
 
     return PermissionResult(allowed=False, reason=None)
+
+
+def _render_dimension(title: str, rules: tuple[PermissionRule, ...]) -> str:
+    lines = [f"## {title}"]
+    if not rules:
+        lines.append("- （无）")
+    else:
+        for rule in rules:
+            if rule.reason:
+                lines.append(f"- {rule.pattern}  — {rule.reason}")
+            else:
+                lines.append(f"- {rule.pattern}")
+    return "\n".join(lines)
+
+
+def describe_permissions(config: PermissionsConfig, role: str) -> str:
+    parts = [f"# Permissions for {role}", ""]
+    parts.append(_render_dimension("可读路径（read_allow）", _effective_rules(config, role, "read_allow")))
+    parts.append(_render_dimension("禁读路径（read_deny）", _effective_rules(config, role, "read_deny")))
+    parts.append(_render_dimension("可写路径（write_allow）", _effective_rules(config, role, "write_allow")))
+    parts.append(_render_dimension("禁写路径（write_deny）", _effective_rules(config, role, "write_deny")))
+    return "\n\n".join(parts)

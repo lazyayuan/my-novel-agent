@@ -11,6 +11,7 @@ from permissions import (
     PermissionRule,
     PermissionsConfig,
     check_permission,
+    describe_permissions,
     load_permissions,
     _effective_rules,
 )
@@ -210,3 +211,35 @@ class EffectiveRulesTests(unittest.TestCase):
         rules = _effective_rules(self.cfg, "nobody", "read_allow")
         patterns = [r.pattern for r in rules]
         self.assertEqual(patterns, ["planning/outlines/global.md", "planning/outlines/volumes/*.md"])
+
+
+class DescribePermissionsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        _write_config(self.root, _SAMPLE_CONFIG)
+        self.cfg = load_permissions(self.root)
+
+    def test_renders_title_and_four_sections(self):
+        text = describe_permissions(self.cfg, "writer_agent")
+        self.assertIn("# Permissions for writer_agent", text)
+        self.assertIn("## 可读路径（read_allow）", text)
+        self.assertIn("## 禁读路径（read_deny）", text)
+        self.assertIn("## 可写路径（write_allow）", text)
+        self.assertIn("## 禁写路径（write_deny）", text)
+
+    def test_deny_renders_reason(self):
+        text = describe_permissions(self.cfg, "writer_agent")
+        self.assertIn("planning/outlines/global.md", text)
+        self.assertIn("大纲已在系统提示中", text)
+
+    def test_write_allow_includes_role_append(self):
+        text = describe_permissions(self.cfg, "writer_agent")
+        self.assertIn("chapters/", text)
+        self.assertIn("planning/finalizations/", text)
+
+    def test_empty_section_shows_placeholder(self):
+        text = describe_permissions(self.cfg, "writer_agent")
+        # write_deny 为空，应显示「（无）」
+        self.assertIn("（无）", text)
