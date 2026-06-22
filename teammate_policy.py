@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 
 _FIXED_TEAMMATE_POLICY = {
     "plan_agent": {
@@ -29,7 +27,6 @@ _FIXED_TEAMMATE_POLICY = {
             "task_update",
             "idle",
         ],
-        "write_roots": ["."],
     },
     "writer_agent": {
         "role": "writer",
@@ -53,7 +50,6 @@ _FIXED_TEAMMATE_POLICY = {
             "task_update",
             "idle",
         ],
-        "write_roots": ["chapters", "planning/finalizations"],
     },
     "graph_agent": {
         "role": "graph_agent",
@@ -77,7 +73,6 @@ _FIXED_TEAMMATE_POLICY = {
             "task_update",
             "idle",
         ],
-        "write_roots": ["planning/finalizations"],
     },
 }
 
@@ -135,12 +130,6 @@ def fixed_teammate_tool_names(name: str) -> list[str]:
     return [str(tool) for tool in tools]
 
 
-def fixed_teammate_write_roots(name: str) -> list[str]:
-    policy = _FIXED_TEAMMATE_POLICY.get(str(name), {})
-    roots = policy.get("write_roots", [])
-    return [str(root) for root in roots]
-
-
 def is_pending_unblocked(task: dict) -> bool:
     if str(task.get("status", "")).strip().lower() != "pending":
         return False
@@ -171,21 +160,3 @@ def can_claim_task(teammate_name: str, task: dict, allow_ownerless_non_fixed: bo
 def can_update_task(teammate_name: str, task: dict) -> bool:
     owner = str(task.get("owner") or "").strip()
     return owner == str(teammate_name)
-
-
-def can_write_path(teammate_name: str, target_path: Path, workspace_root: Path) -> bool:
-    if not is_fixed_teammate(teammate_name):
-        return True
-
-    roots = fixed_teammate_write_roots(teammate_name)
-    if not roots:
-        return False
-
-    relative = target_path.resolve().relative_to(workspace_root.resolve())
-    for root in roots:
-        try:
-            relative.relative_to(Path(root))
-            return True
-        except ValueError:
-            continue
-    return False

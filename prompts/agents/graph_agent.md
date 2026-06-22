@@ -2,7 +2,6 @@
 name: graph_agent
 sections:
   - core
-  - read_file_sources
   - novel
   - owned_tasking
   - subagent_delegation

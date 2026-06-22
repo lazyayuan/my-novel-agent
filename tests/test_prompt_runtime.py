@@ -320,7 +320,7 @@ Return JSON only.
         self.assertIn("不得捏造节点 ID", graph_prompt)
         self.assertNotIn("ask_graph_explorer", plan_prompt)
 
-    def test_repository_read_file_agents_include_source_map_section(self):
+    def test_read_file_sources_section_removed_from_all_agents(self):
         repo_root = Path(__file__).resolve().parents[1]
         runtime = PromptRuntime(
             workdir=repo_root,
@@ -344,14 +344,9 @@ Return JSON only.
         ):
             with self.subTest(prompt_name=prompt_name):
                 prompt = runtime.build(prompt_name, agent_name=prompt_name)
-                self.assertTrue(
-                    "Allowed file sources:" in prompt or "允许的文件来源：" in prompt,
-                    f"{prompt_name}: missing file sources header",
-                )
-                self.assertIn("planning/outlines/global.md", prompt)
-                self.assertTrue(
-                    "Examples:" in prompt or "示例：" in prompt,
-                    f"{prompt_name}: missing examples header",
+                self.assertNotIn(
+                    "允许的文件来源：", prompt,
+                    f"{prompt_name}: old file sources header still present",
                 )
 
     def test_repository_update_sections_define_finalization_extraction_guidance(self):

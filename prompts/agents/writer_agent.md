@@ -2,7 +2,6 @@
 name: writer_agent
 sections:
   - core
-  - read_file_sources
   - novel_outlines
   - novel_ledgers
   - novel_graph

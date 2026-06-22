@@ -2,7 +2,6 @@
 name: subagent_explore
 sections:
   - core
-  - read_file_sources
   - novel
   - tool_rules
   - humanizer

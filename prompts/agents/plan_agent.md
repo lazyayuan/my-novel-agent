@@ -2,7 +2,6 @@
 name: plan_agent
 sections:
   - core
-  - read_file_sources
   - novel_outlines
   - novel_graph
   - subagent_delegation
