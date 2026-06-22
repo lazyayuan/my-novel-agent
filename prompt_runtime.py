@@ -10,11 +10,13 @@ from typing import Callable
 
 import yaml
 
+from permissions import PermissionsConfig, describe_permissions
+
 
 DYNAMIC_BOUNDARY = "=== DYNAMIC_BOUNDARY ==="
 
 _PLACEHOLDER_PATTERN = re.compile(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}")
-_SUPPORTED_DYNAMIC_SECTIONS = {"tools", "skills", "runtime_context"}
+_SUPPORTED_DYNAMIC_SECTIONS = {"tools", "skills", "runtime_context", "permissions"}
 _SUPPORTED_PLACEHOLDERS = {
     "workdir",
     "model",
@@ -41,6 +43,7 @@ class PromptRuntime:
         model: str = "",
         model_provider: Callable[[], str] | None = None,
         prompts_dir: Path | None = None,
+        permissions_config: PermissionsConfig | None = None,
     ):
         self.workdir = Path(workdir)
         if model_provider is not None and not callable(model_provider):
@@ -54,6 +57,7 @@ class PromptRuntime:
         self.prompts_dir = Path(prompts_dir) if prompts_dir else self.workdir / "prompts"
         self._tools_provider = tools_provider
         self._skills_provider = skills_provider
+        self._permissions_config = permissions_config
 
     def build(
         self,
@@ -160,7 +164,15 @@ class PromptRuntime:
             return self._render_skills()
         if name == "runtime_context":
             return self._render_runtime_context(context)
+        if name == "permissions":
+            return self._render_permissions(context)
         raise PromptRuntimeError(f"Unknown dynamic section: {name}")
+
+    def _render_permissions(self, context: dict) -> str:
+        if self._permissions_config is None:
+            return ""
+        role = str(context.get("agent_name", "") or "")
+        return describe_permissions(self._permissions_config, role)
 
     def _render_tools(self, context: dict | None = None) -> str:
         try:

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 from prompt_runtime import DYNAMIC_BOUNDARY
 from prompt_runtime import PromptRuntime
 from prompt_runtime import PromptRuntimeError
+from permissions import load_permissions
 from teammate_policy import lead_tool_names
 
 
@@ -437,6 +439,54 @@ Return JSON only.
         self.assertIn(section_marker, graph_prompt)
         self.assertIn(section_marker, teammate_prompt)
         self.assertNotIn(section_marker, lead_prompt)
+
+
+class PermissionsDynamicSectionTests(unittest.TestCase):
+    def _write_min_repo(self, root):
+        (root / "prompts" / "agents").mkdir(parents=True, exist_ok=True)
+        (root / "prompts" / "sections").mkdir(parents=True, exist_ok=True)
+        (root / "prompts" / "sections" / "core.md").write_text("core", encoding="utf-8")
+        (root / "prompts" / "agents" / "tester.md").write_text(
+            "---\nname: tester\nsections: [core]\ndynamic: [permissions]\n---\nbody",
+            encoding="utf-8",
+        )
+
+    def test_permissions_section_rendered_when_config_provided(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_min_repo(root)
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            (cfg_dir / "permissions.json").write_text(
+                json.dumps({
+                    "global": {"read_allow": [{"pattern": "chapters/*.md"}], "read_deny": [], "write_allow": [], "write_deny": []},
+                    "roles": {"tester": {"write_allow": [{"pattern": "chapters/"}]}},
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            cfg = load_permissions(root)
+            rt = PromptRuntime(
+                workdir=root,
+                tools_provider=lambda ctx: [],
+                skills_provider=lambda: [],
+                permissions_config=cfg,
+            )
+            text = rt.build("tester", agent_name="tester")
+            self.assertIn("# Permissions for tester", text)
+            self.assertIn("chapters/*.md", text)
+            self.assertIn("chapters/", text)
+
+    def test_permissions_section_empty_when_config_not_provided(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_min_repo(root)
+            rt = PromptRuntime(
+                workdir=root,
+                tools_provider=lambda ctx: [],
+                skills_provider=lambda: [],
+            )
+            text = rt.build("tester", agent_name="tester")
+            self.assertNotIn("# Permissions for", text)
 
 
 if __name__ == "__main__":
