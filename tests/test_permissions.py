@@ -344,3 +344,66 @@ class RunFunctionPermissionTests(unittest.TestCase):
         out = s_full.run_write("chapters/chapter_2.md", "content", role="writer_agent")
         self.assertIn("Wrote", out)
         self.assertTrue((self.root / "chapters" / "chapter_2.md").exists())
+
+
+_TEAMMATE_CONFIG = {
+    "global": {
+        "read_allow": [{"pattern": "chapters/"}],
+        "read_deny": [],
+        "write_allow": [],
+        "write_deny": [],
+    },
+    "roles": {
+        "plan_agent": {
+            "write_allow": [{"pattern": "."}],
+        },
+        "writer_agent": {
+            "write_allow": [
+                {"pattern": "chapters/"},
+                {"pattern": "planning/finalizations/"},
+            ],
+        },
+        "graph_agent": {
+            "write_allow": [{"pattern": "planning/finalizations/"}],
+        },
+    },
+}
+
+
+class TeammateWritePathTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        _write_config(self.root, _TEAMMATE_CONFIG)
+        import s_full
+        self._orig_workdir = s_full.WORKDIR
+        self._orig_cfg = getattr(s_full, "PERMISSIONS_CONFIG", None)
+        s_full.WORKDIR = self.root
+        s_full.PERMISSIONS_CONFIG = load_permissions(self.root)
+        self._s_full = s_full
+
+    def tearDown(self):
+        self._s_full.WORKDIR = self._orig_workdir
+        if self._orig_cfg is not None:
+            self._s_full.PERMISSIONS_CONFIG = self._orig_cfg
+
+    def test_writer_write_chapters_passes(self):
+        out = self._s_full.run_write("chapters/chapter_2.md", "x", role="writer_agent")
+        self.assertIn("Wrote", out)
+
+    def test_writer_write_ledgers_denied(self):
+        out = self._s_full.run_write("ledgers/desire/active/DES-001.md", "x", role="writer_agent")
+        self.assertIn("没有权限写入该文件", out)
+
+    def test_plan_agent_write_anywhere_passes(self):
+        out = self._s_full.run_write("planning/notes.md", "x", role="plan_agent")
+        self.assertIn("Wrote", out)
+
+    def test_graph_agent_write_finalizations_passes(self):
+        out = self._s_full.run_write("planning/finalizations/CH-002/finalization.json", "{}", role="graph_agent")
+        self.assertIn("Wrote", out)
+
+    def test_graph_agent_write_chapters_denied(self):
+        out = self._s_full.run_write("chapters/chapter_2.md", "x", role="graph_agent")
+        self.assertIn("没有权限写入该文件", out)

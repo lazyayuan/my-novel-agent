@@ -30,6 +30,8 @@ def _is_glob(pattern: str) -> bool:
 
 
 def _classify_and_match(rel_path: str, pattern: str) -> bool:
+    if pattern == ".":
+        return True
     if pattern.endswith("/"):
         return _match_prefix(rel_path, pattern)
     if _is_glob(pattern):

@@ -67,12 +67,12 @@ from story_time import validate_timeline_order as story_validate_timeline_order
 from teammate_policy import can_auto_claim_task
 from teammate_policy import can_claim_task
 from teammate_policy import can_update_task
-from teammate_policy import can_write_path
+
 from teammate_policy import fixed_teammate_names
 from teammate_policy import fixed_teammate_prompt
 from teammate_policy import fixed_teammate_role
 from teammate_policy import fixed_teammate_tool_names
-from teammate_policy import fixed_teammate_write_roots
+
 from teammate_policy import is_fixed_teammate
 from teammate_policy import lead_tool_names
 
@@ -2387,29 +2387,11 @@ class TeammateManager:
         return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
 
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
-        try:
-            target_path = safe_path(path)
-        except ValueError as exc:
-            return f"Error: {exc}"
-        if not can_write_path(name, target_path, WORKDIR):
-            roots = fixed_teammate_write_roots(name)
-            if roots:
-                return f"Error: {name} may only write under: {', '.join(roots)}"
-            return f"Error: {name} does not have write_file permission"
-        return run_write(path, content)
+        return run_write(path, content, role=name)
 
     def _edit_file_for_member(self, name: str, path: str, old_string: str,
                               new_string: str, replace_all: bool = False) -> str:
-        try:
-            target_path = safe_path(path)
-        except ValueError as exc:
-            return f"Error: {exc}"
-        if not can_write_path(name, target_path, WORKDIR):
-            roots = fixed_teammate_write_roots(name)
-            if roots:
-                return f"Error: {name} may only write under: {', '.join(roots)}"
-            return f"Error: {name} does not have edit_file permission"
-        return run_edit(path, old_string, new_string, replace_all)
+        return run_edit(path, old_string, new_string, replace_all, role=name)
 
     def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
         # 自动修正常见格式错误
@@ -3287,9 +3269,9 @@ def _task_create_with_guard(**kw):
 
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
-    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
-    "write_file":       lambda **kw: run_write(kw["path"], kw["content"]),
-    "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
+    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line"), role="lead"),
+    "write_file":       lambda **kw: run_write(kw["path"], kw["content"], role="lead"),
+    "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False), role="lead"),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True)),
     "update_ledgers":   lambda **kw: run_update_ledgers(kw["chapter_id"], kw["actions"]),
     "resolve_character_ids": lambda **kw: run_resolve_character_ids(kw["names"]),
