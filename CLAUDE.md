@@ -39,7 +39,7 @@ python -m unittest tests.test_trace_logging -v
 python -m unittest tests.test_teammate_policy -v
 python -m unittest tests.test_lead_tool_wiring -v
 python -m unittest tests.test_finalization_http_proxy -v
-python -m unittest tests.test_file_source_rules -v
+python -m unittest tests.test_permissions -v
 python -m unittest tests.test_graph_dryrun -v
 python -m unittest tests.test_message_bus -v
 python -m unittest tests.test_context_compaction -v
@@ -102,7 +102,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
   │     chapter_finalization.py 章节终稿闸门（引用校验→分域草案→按序落盘）
   │     graph_seed.py          CH-001 图谱种子数据
   │     graph_dryrun.py        图谱操作试执行（显式事务回滚）
-  │     file_source_rules.py   文件来源路径白名单校验
+  │     permissions.py        统一权限模型（读/写 allow/deny，global+角色）
   ├── 运行时
   │     model_runtime.py       模型注册表、context window 追踪
   │     prompt_runtime.py      Markdown prompt 装配（prompts/agents/ + prompts/sections/）
@@ -168,7 +168,7 @@ s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、�
 
 ## 改动后最少测试集
 
-改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。改 `finalization_http_proxy.py` 跑 `test_finalization_http_proxy`。改 `graph_dryrun.py` 跑 `test_graph_dryrun`。
+改哪个模块跑哪个测试，对应关系见 `AGENTS.md`。改 lead 工具白名单或队友策略时需跑 `test_teammate_policy` + `test_lead_tool_wiring`。改 `finalization_http_proxy.py` 跑 `test_finalization_http_proxy`。改 `graph_dryrun.py` 跑 `test_graph_dryrun`。改 `permissions.py` 跑 `test_permissions`；改 `prompt_runtime.py` 跑 `test_prompt_runtime`。
 
 ## 工作准则
 
