@@ -30,7 +30,7 @@ from context_compaction import rule_compact_messages
 from context_compaction import shrink_summary_delta
 from context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
-from permissions import PermissionResult, check_permission, load_permissions
+from permissions import check_permission, load_permissions
 
 from hook_runtime import HookManager
 from novel_ledgers import get_ledger_brief as build_ledger_brief

@@ -334,6 +334,11 @@ class RunFunctionPermissionTests(unittest.TestCase):
         out = s_full.run_write("ledgers/desire/active/DES-001.md", "x", role="writer_agent")
         self.assertIn("没有权限写入该文件", out)
 
+    def test_run_edit_denied(self):
+        import s_full
+        out = s_full.run_edit("ledgers/desire/active/DES-001.md", "old", "new", role="writer_agent")
+        self.assertIn("没有权限写入该文件", out)
+
     def test_run_write_allowed(self):
         import s_full
         out = s_full.run_write("chapters/chapter_2.md", "content", role="writer_agent")
