@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -190,3 +191,94 @@ def trial_apply(
         return {**result, "file_diff": file_diff}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# --- path matching for trial trigger ---
+
+_TRIAL_TARGETS = {
+    "planning/finalizations/ledger_actions.json": "ledger",
+    "planning/finalizations/card_actions.json": "cards",
+}
+
+
+def read_finalization_chapter_id(workdir: Path) -> str:
+    """Read chapter_id from planning/finalizations/finalization.json, default CH-000."""
+    path = Path(workdir) / "planning" / "finalizations" / "finalization.json"
+    if not path.exists():
+        return "CH-000"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return str(data.get("chapter_id", "CH-000"))
+    except (json.JSONDecodeError, OSError):
+        return "CH-000"
+
+
+# --- report formatting ---
+
+_MAX_REPORT_CHARS = 2000
+
+
+def format_trial_report(domain: str, chapter_id: str, report: Dict[str, Any]) -> str:
+    """Format trial_apply report into compact Markdown for write_file return."""
+    status = "PASS" if report.get("ok") else "FAIL"
+    lines = [
+        "",
+        f"--- Trial Apply (domain={domain}, {chapter_id}) ---",
+        f"status: {status}",
+    ]
+
+    # applied
+    applied = report.get("applied", [])
+    if applied:
+        lines.append(f"applied: {applied}")
+
+    # created_ids
+    created_ids = report.get("created_ids", {})
+    if created_ids:
+        lines.append(f"created_ids: {created_ids}")
+
+    # warnings
+    warnings = report.get("warnings", [])
+    if warnings:
+        lines.append("warnings:")
+        for w in warnings:
+            lines.append(f"  - {w}")
+
+    # errors (with truncation)
+    errors = report.get("errors", [])
+    if errors:
+        lines.append("errors:")
+        truncated = False
+        remaining = 0
+        budget = _MAX_REPORT_CHARS - 500  # reserve for header/footer/diff
+        for i, e in enumerate(errors):
+            entry = f"  - {e}"
+            if budget - len(entry) < 0:
+                truncated = True
+                remaining = len(errors) - i
+                break
+            budget -= len(entry)
+            lines.append(entry)
+        if truncated:
+            lines.append(f"  ... (truncated, {remaining} more)")
+
+    # file_diff
+    file_diff = report.get("file_diff", [])
+    if file_diff:
+        lines.append("file_diff:")
+        budget = _MAX_REPORT_CHARS - sum(len(l) + 1 for l in lines) - 50
+        truncated = False
+        remaining = 0
+        for i, d in enumerate(file_diff):
+            entry = f"  {d}"
+            if budget - len(entry) < 0:
+                truncated = True
+                remaining = len(file_diff) - i
+                break
+            budget -= len(entry)
+            lines.append(entry)
+        if truncated:
+            lines.append(f"  ... (truncated, {remaining} more)")
+
+    lines.append("----------------------------------------")
+    return "\n".join(lines)

@@ -33,6 +33,7 @@ from dotenv import load_dotenv
 from permissions import check_permission, load_permissions
 
 from hook_runtime import HookManager
+from finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
 from novel_ledgers import get_ledger_brief as build_ledger_brief
 from novel_ledgers import update_ledgers as apply_ledger_updates
 from novel_graph import GraphConfig
@@ -1018,6 +1019,12 @@ def run_write(path: str, content: str, role: str = "lead") -> str:
         return f"Wrote {len(content)} bytes to {path}"
     except Exception as e:
         return f"Error: {e}"
+
+
+def _read_finalization_chapter_id() -> str:
+    """Read chapter_id from planning/finalizations/finalization.json, default CH-000."""
+    return read_finalization_chapter_id(WORKDIR)
+
 
 def run_edit(path: str, old_string: str, new_string: str,
              replace_all: bool = False, role: str = "lead") -> str:
@@ -2394,7 +2401,22 @@ class TeammateManager:
         return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
 
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
-        return run_write(path, content, role=name)
+        base = run_write(path, content, role=name)
+        if name == "writer_agent" and not base.startswith("Error:"):
+            norm = path.replace("\\", "/")
+            while norm.startswith("./"):
+                norm = norm[2:]
+            domain = _TRIAL_TARGETS.get(norm)
+            if domain is not None:
+                try:
+                    actions_data = json.loads(content)
+                    actions = actions_data.get("actions", []) if isinstance(actions_data, dict) else []
+                except (json.JSONDecodeError, TypeError):
+                    return base
+                chapter_id = _read_finalization_chapter_id()
+                report = trial_apply(WORKDIR, LEDGER_ROOT, chapter_id, domain, actions)
+                base = base + "\n" + format_trial_report(domain, chapter_id, report)
+        return base
 
     def _read_file_for_member(self, name: str, path: str, limit: int = None,
                                start_line: int = None, end_line: int = None) -> str:

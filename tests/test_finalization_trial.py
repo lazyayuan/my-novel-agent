@@ -313,3 +313,72 @@ class TrialDomainValidation(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         self.assertTrue(any("Unknown domain" in e for e in result["errors"]))
+
+
+from finalization_trial import format_trial_report
+
+
+class FormatReportTests(unittest.TestCase):
+    """报告格式化：正确格式 + 截断。"""
+
+    def test_pass_format(self):
+        report = {
+            "ok": True, "applied": ["update:DES-001"], "created_ids": {},
+            "warnings": [], "errors": [], "file_diff": ["M ledgers/desire/active/DES-001.md"],
+        }
+        text = format_trial_report("ledger", "CH-002", report)
+        self.assertIn("Trial Apply", text)
+        self.assertIn("domain=ledger", text)
+        self.assertIn("CH-002", text)
+        self.assertIn("PASS", text)
+        self.assertIn("M ledgers/desire/active/DES-001.md", text)
+
+    def test_fail_format(self):
+        report = {
+            "ok": False, "applied": [], "created_ids": {},
+            "warnings": ["warning msg"],
+            "errors": ["Action 0 stale: note changed since draft was generated"],
+            "file_diff": [],
+        }
+        text = format_trial_report("ledger", "CH-002", report)
+        self.assertIn("FAIL", text)
+        self.assertIn("Action 0 stale", text)
+        self.assertIn("warning msg", text)
+
+    def test_truncation(self):
+        """超长 errors 截断到约 2000 字符内。"""
+        long_errors = [f"Action {i}: error description here" for i in range(50)]
+        report = {
+            "ok": False, "applied": [], "created_ids": {},
+            "warnings": [], "errors": long_errors, "file_diff": [],
+        }
+        text = format_trial_report("ledger", "CH-002", report)
+        self.assertLessEqual(len(text), 2200)  # 允许略超，但截断生效
+        self.assertIn("truncated", text)
+
+    def test_created_ids_format(self):
+        report = {
+            "ok": True, "applied": ["add:DES-003"], "created_ids": {"0": "DES-003"},
+            "warnings": [], "errors": [],
+            "file_diff": ["+ ledgers/desire/active/DES-003.md"],
+        }
+        text = format_trial_report("ledger", "CH-002", report)
+        self.assertIn("DES-003", text)
+
+
+from finalization_trial import _TRIAL_TARGETS
+
+
+class TrialTargetsTests(unittest.TestCase):
+    """_TRIAL_TARGETS 映射正确，非目标路径返回 None。"""
+
+    def test_ledger_actions_path(self):
+        self.assertEqual(_TRIAL_TARGETS.get("planning/finalizations/ledger_actions.json"), "ledger")
+
+    def test_card_actions_path(self):
+        self.assertEqual(_TRIAL_TARGETS.get("planning/finalizations/card_actions.json"), "cards")
+
+    def test_non_target_path_returns_none(self):
+        self.assertIsNone(_TRIAL_TARGETS.get("chapters/CH-002.md"))
+        self.assertIsNone(_TRIAL_TARGETS.get("planning/finalizations/graph_actions.json"))
+        self.assertIsNone(_TRIAL_TARGETS.get("planning/finalizations/finalization.json"))
