@@ -130,6 +130,7 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         "NOVEL_AGENT_TRACE": "1",
         "NOVEL_AGENT_TRACE_DIR": str(traces_root.resolve()),
         "TERM": "dumb",
+        "PYTHONIOENCODING": "utf-8",
     }
     proc = subprocess.Popen(
         ["python", "s_full.py"],

@@ -25,7 +25,8 @@ class WorktreeIsolation:
     _worktree_path: Optional[Path] = field(default=None, repr=False)
 
     def _run_git(self, *args, cwd: Path = None) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", *args], cwd=cwd or self.repo_root, capture_output=True, text=True)
+        return subprocess.run(["git", *args], cwd=cwd or self.repo_root,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def setup(self) -> Path:
         self.worktree_root.mkdir(parents=True, exist_ok=True)
