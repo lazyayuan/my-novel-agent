@@ -19,7 +19,6 @@ from novel_ledgers import (
 from character_cards import (
     _validate_content,
     cards_root,
-    ensure_cards_dir,
     parse_character_id,
 )
 
@@ -28,10 +27,14 @@ def _validate_each_ledger_action(
     root: Path, chapter_id: str, actions: list
 ) -> List[str]:
     """Validate ledger actions one by one, collecting ALL errors (not just first)."""
-    parse_chapter_id(chapter_id)
+    errors: List[str] = []
+    try:
+        parse_chapter_id(chapter_id)
+    except ValueError as exc:
+        errors.append(str(exc))
+        return errors
     if not isinstance(actions, list):
         return ["actions must be a list"]
-    errors: List[str] = []
     for index, action in enumerate(actions):
         try:
             validate_action(action, index)
