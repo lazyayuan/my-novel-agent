@@ -243,3 +243,46 @@ class DescribePermissionsTests(unittest.TestCase):
         text = describe_permissions(self.cfg, "writer_agent")
         # write_deny 为空，应显示「（无）」
         self.assertIn("（无）", text)
+
+
+class RepoConfigTests(unittest.TestCase):
+    def test_repo_config_loads_and_has_expected_rules(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        cfg = load_permissions(repo_root)
+
+        # read_allow 迁移自 read_file_sources.md 的 12 条
+        read_allow_patterns = [r.pattern for r in cfg.global_rules.read_allow]
+        self.assertIn("planning/outlines/global.md", read_allow_patterns)
+        self.assertIn("planning/outlines/volumes/*.md", read_allow_patterns)
+        self.assertIn("planning/outlines/chapters/*.md", read_allow_patterns)
+        self.assertIn("characters/base/*.md", read_allow_patterns)
+        self.assertIn("ledgers/desire/*/*.md", read_allow_patterns)
+        self.assertIn("ledgers/cost/*/*.md", read_allow_patterns)
+        self.assertIn("ledgers/info_gap/*/*.md", read_allow_patterns)
+        self.assertIn("chapters/*.md", read_allow_patterns)
+        self.assertIn("planning/finalizations/*/finalization.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/*/ledger_actions.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/*/card_actions.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/*/graph_actions.json", read_allow_patterns)
+        self.assertEqual(len(read_allow_patterns), 12)
+
+        # read_deny 禁读大纲和卷纲，带 reason
+        read_deny_patterns = [r.pattern for r in cfg.global_rules.read_deny]
+        self.assertIn("planning/outlines/global.md", read_deny_patterns)
+        self.assertIn("planning/outlines/volumes/*.md", read_deny_patterns)
+
+        # write_allow 角色迁移自 write_roots
+        self.assertEqual(
+            [r.pattern for r in cfg.roles["plan_agent"].write_allow], ["."]
+        )
+        self.assertEqual(
+            [r.pattern for r in cfg.roles["writer_agent"].write_allow],
+            ["chapters/", "planning/finalizations/"],
+        )
+        self.assertEqual(
+            [r.pattern for r in cfg.roles["graph_agent"].write_allow],
+            ["planning/finalizations/"],
+        )
+
+        # lead 显式空配置存在
+        self.assertIn("lead", cfg.roles)

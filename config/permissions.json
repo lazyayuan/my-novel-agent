@@ -1,0 +1,44 @@
+{
+  "global": {
+    "read_allow": [
+      {"pattern": "planning/outlines/global.md"},
+      {"pattern": "planning/outlines/volumes/*.md"},
+      {"pattern": "planning/outlines/chapters/*.md"},
+      {"pattern": "characters/base/*.md"},
+      {"pattern": "ledgers/desire/*/*.md"},
+      {"pattern": "ledgers/cost/*/*.md"},
+      {"pattern": "ledgers/info_gap/*/*.md"},
+      {"pattern": "chapters/*.md"},
+      {"pattern": "planning/finalizations/*/finalization.json"},
+      {"pattern": "planning/finalizations/*/ledger_actions.json"},
+      {"pattern": "planning/finalizations/*/card_actions.json"},
+      {"pattern": "planning/finalizations/*/graph_actions.json"}
+    ],
+    "read_deny": [
+      {"pattern": "planning/outlines/global.md", "reason": "大纲已在系统提示中，无需重复读取"},
+      {"pattern": "planning/outlines/volumes/*.md", "reason": "当前卷纲已在系统提示中，无需重复读取"}
+    ],
+    "write_allow": [],
+    "write_deny": []
+  },
+  "roles": {
+    "lead": {
+      "read_allow": [],
+      "read_deny": [],
+      "write_allow": [],
+      "write_deny": []
+    },
+    "plan_agent": {
+      "write_allow": [{"pattern": "."}]
+    },
+    "writer_agent": {
+      "write_allow": [
+        {"pattern": "chapters/"},
+        {"pattern": "planning/finalizations/"}
+      ]
+    },
+    "graph_agent": {
+      "write_allow": [{"pattern": "planning/finalizations/"}]
+    }
+  }
+}
