@@ -8,12 +8,11 @@ chapter_id: CH-012
 
 # 扣分阈值（可调）
 thresholds:
-  missing_chapter: 100
-  invalid_ref: 5
-  invalid_ref_cap: 30
-  bad_ledger_path: 10
-  missing_finalization: 20
+  missing_artifact: 33
   token_overage: 10
   duration_overage: 10
-  raw_cypher: 10
-  missing_step: 10
+  toolcall_overage: 10
+  errorrate_overage: 10
+  cachehit_overage: 10
+  graphquery_overage: 10
+  dryrun_missing: 10
