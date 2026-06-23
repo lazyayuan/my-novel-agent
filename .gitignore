@@ -90,4 +90,10 @@ team/
 .team/
 planning/
 characters/
+# Eval runs
+.evals/
+evals/runs/
+
+# Sessions
 .sessions/evals/runs/
+.sessions

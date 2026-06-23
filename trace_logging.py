@@ -52,7 +52,10 @@ class TraceLogger:
             self.log_dir.mkdir(parents=True, exist_ok=True)
 
     def start_session(self, session_id: str, model: str) -> None:
-        """开始新的 trace session"""
+        """开始新的 trace session
+
+        如果 trace 文件已存在（session switch 场景），追加而非覆盖。
+        """
         if not self.enabled:
             return
 
@@ -65,12 +68,21 @@ class TraceLogger:
         date_dir.mkdir(parents=True, exist_ok=True)
 
         filename = f"session_{session_id}.jsonl"
-        self._file = open(date_dir / filename, "w", encoding="utf-8")
+        filepath = date_dir / filename
+        is_resume = filepath.exists() and filepath.stat().st_size > 0
 
-        self._write_event("trace_session_start", {
-            "session_id": session_id,
-            "model": model,
-        })
+        self._file = open(filepath, "a" if is_resume else "w", encoding="utf-8")
+
+        if is_resume:
+            self._write_event("trace_session_resumed", {
+                "session_id": session_id,
+                "model": model,
+            })
+        else:
+            self._write_event("trace_session_start", {
+                "session_id": session_id,
+                "model": model,
+            })
 
     def end_session(self, total_requests: int) -> None:
         """结束 trace session"""

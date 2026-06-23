@@ -253,20 +253,37 @@ class NovelGraphStore:
                 and action.get("to_id")
             }
             timepoints: List[Dict[str, Any]] = []
+            errors: List[str] = []
             for action in planned:
                 warnings.extend(_graph_action_warnings(action))
+                # Per-action validation: collect errors instead of raising
+                try:
+                    op = action.get("op")
+                    if op == "upsert_node":
+                        node = action.get("node", {})
+                        _require_kind(node.get("kind"))
+                        _require_text(node.get("id"), "node.id")
+                    elif op == "upsert_relationship":
+                        _require_text(action.get("from_id"), "from_id")
+                        _require_text(action.get("to_id"), "to_id")
+                        _require_text(action.get("type"), "type")
+                except ValueError as e:
+                    desc = self._describe_action(action)
+                    errors.append(f"[{desc}] {e}")
                 timepoint = _timepoint_from_action(action)
                 if timepoint is not None:
                     if timepoint.get("id") in mainline_timepoint_ids:
                         timepoint.setdefault("timeline_id", "TL-MAIN")
                     timepoints.append(timepoint)
             timeline_validation = validate_timeline_order(timepoints)
-            if not timeline_validation["ok"]:
-                raise ValueError(timeline_validation["errors"][0])
+            errors.extend(str(item) for item in timeline_validation.get("errors") or [])
             warnings.extend(str(item) for item in timeline_validation.get("warnings") or [])
-            result["planned"] = [self._describe_action(action) for action in planned]
-            result["warnings"] = warnings
-            result["ok"] = True
+            if errors:
+                result["errors"] = errors
+            else:
+                result["planned"] = [self._describe_action(action) for action in planned]
+                result["warnings"] = warnings
+                result["ok"] = True
         except Exception as exc:
             result["errors"].append(str(exc))
         return result
@@ -276,53 +293,56 @@ class NovelGraphStore:
         try:
             validation = self.validate_graph_actions(actions)
             if not validation["ok"]:
-                raise ValueError(validation["errors"][0])
+                raise ValueError("验证失败:\n" + "\n".join(validation["errors"]))
             result["warnings"] = list(validation.get("warnings") or [])
             planned = [self._normalize_action(action, index) for index, action in enumerate(actions)]
 
             def _execute_batch(tx: Any) -> None:
                 for action in planned:
-                    op = action["op"]
-                    if op == "upsert_node":
-                        if "old" in action or "new" in action:
-                            node = action["node"]
-                            kind = _require_kind(node.get("kind"))
-                            node_id = _require_text(node.get("id"), "node.id")
-                            old = action.get("old", {})
-                            new = action.get("new", {})
-                            conflict_result = self._check_node_conflict(
-                                kind, node_id, old, action.get("old_injection_failed", False), tx=tx,
-                            )
-                            if conflict_result["status"] == "create":
-                                self.upsert_node_from_new(kind, node_id, new, tx=tx)
-                            elif conflict_result["status"] == "update":
-                                self.upsert_node_from_new(kind, node_id, new, tx=tx)
+                    try:
+                        op = action["op"]
+                        if op == "upsert_node":
+                            if "old" in action or "new" in action:
+                                node = action["node"]
+                                kind = _require_kind(node.get("kind"))
+                                node_id = _require_text(node.get("id"), "node.id")
+                                old = action.get("old", {})
+                                new = action.get("new", {})
+                                conflict_result = self._check_node_conflict(
+                                    kind, node_id, old, action.get("old_injection_failed", False), tx=tx,
+                                )
+                                if conflict_result["status"] == "create":
+                                    self.upsert_node_from_new(kind, node_id, new, tx=tx)
+                                elif conflict_result["status"] == "update":
+                                    self.upsert_node_from_new(kind, node_id, new, tx=tx)
+                                else:
+                                    raise ValueError(conflict_result["error"])
                             else:
-                                raise ValueError(conflict_result["error"])
-                        else:
-                            self.upsert_node(action["node"], tx=tx)
-                        result["applied"].append(self._describe_action(action))
-                    elif op == "upsert_relationship":
-                        self.upsert_relationship(
-                            action["from_id"],
-                            action["to_id"],
-                            action["type"],
-                            action.get("properties", {}),
-                            tx=tx,
-                        )
-                        result["applied"].append(self._describe_action(action))
-                    elif op == "replace_current_state":
-                        self.replace_current_state(action, tx=tx)
-                        result["applied"].append(self._describe_action(action))
-                    elif op == "record_belief":
-                        self.record_belief(action, tx=tx)
-                        result["applied"].append(self._describe_action(action))
-                    elif op == "record_info_gap":
-                        self.record_info_gap(action, tx=tx)
-                        result["applied"].append(self._describe_action(action))
-                    elif op == "link_ledger_ref":
-                        self.link_ledger_ref(action, tx=tx)
-                        result["applied"].append(self._describe_action(action))
+                                self.upsert_node(action["node"], tx=tx)
+                            result["applied"].append(self._describe_action(action))
+                        elif op == "upsert_relationship":
+                            self.upsert_relationship(
+                                action["from_id"],
+                                action["to_id"],
+                                action["type"],
+                                action.get("properties", {}),
+                                tx=tx,
+                            )
+                            result["applied"].append(self._describe_action(action))
+                        elif op == "replace_current_state":
+                            self.replace_current_state(action, tx=tx)
+                            result["applied"].append(self._describe_action(action))
+                        elif op == "record_belief":
+                            self.record_belief(action, tx=tx)
+                            result["applied"].append(self._describe_action(action))
+                        elif op == "record_info_gap":
+                            self.record_info_gap(action, tx=tx)
+                            result["applied"].append(self._describe_action(action))
+                        elif op == "link_ledger_ref":
+                            self.link_ledger_ref(action, tx=tx)
+                            result["applied"].append(self._describe_action(action))
+                    except Exception as e:
+                        raise ValueError(f"[{self._describe_action(action)}] {e}") from e
 
             if tx is not None:
                 _execute_batch(tx)

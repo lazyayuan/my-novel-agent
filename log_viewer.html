@@ -642,7 +642,7 @@ body {
   <h1>📖 NovelAgent Log Viewer</h1>
   <span class="session-info" id="sessionInfo">选择日志文件开始</span>
   <div class="actions">
-    <button class="btn" id="btnFolder" title="选择 .logs 作为固定工作区">📂 选择工作区</button>
+    <button class="btn" id="btnFolder" title="选择项目根目录，自动检测 .logs 子目录">📂 选择项目根目录</button>
     <button class="btn" id="btnClearWs" title="清除固定工作区" style="display:none">✕ 清除</button>
     <button class="btn" id="btnCollapseAll">折叠全部</button>
     <button class="btn" id="btnExpandAll">展开全部</button>
@@ -668,7 +668,7 @@ body {
     <div class="file-list" id="fileList">
       <div class="welcome">
         <div class="icon">📂</div>
-        <p>点击上方「选择文件夹」选择 <code>.logs</code> 目录，或「选择文件」加载单个日志</p>
+        <p>点击上方「选择项目根目录」自动检测 <code>.logs</code> 目录，或「选择文件」加载单个日志</p>
       </div>
     </div>
   </div>
@@ -677,7 +677,7 @@ body {
     <div class="welcome" id="welcome">
       <div class="icon">📖</div>
       <h2>NovelAgent 日志可视化</h2>
-      <p>点击「选择工作区」选择 <code>.logs</code> 文件夹，选择一次后自动记住。支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
+      <p>点击「选择项目根目录」自动检测 <code>.logs</code> 目录，选择一次后自动记住。支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
     </div>
   </div>
 </div>
@@ -742,7 +742,7 @@ document.getElementById('btnClearWs').addEventListener('click', async () => {
   document.getElementById('timelineArea').innerHTML = `<div class="welcome" id="welcome">
     <div class="icon">📖</div>
     <h2>NovelAgent 日志可视化</h2>
-    <p>点击「选择工作区」加载 <code>.logs</code> 文件夹，支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
+    <p>点击「选择项目根目录」自动检测 <code>.logs</code> 目录，支持拖拽 <code>.jsonl</code> 文件到此窗口。</p>
   </div>`;
   document.getElementById('sessionInfo').textContent = '选择日志文件开始';
 });
@@ -765,7 +765,7 @@ async function saveWorkspace(dirHandle) {
   const tx = db.transaction(DB_STORE, 'readwrite');
   tx.objectStore(DB_STORE).put(dirHandle, 'dirHandle');
   await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = rej; });
-  updateWsIndicator(dirHandle.name);
+  // loadDirectoryHandle 中会更新指示器，这里不重复设置
 }
 
 async function loadWorkspace() {
@@ -821,19 +821,24 @@ document.getElementById('fileInput').addEventListener('change', async (e) => {
 document.getElementById('folderInput').addEventListener('change', async (e) => {
   const files = Array.from(e.target.files).filter(f => f.name.endsWith('.jsonl'));
   if (!files.length) return;
-  allFiles = files.map(f => {
+  allFiles = [];
+  for (const f of files) {
     const parts = f.webkitRelativePath.split('/');
     const dateMatch = parts.find(p => /^\d{8}$/.test(p));
     const timeMatch = f.name.match(/session_(\d{8})(\d{4})/);
-    return {
+    const text = await f.text();
+    const firstMsg = getFirstUserMsgFromText(text);
+    allFiles.push({
       name: f.name,
       path: f.webkitRelativePath,
       date: dateMatch || '',
       time: timeMatch ? timeMatch[2] : '',
       size: f.size,
       file: f,
-    };
-  });
+      _text: text,
+      label: firstMsg,
+    });
+  }
   allFiles.sort((a, b) => b.name.localeCompare(a.name));
   renderFileList();
 });
@@ -848,24 +853,44 @@ document.addEventListener('drop', async (e) => {
   if (files.length === 1) {
     await loadSingleFile(files[0]);
   } else if (files.length > 1) {
-    allFiles = files.map(f => {
+    allFiles = [];
+    for (const f of files) {
       const timeMatch = f.name.match(/session_(\d{8})(\d{4})/);
-      return { name: f.name, path: f.name, date: timeMatch?.[1] || '', time: timeMatch?.[2] || '', size: f.size, file: f };
-    });
+      const text = await f.text();
+      const firstMsg = getFirstUserMsgFromText(text);
+      allFiles.push({ name: f.name, path: f.name, date: timeMatch?.[1] || '', time: timeMatch?.[2] || '', size: f.size, file: f, _text: text, label: firstMsg });
+    }
     allFiles.sort((a, b) => b.name.localeCompare(a.name));
     renderFileList();
   }
 });
 
 async function loadDirectoryHandle(dirHandle) {
+  // 自动检测 .logs 子目录：如果选中的是项目根目录，则进入 .logs/
+  let targetHandle = dirHandle;
+  let subPath = '';
+  try {
+    const logsHandle = await dirHandle.getDirectoryHandle('.logs');
+    targetHandle = logsHandle;
+    subPath = '/.logs';
+  } catch (e) {
+    // 没有 .logs 子目录，直接使用选中的目录
+  }
+
+  // 更新指示器
+  const displayPath = subPath ? `${dirHandle.name}${subPath}` : dirHandle.name;
+  document.getElementById('sessionInfo').textContent = `工作区: ${displayPath}`;
+
   allFiles = [];
-  for await (const [name, handle] of dirHandle) {
+  for await (const [name, handle] of targetHandle) {
     if (handle.kind === 'directory') {
       // It's a date folder like 20260601
       for await (const [fname, fhandle] of handle) {
         if (fname.endsWith('.jsonl') && fhandle.kind === 'file') {
           const file = await fhandle.getFile();
           const timeMatch = fname.match(/session_(\d{8})(\d{4})/);
+          const text = await file.text();
+          const firstMsg = getFirstUserMsgFromText(text);
           allFiles.push({
             name: fname,
             path: `${name}/${fname}`,
@@ -873,17 +898,23 @@ async function loadDirectoryHandle(dirHandle) {
             time: timeMatch?.[2] || '',
             size: file.size,
             file: file,
+            _text: text,
+            label: firstMsg,
           });
         }
       }
     } else if (name.endsWith('.jsonl') && handle.kind === 'file') {
       const file = await handle.getFile();
       const timeMatch = name.match(/session_(\d{8})(\d{4})/);
+      const text = await file.text();
+      const firstMsg = getFirstUserMsgFromText(text);
       allFiles.push({
         name, path: name,
         date: timeMatch?.[1] || '',
         time: timeMatch?.[2] || '',
         size: file.size, file,
+        _text: text,
+        label: firstMsg,
       });
     }
   }
@@ -894,6 +925,7 @@ async function loadDirectoryHandle(dirHandle) {
 async function loadSingleFile(file) {
   const text = await file.text();
   const timeMatch = file.name.match(/session_(\d{8})(\d{4})/);
+  const firstMsg = getFirstUserMsgFromText(text);
   allFiles = [{
     name: file.name,
     path: file.name,
@@ -902,6 +934,7 @@ async function loadSingleFile(file) {
     size: file.size,
     file: file,
     _text: text,
+    label: firstMsg,
   }];
   renderFileList();
   selectFile(0);
@@ -939,9 +972,10 @@ function renderFileList() {
       const sizeK = item.size > 1024 ? `${(item.size / 1024).toFixed(0)}K` : `${item.size}B`;
       const colorIdx = item._idx % 6;
       const colors = ['#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#f778ba', '#39d2c0'];
+      const displayLabel = item.label || '(没有数据)';
       html += `<div class="file-item" data-idx="${item._idx}" onclick="selectFile(${item._idx})">
         <span class="dot" style="background:${colors[colorIdx]}"></span>
-        <span>${item.name.replace('.jsonl', '').replace('session_', '')}</span>
+        <span class="file-label">${displayLabel}</span>
         <span class="time">${timeLabel} · ${sizeK}</span>
       </div>`;
     }
@@ -979,8 +1013,30 @@ async function selectFile(idx) {
   }
 
   parsedEvents = parseJsonl(text);
+  // 确保文件列表标签已更新
+  const el = document.querySelector(`.file-item[data-idx="${idx}"] .file-label`);
+  if (el) el.textContent = f.label || '(没有数据)';
   renderAgentFilter(parsedEvents);
   renderTimeline(parsedEvents);
+}
+
+// 从 JSONL 文本中提取第一条用户消息
+function getFirstUserMsgFromText(text) {
+  const events = parseJsonl(text);
+  events.sort((a, b) => (a.epoch_ms || 0) - (b.epoch_ms || 0));
+  for (const ev of events) {
+    const msgs = ev.data?.messages || [];
+    for (const msg of msgs) {
+      if (msg.role === 'user') {
+        let content = typeof msg.content === 'string'
+          ? msg.content
+          : JSON.stringify(msg.content);
+        if (content.length > 80) content = content.substring(0, 77) + '...';
+        return content;
+      }
+    }
+  }
+  return null;
 }
 
 function parseJsonl(text) {

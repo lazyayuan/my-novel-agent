@@ -19,6 +19,8 @@ class FinalizationProxyHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/api/graph/op":
             self._handle_graph_op()
+        elif self.path == "/api/graph/ops":
+            self._handle_graph_ops_batch()
         elif self.path == "/api/ledger/op":
             self._handle_domain_op("ledger")
         elif self.path == "/api/card/op":
@@ -43,6 +45,25 @@ class FinalizationProxyHandler(BaseHTTPRequestHandler):
             store = self.__class__.store_factory()
             try:
                 result = store.update_graph([op])
+            finally:
+                store.close()
+            self._send_json(200, result)
+        except ValueError as e:
+            self._send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self._send_json(500, {"ok": False, "error": str(e)})
+
+    def _handle_graph_ops_batch(self):
+        """POST /api/graph/ops — apply all ops in a single transaction."""
+        try:
+            body = self._read_body()
+            data = json.loads(body)
+            ops = data.get("ops")
+            if not isinstance(ops, list) or not ops:
+                raise ValueError("Request body must contain 'ops' array")
+            store = self.__class__.store_factory()
+            try:
+                result = store.update_graph(ops)
             finally:
                 store.close()
             self._send_json(200, result)

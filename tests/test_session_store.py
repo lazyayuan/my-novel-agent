@@ -204,5 +204,62 @@ class TestNormalizeContent(unittest.TestCase):
         self.assertEqual(history[0]["content"][0]["type"], "text")
 
 
+class TestCleanupEmptySessions(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.store = SessionStore(self.root)
+
+    def test_removes_empty_sessions(self):
+        self.store.create("202606171000-aaaa", "empty1", "m1")
+        self.store.create("202606171100-bbbb", "empty2", "m1")
+        removed = self.store.cleanup_empty_sessions()
+        self.assertEqual(sorted(removed), ["202606171000-aaaa", "202606171100-bbbb"])
+        self.assertEqual(self.store.list_sessions(), [])
+        # Date dir should also be cleaned up
+        date_dir = self.root / ".sessions" / "20260617"
+        self.assertFalse(date_dir.exists())
+
+    def test_keeps_sessions_with_history(self):
+        self.store.create("202606171000-aaaa", "empty", "m1")
+        self.store.create("202606171100-bbbb", "active", "m1")
+        self.store.append_messages("202606171100-bbbb", [{"role": "user", "content": "hi"}])
+        removed = self.store.cleanup_empty_sessions()
+        self.assertEqual(removed, ["202606171000-aaaa"])
+        remaining = self.store.list_sessions()
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]["session_id"], "202606171100-bbbb")
+
+    def test_mixed_dates(self):
+        self.store.create("202606171000-aaaa", "old-empty", "m1")
+        self.store.create("202606181000-bbbb", "new-empty", "m1")
+        self.store.create("202606181100-cccc", "new-active", "m1")
+        self.store.append_messages("202606181100-cccc", [{"role": "user", "content": "hi"}])
+        removed = self.store.cleanup_empty_sessions()
+        self.assertEqual(sorted(removed), ["202606171000-aaaa", "202606181000-bbbb"])
+        # Both date dirs with only empty sessions should be removed
+        self.assertFalse((self.root / ".sessions" / "20260617").exists())
+        # Date dir with active session should remain
+        self.assertTrue((self.root / ".sessions" / "20260618").exists())
+
+    def test_no_sessions_returns_empty(self):
+        removed = self.store.cleanup_empty_sessions()
+        self.assertEqual(removed, [])
+
+    def test_legacy_flat_layout_session(self):
+        """Legacy sessions without date prefix are also cleaned."""
+        # Create in legacy flat layout
+        legacy_dir = self.root / ".sessions" / "oldsession-xxxx"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "meta.json").write_text(
+            json.dumps({"session_id": "oldsession-xxxx", "history_turns": 0, "name": "legacy"}),
+            encoding="utf-8",
+        )
+        (legacy_dir / "history.jsonl").write_text("", encoding="utf-8")
+        removed = self.store.cleanup_empty_sessions()
+        self.assertEqual(removed, ["oldsession-xxxx"])
+
+
 if __name__ == "__main__":
     unittest.main()

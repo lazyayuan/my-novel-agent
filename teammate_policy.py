@@ -60,6 +60,7 @@ _FIXED_TEAMMATE_POLICY = {
             "write_file",
             "edit_file",
             "graph_read_cypher",
+            "dryrun_graph_actions",
             "shift_story_date",
             "compare_story_time",
             "calculate",

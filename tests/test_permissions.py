@@ -264,10 +264,10 @@ class RepoConfigTests(unittest.TestCase):
         self.assertIn("ledgers/cost/*/*.md", read_allow_patterns)
         self.assertIn("ledgers/info_gap/*/*.md", read_allow_patterns)
         self.assertIn("chapters/*.md", read_allow_patterns)
-        self.assertIn("planning/finalizations/*/finalization.json", read_allow_patterns)
-        self.assertIn("planning/finalizations/*/ledger_actions.json", read_allow_patterns)
-        self.assertIn("planning/finalizations/*/card_actions.json", read_allow_patterns)
-        self.assertIn("planning/finalizations/*/graph_actions.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/finalization.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/ledger_actions.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/card_actions.json", read_allow_patterns)
+        self.assertIn("planning/finalizations/graph_actions.json", read_allow_patterns)
         self.assertEqual(len(read_allow_patterns), 12)
 
         # read_deny 禁读大纲和卷纲，带 reason

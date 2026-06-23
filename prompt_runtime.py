@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +26,7 @@ _SUPPORTED_PLACEHOLDERS = {
     "team_name",
     "current_date",
     "novel_context",
+    "platform",
 }
 
 
@@ -84,6 +86,7 @@ class PromptRuntime:
             "agent_role": str(agent_role),
             "team_name": str(team_name),
             "current_date": datetime.date.today().isoformat(),
+            "platform": "Windows" if sys.platform == "win32" else sys.platform,
         }
         if isinstance(runtime_context, dict):
             for key, value in runtime_context.items():

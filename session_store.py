@@ -193,6 +193,51 @@ class SessionStore:
         """Set session name (truncated to 50 chars)."""
         self.update_meta(session_id, name=name[:50] if name else "(空会话)")
 
+    def cleanup_empty_sessions(self) -> List[str]:
+        """Remove sessions with history_turns==0 and clean up empty date dirs.
+
+        Returns list of removed session IDs.
+        """
+        removed: List[str] = []
+        if not self._root.exists():
+            return removed
+        for date_dir in sorted(self._root.iterdir()):
+            if not date_dir.is_dir():
+                continue
+            # Legacy flat layout: .sessions/<session_id>/meta.json directly
+            if (date_dir / "meta.json").exists():
+                if self._maybe_remove_empty_session(date_dir):
+                    removed.append(date_dir.name)
+                continue
+            # New layout: .sessions/<YYYYMMDD>/<session_id>/meta.json
+            for sdir in sorted(date_dir.iterdir()):
+                if not sdir.is_dir():
+                    continue
+                if self._maybe_remove_empty_session(sdir):
+                    removed.append(sdir.name)
+            # Remove empty date directory
+            try:
+                next(date_dir.iterdir())
+            except StopIteration:
+                date_dir.rmdir()
+        return removed
+
+    def _maybe_remove_empty_session(self, sdir: Path) -> bool:
+        """Remove session dir if history_turns==0. Returns True if removed."""
+        meta_path = sdir / "meta.json"
+        if not meta_path.exists():
+            return False
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return False
+        if meta.get("history_turns", 0) != 0:
+            return False
+        for f in sdir.iterdir():
+            f.unlink(missing_ok=True)
+        sdir.rmdir()
+        return True
+
     @staticmethod
     def _count_lines(path: Path) -> int:
         """Count non-empty lines in a file."""

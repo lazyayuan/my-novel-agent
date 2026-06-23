@@ -39,6 +39,5 @@ def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> List[Dict
     if result["ok"]:
         return [{"op": _action_id(action), "ok": True} for action in actions]
     else:
-        # Validation failed — report failure for all actions
-        error_msg = result["errors"][0] if result["errors"] else "unknown error"
+        error_msg = "\n".join(result["errors"]) if result["errors"] else "unknown error"
         return [{"op": _action_id(action), "ok": False, "error": error_msg} for action in actions]

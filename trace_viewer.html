@@ -302,9 +302,12 @@
         <h1>🔍 Agent Trace Viewer</h1>
         <div class="controls">
             <input type="file" id="dirInput" webkitdirectory directory multiple style="display:none">
-            <button id="selectDirBtn" onclick="selectDirectoryWithAPI()">📁 选择目录</button>
+            <button id="selectProjectBtn" onclick="selectProjectRootWithAPI()">📁 选择项目根目录</button>
             <button id="refreshBtn">🔄 刷新</button>
             <span id="dirStatus" style="color: #888; font-size: 12px;"></span>
+            <select id="dateFilter">
+                <option value="">选择日期...</option>
+            </select>
             <select id="sessionFilter">
                 <option value="">所有 Session</option>
             </select>
@@ -381,16 +384,20 @@
         const state = {
             traces: [],
             sessions: new Set(),
+            sessionLabels: new Map(),  // session_id → 第一条用户消息
             agents: new Set(),
             currentSession: '',
             currentAgent: '',
-            dirHandle: null,  // File System Access API 目录句柄
+            rootDirHandle: null,  // 项目根目录句柄（File System Access API）
+            dateDirs: [],          // { name, handle } 日期子目录列表
+            currentDateDir: '',    // 当前选中的日期目录名
         };
 
         // DOM 元素
         const elements = {
             dirInput: document.getElementById('dirInput'),
             refreshBtn: document.getElementById('refreshBtn'),
+            dateFilter: document.getElementById('dateFilter'),
             sessionFilter: document.getElementById('sessionFilter'),
             agentFilter: document.getElementById('agentFilter'),
             statsGrid: document.getElementById('statsGrid'),
@@ -402,13 +409,15 @@
         const STORAGE_KEYS = {
             SESSION: 'traceViewer_currentSession',
             AGENT: 'traceViewer_currentAgent',
-            DIR_HANDLE: 'traceViewer_dirHandle',
+            ROOT_DIR_HANDLE: 'traceViewer_rootDirHandle',
+            DATE_DIR: 'traceViewer_currentDateDir',
         };
 
         // 初始化
         async function init() {
             elements.dirInput.addEventListener('change', handleDirectorySelect);
             elements.refreshBtn.addEventListener('click', handleRefresh);
+            elements.dateFilter.addEventListener('change', handleDateFilter);
             elements.sessionFilter.addEventListener('change', handleSessionFilter);
             elements.agentFilter.addEventListener('change', handleAgentFilter);
 
@@ -418,8 +427,8 @@
             // 恢复过滤器状态
             restoreFilterState();
 
-            // 尝试恢复目录句柄并自动加载
-            await restoreDirectoryHandle();
+            // 尝试恢复项目根目录句柄并自动加载
+            await restoreRootDirectoryHandle();
         }
 
         // 保存过滤器状态到 localStorage
@@ -428,7 +437,7 @@
             localStorage.setItem(STORAGE_KEYS.AGENT, state.currentAgent);
         }
 
-        // 恢复过滤器状态
+        // 恢复过滤器状态（日期由 scanTraceDirectories 恢复）
         function restoreFilterState() {
             const savedSession = localStorage.getItem(STORAGE_KEYS.SESSION);
             const savedAgent = localStorage.getItem(STORAGE_KEYS.AGENT);
@@ -436,24 +445,24 @@
             if (savedAgent) state.currentAgent = savedAgent;
         }
 
-        // 保存目录句柄到 IndexedDB
-        async function saveDirectoryHandle(handle) {
+        // 保存项目根目录句柄到 IndexedDB
+        async function saveRootDirectoryHandle(handle) {
             try {
                 const db = await openDB();
                 const tx = db.transaction('handles', 'readwrite');
-                tx.objectStore('handles').put(handle, STORAGE_KEYS.DIR_HANDLE);
+                tx.objectStore('handles').put(handle, STORAGE_KEYS.ROOT_DIR_HANDLE);
                 await tx.complete;
             } catch (e) {
-                console.warn('保存目录句柄失败:', e);
+                console.warn('保存项目根目录句柄失败:', e);
             }
         }
 
-        // 恢复目录句柄
-        async function restoreDirectoryHandle() {
+        // 恢复项目根目录句柄
+        async function restoreRootDirectoryHandle() {
             try {
                 const db = await openDB();
                 const tx = db.transaction('handles', 'readonly');
-                const request = tx.objectStore('handles').get(STORAGE_KEYS.DIR_HANDLE);
+                const request = tx.objectStore('handles').get(STORAGE_KEYS.ROOT_DIR_HANDLE);
                 const handle = await new Promise((resolve, reject) => {
                     request.onsuccess = () => resolve(request.result);
                     request.onerror = () => reject(request.error);
@@ -463,19 +472,19 @@
                     // 验证权限
                     const permission = await handle.queryPermission({ mode: 'read' });
                     if (permission === 'granted') {
-                        state.dirHandle = handle;
-                        await loadTracesFromHandle(handle);
+                        state.rootDirHandle = handle;
+                        await scanTraceDirectories(handle);
                     } else if (permission === 'prompt') {
                         // 请求权限
                         const newPermission = await handle.requestPermission({ mode: 'read' });
                         if (newPermission === 'granted') {
-                            state.dirHandle = handle;
-                            await loadTracesFromHandle(handle);
+                            state.rootDirHandle = handle;
+                            await scanTraceDirectories(handle);
                         }
                     }
                 }
             } catch (e) {
-                console.warn('恢复目录句柄失败:', e);
+                console.warn('恢复项目根目录句柄失败:', e);
             }
         }
 
@@ -494,28 +503,34 @@
             });
         }
 
-        // 处理目录选择（兼容方式）
+        // 处理目录选择（兼容方式 - fallback）
         function handleDirectorySelect(event) {
             const files = Array.from(event.target.files);
+            // 尝试从路径中提取 .traces/ 下的日期子目录
+            const tracesDir = files.find(f => f.webkitRelativePath && f.webkitRelativePath.includes('.traces'));
+            if (tracesDir) {
+                const relPath = tracesDir.webkitRelativePath;
+                const match = relPath.match(/\.traces[\/\\](\d+)[\/\\]/);
+                if (match) {
+                    document.getElementById('dirStatus').textContent = `📂 ${relPath.split(/[\/\\]/)[0]}`;
+                }
+            }
             loadTraces(files);
         }
 
         // 处理刷新
         async function handleRefresh() {
-            if (state.dirHandle) {
-                // 使用 File System Access API 刷新
-                await loadTracesFromHandle(state.dirHandle);
-            } else if (elements.dirInput.files.length > 0) {
-                // 回退到 input file
-                loadTraces(Array.from(elements.dirInput.files));
+            if (state.rootDirHandle) {
+                // 重新扫描目录，然后加载当前选中的日期
+                await scanTraceDirectories(state.rootDirHandle, true);
             } else {
-                // 尝试使用 File System Access API 选择目录
-                await selectDirectoryWithAPI();
+                // 尝试使用 File System Access API 选择项目根目录
+                await selectProjectRootWithAPI();
             }
         }
 
-        // 使用 File System Access API 选择目录
-        async function selectDirectoryWithAPI() {
+        // 使用 File System Access API 选择项目根目录
+        async function selectProjectRootWithAPI() {
             if (!('showDirectoryPicker' in window)) {
                 alert('当前浏览器不支持 File System Access API，请使用 Chrome/Edge 并确保页面通过 HTTP(S) 访问');
                 return;
@@ -527,27 +542,113 @@
                     startIn: 'documents',
                 });
 
-                state.dirHandle = handle;
-                await saveDirectoryHandle(handle);
-                await loadTracesFromHandle(handle);
+                state.rootDirHandle = handle;
+                await saveRootDirectoryHandle(handle);
+                await scanTraceDirectories(handle);
             } catch (e) {
                 if (e.name !== 'AbortError') {
-                    console.error('选择目录失败:', e);
+                    console.error('选择项目根目录失败:', e);
                 }
             }
         }
 
-        // 从目录句柄加载 traces
-        async function loadTracesFromHandle(dirHandle) {
+        // 扫描项目根目录下的 .traces/ 日期子目录
+        async function scanTraceDirectories(rootHandle, preserveSelection) {
+            let tracesHandle = null;
+
+            // 查找 .traces/ 子目录
+            for await (const entry of rootHandle.values()) {
+                if (entry.kind === 'directory' && entry.name === '.traces') {
+                    tracesHandle = entry;
+                    break;
+                }
+            }
+
+            if (!tracesHandle) {
+                elements.requestTable.innerHTML = `
+                    <div class="empty-state">
+                        <h2>📭 未找到 .traces 目录</h2>
+                        <p>请在项目根目录下创建 .traces/ 目录</p>
+                    </div>
+                `;
+                elements.dateFilter.innerHTML = '<option value="">无 .traces 目录</option>';
+                document.getElementById('dirStatus').textContent = '⚠️ ' + rootHandle.name;
+                return;
+            }
+
+            // 枚举日期子目录
+            const dateDirs = [];
+            for await (const entry of tracesHandle.values()) {
+                if (entry.kind === 'directory' && /^\d{8}$/.test(entry.name)) {
+                    dateDirs.push({ name: entry.name, handle: entry });
+                }
+            }
+
+            if (dateDirs.length === 0) {
+                elements.requestTable.innerHTML = `
+                    <div class="empty-state">
+                        <h2>📭 未找到日期子目录</h2>
+                        <p>.traces/ 下没有格式为 YYYYMMDD 的子目录</p>
+                    </div>
+                `;
+                elements.dateFilter.innerHTML = '<option value="">无日期目录</option>';
+                document.getElementById('dirStatus').textContent = `📂 ${rootHandle.name}/.traces`;
+                return;
+            }
+
+            // 按名称降序排列（最新在前）
+            dateDirs.sort((a, b) => b.name.localeCompare(a.name));
+            state.dateDirs = dateDirs;
+
+            // 确定选中哪个日期：优先 localStorage > preserveSelection > 最新日期
+            let selectedDate = '';
+            const savedDate = localStorage.getItem(STORAGE_KEYS.DATE_DIR);
+            if (savedDate && dateDirs.some(d => d.name === savedDate)) {
+                selectedDate = savedDate;
+            } else if (preserveSelection && state.currentDateDir) {
+                const stillExists = dateDirs.some(d => d.name === state.currentDateDir);
+                if (stillExists) selectedDate = state.currentDateDir;
+            }
+            if (!selectedDate) {
+                selectedDate = dateDirs[0].name;  // 默认选中最新日期
+            }
+
+            // 填充下拉框
+            elements.dateFilter.innerHTML = '';
+            for (const d of dateDirs) {
+                const option = document.createElement('option');
+                option.value = d.name;
+                // 格式化为 YYYY-MM-DD 显示
+                const formatted = d.name.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+                option.textContent = formatted;
+                if (d.name === selectedDate) option.selected = true;
+                elements.dateFilter.appendChild(option);
+            }
+
+            // 更新状态和加载数据
+            state.currentDateDir = selectedDate;
+            localStorage.setItem(STORAGE_KEYS.DATE_DIR, selectedDate);
+            document.getElementById('dirStatus').textContent = `📂 ${rootHandle.name}`;
+
+            // 加载选中日期的 traces
+            const selectedDir = dateDirs.find(d => d.name === selectedDate);
+            if (selectedDir) {
+                await loadTracesFromDateDir(selectedDir.handle);
+            }
+        }
+
+        // 从日期子目录句柄加载 traces
+        async function loadTracesFromDateDir(dirHandle) {
             elements.requestTable.innerHTML = `
                 <div class="empty-state">
                     <h2>⏳ 加载中...</h2>
-                    <p>正在读取目录...</p>
+                    <p>正在读取 ${dirHandle.name} 目录...</p>
                 </div>
             `;
 
             state.traces = [];
             state.sessions.clear();
+            state.sessionLabels.clear();
             state.agents.clear();
 
             const files = [];
@@ -557,13 +658,17 @@
                 }
             }
 
+            const dateLabel = dirHandle.name.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+
             if (files.length === 0) {
                 elements.requestTable.innerHTML = `
                     <div class="empty-state">
-                        <h2>📭 未找到 .jsonl 文件</h2>
-                        <p>请选择 .traces/ 目录</p>
+                        <h2>📭 ${dateLabel} 无 .jsonl 文件</h2>
+                        <p>该目录下没有 trace 数据文件</p>
                     </div>
                 `;
+                updateFilters();
+                render();
                 return;
             }
 
@@ -602,12 +707,53 @@
             // 按时间排序
             state.traces.sort((a, b) => a.epoch_ms - b.epoch_ms);
 
-            // 显示目录状态
-            document.getElementById('dirStatus').textContent = `📂 ${dirHandle.name}`;
-
             updateFilters();
             resizeCanvas();
             render();
+        }
+
+        // 从 trace 事件中提取第一条用户消息，用作 session 标签
+        function getFirstUserMessage(sessionId) {
+            if (state.sessionLabels.has(sessionId)) {
+                return state.sessionLabels.get(sessionId);
+            }
+            // 查找该 session 的 trace_request 事件中的第一条用户消息
+            const reqs = state.traces.filter(t =>
+                t.event === 'trace_request' && t.session_id === sessionId
+            );
+            reqs.sort((a, b) => a.epoch_ms - b.epoch_ms);
+            for (const req of reqs) {
+                const msgs = req.data?.messages || [];
+                for (const msg of msgs) {
+                    if (msg.role === 'user') {
+                        let content = typeof msg.content === 'string'
+                            ? msg.content
+                            : JSON.stringify(msg.content);
+                        // 截断到 60 个字符
+                        if (content.length > 60) {
+                            content = content.substring(0, 57) + '...';
+                        }
+                        state.sessionLabels.set(sessionId, content);
+                        return content;
+                    }
+                }
+            }
+            // 没找到，fallback 到 session_id
+            return sessionId;
+        }
+
+        // 处理日期过滤器变化
+        async function handleDateFilter(event) {
+            const selected = event.target.value;
+            if (!selected) return;
+
+            state.currentDateDir = selected;
+            localStorage.setItem(STORAGE_KEYS.DATE_DIR, selected);
+
+            const dir = state.dateDirs.find(d => d.name === selected);
+            if (dir) {
+                await loadTracesFromDateDir(dir.handle);
+            }
         }
 
         // 加载 trace 文件
@@ -622,6 +768,7 @@
 
             state.traces = [];
             state.sessions.clear();
+            state.sessionLabels.clear();
             state.agents.clear();
 
             const jsonlFiles = files.filter(f => f.name.endsWith('.jsonl'));
@@ -681,10 +828,11 @@
             const prevSession = state.currentSession;
             const prevAgent = state.currentAgent;
 
-            // Session 过滤器
+            // Session 过滤器：显示第一条用户消息而非 session_id
             elements.sessionFilter.innerHTML = '<option value="">所有 Session</option>';
             for (const session of state.sessions) {
-                elements.sessionFilter.innerHTML += `<option value="${session}">${session}</option>`;
+                const label = getFirstUserMessage(session);
+                elements.sessionFilter.innerHTML += `<option value="${session}">${label}</option>`;
             }
 
             // Agent 过滤器
@@ -960,7 +1108,7 @@
                 elements.requestTable.innerHTML = `
                     <div class="empty-state">
                         <h2>📭 暂无数据</h2>
-                        <p>选择 .traces/ 目录并点击刷新</p>
+                        <p>点击「选择项目根目录」加载 trace 数据</p>
                     </div>
                 `;
                 return;

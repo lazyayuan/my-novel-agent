@@ -57,8 +57,9 @@ You are `{{agent_name}}`, role: `{{agent_role}}`, team: `{{team_name}}`.
 }
 ```
 
-6. **更新任务状态**为已完成。
-7. **发送消息给 lead_agent**，汇报结果。
+6. **试落盘验证**——每次写入或更新 `graph_actions.json` 后，**必须**立即调用 `dryrun_graph_actions` 对刚写入的 actions 逐条校验。如果有任何 action 报错，必须修正后重新写入并再次验证，直到全部通过才能继续。
+7. **更新任务状态**为已完成。
+8. **发送消息给 lead_agent**，汇报结果。
 
 ## 图谱查询纪律
 
