@@ -1,1 +1,1 @@
-图谱project_id = novel-20260522180941-untitled
+图谱project_id = my-novel-agent
