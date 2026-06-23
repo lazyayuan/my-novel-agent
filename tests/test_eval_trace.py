@@ -79,21 +79,21 @@ class TestAggregateMetrics(unittest.TestCase):
             ),
         ]
         metrics = aggregate_metrics(session)
-        self.assertEqual(metrics["total_input_tokens"], 300)
-        self.assertEqual(metrics["total_output_tokens"], 150)
-        self.assertEqual(metrics["total_tokens"], 450)
-        self.assertEqual(metrics["total_duration_ms"], 2000)
-        self.assertEqual(metrics["tool_call_count"], 2)
-        self.assertEqual(metrics["request_count"], 2)
-        self.assertAlmostEqual(metrics["cache_hit_rate"], (80 + 150) / (100 + 200), places=4)
+        self.assertEqual(metrics["session"]["total_input_tokens"], 300)
+        self.assertEqual(metrics["session"]["total_output_tokens"], 150)
+        self.assertEqual(metrics["session"]["total_tokens"], 450)
+        self.assertEqual(metrics["session"]["total_duration_ms"], 2000)
+        self.assertEqual(metrics["session"]["tool_call_count"], 2)
+        self.assertEqual(metrics["session"]["request_count"], 2)
+        self.assertAlmostEqual(metrics["session"]["cache_hit_rate"], (80 + 150) / (100 + 200), places=4)
 
     def test_aggregate_handles_missing_responses(self):
         session = TraceSession(session_id="s", model="m")
         session.requests = [TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={})]
         metrics = aggregate_metrics(session)
-        self.assertEqual(metrics["total_tokens"], 0)
-        self.assertEqual(metrics["tool_call_count"], 0)
-        self.assertEqual(metrics["request_count"], 1)
+        self.assertEqual(metrics["session"]["total_tokens"], 0)
+        self.assertEqual(metrics["session"]["tool_call_count"], 0)
+        self.assertEqual(metrics["session"]["request_count"], 1)
 
     def test_aggregate_counts_tool_errors(self):
         session = TraceSession(session_id="s", model="m")
@@ -109,8 +109,71 @@ class TestAggregateMetrics(unittest.TestCase):
         ]
         metrics = aggregate_metrics(session)
         # 2 次工具调用，0 次 error（无 error 标记字段时为 0）
-        self.assertEqual(metrics["tool_call_count"], 2)
-        self.assertEqual(metrics["tool_error_count"], 0)
+        self.assertEqual(metrics["session"]["tool_call_count"], 2)
+        self.assertEqual(metrics["session"]["tool_error_count"], 0)
+
+    def _req_with_messages(self, rid, agent, inp, out, dur, tool_uses, messages, cache_read=0):
+        return TraceRequest(
+            request_id=rid, agent=agent, model="m", system_prompt="", tools=[], messages=messages, metadata={},
+            response=TraceResponse(
+                request_id=rid, stop_reason="tool_use",
+                usage={"input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cache_read},
+                content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": tool_uses},
+                duration_ms=dur,
+            ),
+        )
+
+    def test_aggregate_returns_session_and_by_agent_layers(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            self._req_with_messages("r1", "lead", 100, 50, 1000, 1, [
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "send_message", "input": {"to": "graph_agent", "blocking": True}}]},
+            ], cache_read=80),
+            self._req_with_messages("r2", "graph_agent", 200, 100, 800, 2, [
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
+            ], cache_read=150),
+        ]
+        m = aggregate_metrics(session)
+        self.assertIn("session", m)
+        self.assertIn("by_agent", m)
+        self.assertEqual(m["session"]["total_tokens"], 450)
+        self.assertEqual(m["session"]["request_count"], 2)
+        self.assertEqual(m["session"]["tool_call_count"], 3)
+        self.assertAlmostEqual(m["session"]["cache_hit_rate"], (80+150)/(100+200), places=4)
+        self.assertEqual(m["session"]["graph_query_count"], 1)
+        self.assertEqual(m["session"]["graph_dryrun_count"], 1)
+        self.assertIn("lead", m["by_agent"])
+        self.assertIn("graph_agent", m["by_agent"])
+        self.assertEqual(m["by_agent"]["lead"]["graph_query_count"], 1)
+        self.assertEqual(m["by_agent"]["lead"]["graph_dryrun_count"], 0)
+        self.assertEqual(m["by_agent"]["graph_agent"]["graph_query_count"], 0)
+        self.assertEqual(m["by_agent"]["graph_agent"]["graph_dryrun_count"], 1)
+        self.assertEqual(m["by_agent"]["lead"]["total_tokens"], 150)
+        self.assertEqual(m["by_agent"]["graph_agent"]["total_tokens"], 300)
+
+    def test_aggregate_counts_real_tool_errors_and_rate(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            self._req_with_messages("r1", "lead", 10, 5, 100, 2, [
+                {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "boom"}]},
+                {"role": "user", "content": [{"type": "tool_result", "is_error": False, "content": "ok"}]},
+            ]),
+        ]
+        m = aggregate_metrics(session)
+        self.assertEqual(m["session"]["tool_error_count"], 1)
+        self.assertEqual(m["session"]["tool_call_count"], 2)
+        self.assertAlmostEqual(m["session"]["tool_error_rate"], 0.5, places=4)
+        self.assertEqual(m["by_agent"]["lead"]["tool_error_count"], 1)
+
+    def test_aggregate_error_via_error_prefix_string(self):
+        session = TraceSession(session_id="s", model="m")
+        session.requests = [
+            self._req_with_messages("r1", "lead", 10, 5, 100, 1, [
+                {"role": "user", "content": [{"type": "tool_result", "content": "Error: NEO4J_PASSWORD required"}]},
+            ]),
+        ]
+        m = aggregate_metrics(session)
+        self.assertEqual(m["session"]["tool_error_count"], 1)
 
 
 class TestForJudgeSummary(unittest.TestCase):

@@ -111,44 +111,85 @@ def parse_trace_session(traces_root: Path, session_id: str) -> TraceSession:
     return session
 
 
-def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
-    """聚合一次 session 的执行指标，供确定性评分器使用。
-
-    返回字段：
-      total_input_tokens / total_output_tokens / total_tokens
-      total_duration_ms
-      request_count / tool_call_count / tool_error_count
-      cache_hit_rate（cache_read_input_tokens / input_tokens，无输入时为 0）
-    """
-    total_input = 0
-    total_output = 0
-    total_duration = 0
-    tool_calls = 0
-    tool_errors = 0
-    cache_read = 0
-    req_count = 0
-
-    for req in session.requests:
-        req_count += 1
-        if req.response is None:
-            continue
-        total_input += req.response.input_tokens
-        total_output += req.response.output_tokens
-        total_duration += req.response.duration_ms
-        tool_calls += req.response.tool_use_blocks
-        cache_read += req.response.cache_read_tokens
-
-    cache_hit_rate = (cache_read / total_input) if total_input > 0 else 0.0
+def _new_metric_bucket() -> Dict[str, Any]:
     return {
-        "total_input_tokens": total_input,
-        "total_output_tokens": total_output,
-        "total_tokens": total_input + total_output,
-        "total_duration_ms": total_duration,
-        "request_count": req_count,
-        "tool_call_count": tool_calls,
-        "tool_error_count": tool_errors,
-        "cache_hit_rate": round(cache_hit_rate, 4),
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "total_tokens": 0,
+        "total_duration_ms": 0,
+        "request_count": 0,
+        "tool_call_count": 0,
+        "tool_error_count": 0,
+        "tool_error_rate": 0.0,
+        "cache_read_tokens": 0,
+        "cache_hit_rate": 0.0,
+        "graph_query_count": 0,
+        "graph_dryrun_count": 0,
     }
+
+
+def _accumulate(bucket: Dict[str, Any], req: TraceRequest):
+    bucket["request_count"] += 1
+    if req.response is None:
+        pass
+    else:
+        bucket["total_input_tokens"] += req.response.input_tokens
+        bucket["total_output_tokens"] += req.response.output_tokens
+        bucket["total_tokens"] += req.response.input_tokens + req.response.output_tokens
+        bucket["total_duration_ms"] += req.response.duration_ms
+        bucket["tool_call_count"] += req.response.tool_use_blocks
+        bucket["cache_read_tokens"] += req.response.cache_read_tokens
+    for msg in req.messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "tool_result":
+                c = block.get("content", "")
+                cs = json.dumps(c, ensure_ascii=False) if isinstance(c, list) else str(c)
+                if block.get("is_error", False) or cs.lstrip().startswith("Error"):
+                    bucket["tool_error_count"] += 1
+            elif btype == "tool_use":
+                name = block.get("name", "")
+                inp = block.get("input", {}) or {}
+                if name == "send_message" and inp.get("to") == "graph_agent" and inp.get("blocking"):
+                    bucket["graph_query_count"] += 1
+                elif name == "dryrun_graph_actions":
+                    bucket["graph_dryrun_count"] += 1
+
+
+def _finalize_bucket(bucket: Dict[str, Any]):
+    if bucket["total_input_tokens"] > 0:
+        bucket["cache_hit_rate"] = round(bucket["cache_read_tokens"] / bucket["total_input_tokens"], 4)
+    if bucket["tool_call_count"] > 0:
+        bucket["tool_error_rate"] = round(bucket["tool_error_count"] / bucket["tool_call_count"], 4)
+
+
+def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
+    """聚合一次 session 的执行指标，分 session 总量与 by_agent 两层。
+
+    返回字段（每层 12 项）：
+      total_input_tokens / total_output_tokens / total_tokens
+      total_duration_ms / request_count / tool_call_count
+      tool_error_count / tool_error_rate
+      cache_read_tokens / cache_hit_rate
+      graph_query_count / graph_dryrun_count
+    """
+    session_bucket = _new_metric_bucket()
+    by_agent: Dict[str, Dict[str, Any]] = {}
+    for req in session.requests:
+        agent = req.agent or "_unknown"
+        if agent not in by_agent:
+            by_agent[agent] = _new_metric_bucket()
+        _accumulate(session_bucket, req)
+        _accumulate(by_agent[agent], req)
+    _finalize_bucket(session_bucket)
+    for b in by_agent.values():
+        _finalize_bucket(b)
+    return {"session": session_bucket, "by_agent": by_agent}
 
 
 _SYSTEM_PROMPT_TRUNCATE_LEN = 200  # 保留兼容，render 不再使用
