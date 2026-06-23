@@ -75,107 +75,98 @@ class ArtifactScorer:
 
 
 @dataclass
-class EfficiencyReport:
+class MetricDeltaReport:
     score: int = 100
+    skipped: bool = False
+    skip_reason: str = ""
+    checks: Dict[str, Any] = field(default_factory=dict)
+    dryrun_check: Dict[str, Any] = field(default_factory=dict)
+    by_agent: Dict[str, Any] = field(default_factory=dict)
     deductions: List[Dict[str, Any]] = field(default_factory=list)
-    checks: Dict[str, bool] = field(default_factory=dict)
-    metrics: Dict[str, Any] = field(default_factory=dict)
-
-    def _deduct(self, check_key: str, passed: bool, amount: int, reason: str):
-        self.checks[check_key] = passed
-        if not passed:
-            self.score = max(0, self.score - amount)
-            self.deductions.append({"check": check_key, "amount": amount, "reason": reason})
 
 
-class EfficiencyScorer:
-    """执行指标评分 + H5（原始 Cypher 直写检测）。"""
+# A 区配置：阈值 key → (指标字段, 模式 'ratio'|'diff'|'diff_drop', 阈值默认)
+_A_ZONE_METRICS = [
+    ("token_overage", "total_tokens", "ratio", 1.5),
+    ("duration_overage", "total_duration_ms", "ratio", 1.5),
+    ("toolcall_overage", "tool_call_count", "ratio", 1.5),
+    ("errorrate_overage", "tool_error_rate", "diff", 0.2),
+    ("cachehit_overage", "cache_hit_rate", "diff_drop", 0.15),
+    ("graphquery_overage", "graph_query_count", "ratio", 1.5),
+]
+
+
+class MetricDeltaScorer:
+    """执行指标对比基线：A 区 six 项分 agent 逐项比 + B 区 dryrun 绝对判定。
+
+    skip 两种语义：
+      artifact_incomplete → 彻底不算不记不扣
+      no_baseline        → 算并记 by_agent，但不扣分
+    """
 
     def __init__(self, baseline_metrics: Dict[str, Any], thresholds: Dict[str, int] = None):
-        self.baseline = baseline_metrics
+        self.baseline = baseline_metrics or {}
         self.thresholds = thresholds or {}
 
-    def _check_token_overage(self, metrics: Dict[str, Any], report: EfficiencyReport):
-        base_tokens = self.baseline.get("total_tokens", 0)
-        if base_tokens <= 0:
-            return
-        actual = metrics.get("total_tokens", 0)
-        if actual > base_tokens * 1.5:
-            report._deduct("efficiency_token", False, self.thresholds.get("token_overage", 10),
-                           f"token {actual} 超基线 {base_tokens} 的 50%")
+    def _has_baseline(self) -> bool:
+        return bool(self.baseline)
 
-    def _check_duration_overage(self, metrics: Dict[str, Any], report: EfficiencyReport):
-        base_dur = self.baseline.get("total_duration_ms", 0)
-        if base_dur <= 0:
-            return
-        actual = metrics.get("total_duration_ms", 0)
-        if actual > base_dur * 1.5:
-            report._deduct("efficiency_duration", False, self.thresholds.get("duration_overage", 10),
-                           f"耗时 {actual}ms 超基线 {base_dur}ms 的 50%")
-
-    def _check_raw_cypher(self, session, report: EfficiencyReport):
-        """H5: 非 graph_agent 调用 graph_read_cypher 视为原始 Cypher 直写违规。"""
-        violated = False
-        for req in session.requests:
-            if req.agent == "graph_agent":
-                continue
-            for msg in req.messages:
-                content = msg.get("content")
-                if not isinstance(content, list):
-                    continue
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "graph_read_cypher":
-                        violated = True
-        report._deduct("H5", not violated, self.thresholds.get("raw_cypher", 10), "非 graph_agent 直写 Cypher")
-
-    def score(self, session) -> EfficiencyReport:
-        report = EfficiencyReport()
+    def score(self, session, artifact_complete: bool) -> MetricDeltaReport:
+        report = MetricDeltaReport()
+        # 1. 产物不完整 → 彻底跳过
+        if not artifact_complete:
+            report.skipped = True
+            report.skip_reason = "artifact_incomplete"
+            return report
         metrics = aggregate_metrics(session)
-        report.metrics = metrics
-        self._check_token_overage(metrics, report)
-        self._check_duration_overage(metrics, report)
-        self._check_raw_cypher(session, report)
-        return report
-
-
-@dataclass
-class BaselineReport:
-    score: int = 100
-    deductions: List[Dict[str, Any]] = field(default_factory=list)
-    checks: Dict[str, bool] = field(default_factory=dict)
-
-    def _deduct(self, check_key: str, passed: bool, amount: int, reason: str):
-        self.checks[check_key] = passed
-        if not passed:
-            self.score = max(0, self.score - amount)
-            self.deductions.append({"check": check_key, "amount": amount, "reason": reason})
-
-
-class BaselineScorer:
-    """基线对比：关键步骤缺失检查（MVP 不做 LCS 步骤对齐）。"""
-
-    def __init__(self, baseline_metrics: Dict[str, Any], required_tool_steps: List[str], thresholds: Dict[str, int] = None):
-        self.baseline = baseline_metrics
-        self.required_tool_steps = required_tool_steps
-        self.thresholds = thresholds or {}
-
-    def _collect_tool_names(self, session) -> set:
-        names = set()
-        for req in session.requests:
-            for msg in req.messages:
-                content = msg.get("content")
-                if not isinstance(content, list):
+        report.by_agent = metrics.get("by_agent", {})
+        # 2. 无基线 → 算并记，不扣分
+        if not self._has_baseline():
+            report.skipped = True
+            report.skip_reason = "no_baseline"
+            return report
+        # 3. A 区
+        base_by_agent = self.baseline.get("by_agent", {})
+        for agent, actual in report.by_agent.items():
+            base_agent = base_by_agent.get(agent, {})
+            for thr_key, field_name, mode, _default in _A_ZONE_METRICS:
+                check_key = f"{agent}.{field_name}"
+                base_val = base_agent.get(field_name, 0)
+                actual_val = actual.get(field_name, 0)
+                deduct_amount = self.thresholds.get(thr_key, 10)
+                # 基线 agent 不存在 → 跳过
+                if agent not in base_by_agent:
+                    report.checks[check_key] = {"actual": actual_val, "base": base_val, "passed": True, "deduct": 0, "reason": "baseline_missing_agent"}
                     continue
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        names.add(block.get("name"))
-        return names
-
-    def score(self, session) -> BaselineReport:
-        report = BaselineReport()
-        called = self._collect_tool_names(session)
-        per_missing = self.thresholds.get("missing_step", 10)
-        for step in self.required_tool_steps:
-            present = step in called
-            report._deduct(f"baseline_{step}", present, per_missing, f"关键步骤 {step} 缺失")
+                # ratio 模式 base=0 → 无法算比值，跳过
+                if mode == "ratio" and base_val in (0, None, 0.0):
+                    report.checks[check_key] = {"actual": actual_val, "base": base_val, "passed": True, "deduct": 0, "reason": "baseline_zero"}
+                    continue
+                if mode == "ratio":
+                    ratio = round(actual_val / base_val, 4)
+                    violated = ratio > 1.5
+                    entry = {"actual": actual_val, "base": base_val, "ratio": ratio, "passed": not violated, "deduct": deduct_amount if violated else 0}
+                elif mode == "diff":
+                    diff = round(actual_val - base_val, 4)
+                    violated = diff > 0.2
+                    entry = {"actual": actual_val, "base": base_val, "diff": diff, "passed": not violated, "deduct": deduct_amount if violated else 0}
+                else:  # diff_drop
+                    diff = round(base_val - actual_val, 4)
+                    violated = diff > 0.15
+                    entry = {"actual": actual_val, "base": base_val, "diff": -diff, "passed": not violated, "deduct": deduct_amount if violated else 0}
+                report.checks[check_key] = entry
+                if violated:
+                    report.score = max(0, report.score - deduct_amount)
+                    report.deductions.append({"check": check_key, "amount": deduct_amount, "reason": f"{field_name} 超/退基线"})
+        # 4. B 区 dryrun
+        graph_agent_metrics = report.by_agent.get("graph_agent", {})
+        dryrun_count = graph_agent_metrics.get("graph_dryrun_count", 0)
+        dryrun_amount = self.thresholds.get("dryrun_missing", 10)
+        called = dryrun_count > 0
+        passed = called
+        deduct = 0 if called else dryrun_amount
+        report.dryrun_check = {"called": called, "count": dryrun_count, "passed": passed, "deduct": deduct}
+        if not called:
+            report.score = max(0, report.score - dryrun_amount)
+            report.deductions.append({"check": "graph_dryrun_missing", "amount": dryrun_amount, "reason": "未调用 dryrun_graph_actions 试落盘"})
         return report

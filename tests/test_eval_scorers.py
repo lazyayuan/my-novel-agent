@@ -1,10 +1,9 @@
 import json
-import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from eval_scorers import ArtifactScorer, ArtifactReport
+from eval_scorers import ArtifactScorer, ArtifactReport, MetricDeltaScorer, MetricDeltaReport
 from eval_trace import TraceSession, TraceRequest, TraceResponse
 
 
@@ -111,106 +110,146 @@ class TestArtifactScorer(unittest.TestCase):
             self.assertFalse(r.complete)
 
 
-class TestEfficiencyScorer(unittest.TestCase):
-    def _session(self, requests):
-        s = TraceSession(session_id="s", model="m")
-        s.requests = requests
-        return s
+from eval_scorers import MetricDeltaScorer, MetricDeltaReport
 
-    def _req(self, rid, agent, inp, out, dur, tool_uses, stop="tool_use", cache_read=0):
-        return TraceRequest(
-            request_id=rid, agent=agent, model="m", system_prompt="", tools=[], messages=[], metadata={},
-            response=TraceResponse(
-                request_id=rid, stop_reason=stop,
-                usage={"input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cache_read},
-                content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": tool_uses},
-                duration_ms=dur,
-            ),
-        )
 
-    def test_no_deduction_within_thresholds(self):
-        session = self._session([self._req("r1", "lead", 100, 50, 1000, 1)])
-        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 200, "total_duration_ms": 2000})
-        report = scorer.score(session)
-        self.assertEqual(report.score, 100)
+def _session_metric(requests):
+    s = TraceSession(session_id="s", model="m")
+    s.requests = requests
+    return s
+
+
+def _reqm(rid, agent, inp, out, dur, tool_uses, messages, cache_read=0):
+    return TraceRequest(
+        request_id=rid, agent=agent, model="m", system_prompt="", tools=[], messages=messages, metadata={},
+        response=TraceResponse(
+            request_id=rid, stop_reason="tool_use",
+            usage={"input_tokens": inp, "output_tokens": out, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cache_read},
+            content_summary={"text_blocks": 0, "thinking_blocks": 0, "tool_use_blocks": tool_uses},
+            duration_ms=dur,
+        ),
+    )
+
+
+class TestMetricDeltaSkipSemantics(unittest.TestCase):
+    def test_skip_when_artifact_incomplete_and_does_not_read_metrics(self):
+        session = _session_metric([_reqm("r1", "lead", 100, 50, 1000, 1, [])])
+        scorer = MetricDeltaScorer(baseline_metrics={"session": {}, "by_agent": {"lead": {"total_tokens": 50}}})
+        r = scorer.score(session, artifact_complete=False)
+        self.assertTrue(r.skipped)
+        self.assertEqual(r.skip_reason, "artifact_incomplete")
+        self.assertEqual(r.score, 100)
+        self.assertEqual(r.by_agent, {})
+        self.assertEqual(r.checks, {})
+
+    def test_skip_when_no_baseline_but_records_snapshot(self):
+        session = _session_metric([_reqm("r1", "lead", 100, 50, 1000, 1, [])])
+        scorer = MetricDeltaScorer(baseline_metrics={})
+        r = scorer.score(session, artifact_complete=True)
+        self.assertTrue(r.skipped)
+        self.assertEqual(r.skip_reason, "no_baseline")
+        self.assertEqual(r.score, 100)
+        self.assertIn("lead", r.by_agent)
+
+    def test_no_skip_when_baseline_present(self):
+        base = {"session": {"total_tokens": 100}, "by_agent": {"lead": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1}}}
+        session = _session_metric([_reqm("r1", "lead", 100, 0, 1000, 1, [])])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertFalse(r.skipped)
+        self.assertEqual(r.skip_reason, "")
+
+
+class TestMetricDeltaAZone(unittest.TestCase):
+    def _base_all(self, lead_dict):
+        return {"session": {}, "by_agent": {
+            "lead": lead_dict,
+            "graph_agent": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+        }}
+
+    def _session_with_dryrun(self, lead_reqs):
+        """给 session 加一个 graph_agent dryrun 调用，避免 B 区扣分干扰 A 区测试。"""
+        return _session_metric(lead_reqs + [
+            _reqm("rg", "graph_agent", 10, 0, 100, 1, [
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
+            ]),
+        ])
 
     def test_token_overage_deducts(self):
-        # 基线 100 token，本次 200 token（超 100%），超 50% 起扣 10
-        session = self._session([self._req("r1", "lead", 150, 50, 1000, 1)])
-        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
-        report = scorer.score(session)
-        self.assertEqual(report.score, 90)
+        base = self._base_all({"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        session = self._session_with_dryrun([_reqm("r1", "lead", 150, 50, 1000, 1, [])])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertEqual(r.score, 90)
+        self.assertFalse(r.checks["lead.total_tokens"]["passed"])
 
-    def test_duration_overage_deducts(self):
-        # 基线 1000ms，本次 2000ms（超 100%）
-        session = self._session([self._req("r1", "lead", 100, 50, 2000, 1)])
-        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 200, "total_duration_ms": 1000})
-        report = scorer.score(session)
-        self.assertEqual(report.score, 90)
+    def test_baseline_zero_metric_skipped(self):
+        base = self._base_all({"total_tokens": 0, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        session = self._session_with_dryrun([_reqm("r1", "lead", 150, 50, 1000, 1, [])])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertEqual(r.checks["lead.total_tokens"]["deduct"], 0)
+        self.assertEqual(r.checks["lead.total_tokens"]["reason"], "baseline_zero")
+        self.assertEqual(r.score, 100)
 
-
-class TestRawCypherDetection(unittest.TestCase):
-    def test_detects_graph_read_cypher_by_non_graph_agent(self):
-        session = TraceSession(session_id="s", model="m")
-        session.requests = [
-            TraceRequest(
-                request_id="r1", agent="lead", model="m", system_prompt="", tools=[{"name": "graph_read_cypher"}],
-                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": "graph_read_cypher", "input": {"cypher": "MATCH (n) RETURN n"}}]}],
-                metadata={},
-            ),
+    def test_error_rate_overage_deducts(self):
+        base = self._base_all({"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 2, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        messages = [
+            {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "x"}]},
+            {"role": "user", "content": [{"type": "tool_result", "is_error": False, "content": "ok"}]},
         ]
-        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
-        report = scorer.score(session)
-        self.assertFalse(report.checks["H5"])
-        self.assertEqual(report.score, 90)  # -10 关键步骤违规
+        session = self._session_with_dryrun([_reqm("r1", "lead", 100, 0, 1000, 2, messages)])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertFalse(r.checks["lead.tool_error_rate"]["passed"])
+        self.assertEqual(r.score, 90)
 
-    def test_graph_agent_using_cypher_is_ok(self):
-        session = TraceSession(session_id="s", model="m")
-        session.requests = [
-            TraceRequest(
-                request_id="r1", agent="graph_agent", model="m", system_prompt="", tools=[{"name": "graph_read_cypher"}],
-                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": "graph_read_cypher", "input": {"cypher": "MATCH (n) RETURN n"}}]}],
-                metadata={},
-            ),
-        ]
-        scorer = EfficiencyScorer(baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000})
-        report = scorer.score(session)
-        self.assertTrue(report.checks["H5"])
+    def test_cache_hit_drop_deducts(self):
+        base = self._base_all({"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.5, "graph_query_count": 0, "graph_dryrun_count": 1})
+        session = self._session_with_dryrun([_reqm("r1", "lead", 1000, 0, 1000, 1, [], cache_read=200)])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertFalse(r.checks["lead.cache_hit_rate"]["passed"])
+        self.assertEqual(r.score, 90)
+
+    def test_per_agent_independent_deduction(self):
+        base = {"session": {}, "by_agent": {
+            "lead": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+            "graph_agent": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+        }}
+        session = _session_metric([
+            _reqm("r1", "lead", 200, 0, 1000, 1, []),
+            _reqm("r2", "graph_agent", 200, 0, 1000, 1, [
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
+            ]),
+        ])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertEqual(r.score, 80)
 
 
-class TestBaselineScorer(unittest.TestCase):
-    def _session_with_tool_names(self, tool_names):
-        s = TraceSession(session_id="s", model="m")
-        reqs = []
-        for i, tn in enumerate(tool_names):
-            reqs.append(TraceRequest(
-                request_id=f"r{i}", agent="lead", model="m", system_prompt="", tools=[],
-                messages=[{"role": "assistant", "content": [{"type": "tool_use", "name": tn, "input": {}}]}],
-                metadata={},
-            ))
-        s.requests = reqs
-        return s
+class TestMetricDeltaBZone(unittest.TestCase):
+    def _base_with_dryrun(self, dryrun_base=1):
+        return {"session": {}, "by_agent": {"lead": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 0},
+                                             "graph_agent": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": dryrun_base}}}
 
-    def test_missing_required_tool_step_deducts(self):
-        # 基线要求终稿 task_create，本次没调用
-        session = self._session_with_tool_names(["send_message", "peek_inbox"])
-        scorer = BaselineScorer(
-            baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000},
-            required_tool_steps=["task_create"],
-        )
-        report = scorer.score(session)
-        self.assertFalse(report.checks["baseline_task_create"])
-        self.assertEqual(report.score, 90)
+    def test_dryrun_not_called_deducts(self):
+        base = self._base_with_dryrun(dryrun_base=1)
+        session = _session_metric([_reqm("r1", "graph_agent", 10, 0, 100, 0, [])])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertFalse(r.dryrun_check["called"])
+        self.assertEqual(r.dryrun_check["count"], 0)
+        self.assertEqual(r.dryrun_check["deduct"], 10)
 
-    def test_all_required_steps_present_no_deduction(self):
-        session = self._session_with_tool_names(["send_message", "task_create", "update_graph"])
-        scorer = BaselineScorer(
-            baseline_metrics={"total_tokens": 100, "total_duration_ms": 1000},
-            required_tool_steps=["task_create"],
-        )
-        report = scorer.score(session)
-        self.assertTrue(report.checks["baseline_task_create"])
-        self.assertEqual(report.score, 100)
+    def test_dryrun_called_no_deduct(self):
+        base = self._base_with_dryrun(dryrun_base=1)
+        session = _session_metric([_reqm("r1", "graph_agent", 10, 0, 100, 1, [
+            {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
+        ])])
+        r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
+        self.assertTrue(r.dryrun_check["called"])
+        self.assertEqual(r.dryrun_check["deduct"], 0)
+
+    def test_dryrun_not_checked_when_no_baseline(self):
+        session = _session_metric([_reqm("r1", "graph_agent", 10, 0, 100, 0, [])])
+        r = MetricDeltaScorer(baseline_metrics={}).score(session, artifact_complete=True)
+        self.assertTrue(r.skipped)
+        self.assertNotIn("deduct", r.dryrun_check)
+        self.assertEqual(r.score, 100)
 
 
 if __name__ == "__main__":
