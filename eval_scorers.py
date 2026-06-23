@@ -1,5 +1,6 @@
-"""确定性评分器：产物检查 / 执行指标 / 基线对比。负分制 100 分。"""
+"""确定性评分器：产物检查 / 执行指标对比基线。负分制 100 分。"""
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,16 +18,11 @@ class ArtifactReport:
     score: int = 100
     deductions: List[Dict[str, Any]] = field(default_factory=list)
     checks: Dict[str, bool] = field(default_factory=dict)
-
-    def _deduct(self, check_key: str, passed: bool, amount: int, reason: str):
-        self.checks[check_key] = passed
-        if not passed:
-            self.score = max(0, self.score - amount)
-            self.deductions.append({"check": check_key, "amount": amount, "reason": reason})
+    complete: bool = False
 
 
 class ArtifactScorer:
-    """检查本次 run 的产物文件（H1~H4，H5 由执行指标侧检测原始 Cypher）。"""
+    """产物检查：大纲/正文/actions 三类存在且非空。单阈值扣分。"""
 
     def __init__(self, chapter_id: str, thresholds: Dict[str, int] = None):
         self.chapter_id = chapter_id
@@ -36,75 +32,45 @@ class ArtifactScorer:
         num = self.chapter_id.replace("CH-", "")
         return base / "chapters" / f"chapter_{int(num)}.md"
 
-    def _planning_chapter_path(self, base: Path, ch_id: str) -> Path:
-        return base / "planning" / "chapters" / f"{ch_id}.md"
+    def _outline_path(self, base: Path) -> Path:
+        return base / "planning" / "chapters" / f"{self.chapter_id}.md"
 
-    def _check_chapter_exists_nonempty(self, base: Path) -> bool:
-        path = self._chapter_path(base)
-        if not path.exists():
-            return False
-        return bool(path.read_text(encoding="utf-8").strip())
+    def _exists_nonempty(self, path: Path) -> bool:
+        return path.exists() and bool(path.read_text(encoding="utf-8").strip())
 
-    def _check_references(self, base: Path) -> List[str]:
-        """返回章节正文里引用但不存在的 CH-### 列表。"""
-        path = self._chapter_path(base)
-        if not path.exists():
-            return []
-        content = path.read_text(encoding="utf-8")
-        referenced = set(_CH_ID_PATTERN.findall(content))
-        referenced.discard(self.chapter_id)
-        missing = []
-        for ch_id in referenced:
-            if not self._planning_chapter_path(base, ch_id).exists():
-                missing.append(ch_id)
-        return missing
-
-    def _check_ledgers(self, base: Path) -> bool:
-        ledger_root = base / "ledgers"
-        if not ledger_root.exists():
-            return False
-        valid_types = {"desire", "cost", "info_gap"}
-        valid_states = {"active", "locked", "archived"}
-        found = False
-        for t in valid_types:
-            for s in valid_states:
-                d = ledger_root / t / s
-                if d.exists() and any(d.iterdir()):
-                    found = True
-        return found
-
-    def _check_finalization(self, base: Path) -> bool:
+    def _check_actions(self, base: Path) -> bool:
         fin_dir = base / "planning" / "finalizations"
-        required = ["finalization.json", "ledger_actions.json", "card_actions.json", "graph_actions.json"]
-        return all((fin_dir / name).exists() for name in required)
+        names = ["ledger_actions.json", "card_actions.json", "graph_actions.json"]
+        if not all((fin_dir / n).exists() for n in names):
+            return False
+        for n in names:
+            raw = (fin_dir / n).read_text(encoding="utf-8").strip()
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                return False
+            if parsed != []:
+                return True
+        return False
 
     def score(self, base: Path) -> ArtifactReport:
         report = ArtifactReport()
-        t = self.thresholds
-
-        # H1: 章节文件存在且非空
-        h1_ok = self._check_chapter_exists_nonempty(base)
-        report._deduct("H1", h1_ok, t.get("missing_chapter", 100), "章节文件缺失或为空")
-
-        # H2: 引用校验
-        missing_refs = self._check_references(base) if h1_ok else []
-        per_ref = t.get("invalid_ref", 5)
-        ref_cap = t.get("invalid_ref_cap", 30)
-        h2_ok = len(missing_refs) == 0
-        report.checks["H2"] = h2_ok
-        if not h2_ok:
-            total = min(len(missing_refs) * per_ref, ref_cap)
-            report.score = max(0, report.score - total)
-            report.deductions.append({"check": "H2", "amount": total, "reason": f"引用不存在: {missing_refs}"})
-
-        # H3: 三账本落盘
-        h3_ok = self._check_ledgers(base)
-        report._deduct("H3", h3_ok, t.get("bad_ledger_path", 10), "三账本未按规范路径落盘")
-
-        # H4: 终稿闸门
-        h4_ok = self._check_finalization(base)
-        report._deduct("H4", h4_ok, t.get("missing_finalization", 20), "终稿闸门文件缺失")
-
+        per = self.thresholds.get("missing_artifact", 33)
+        outline_ok = self._exists_nonempty(self._outline_path(base))
+        chapter_ok = self._exists_nonempty(self._chapter_path(base))
+        actions_ok = self._check_actions(base)
+        report.checks = {"outline": outline_ok, "chapter": chapter_ok, "actions": actions_ok}
+        for key, ok, label in [
+            ("outline", outline_ok, "大纲缺失或为空"),
+            ("chapter", chapter_ok, "正文缺失或为空"),
+            ("actions", actions_ok, "actions 文件缺失或全为空数组"),
+        ]:
+            if not ok:
+                report.score = max(0, report.score - per)
+                report.deductions.append({"check": key, "amount": per, "reason": label})
+        report.complete = outline_ok and chapter_ok and actions_ok
         return report
 
 
