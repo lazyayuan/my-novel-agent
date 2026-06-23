@@ -35,9 +35,13 @@ def _simulate_write_file_for_member(
          mock.patch.object(s_full, "PERMISSIONS_CONFIG", permissions_config):
         base = s_full.run_write(path, content, role=name)
         if name == "writer_agent" and not base.startswith("Error:"):
-            norm = path.replace("\\", "/")
-            while norm.startswith("./"):
-                norm = norm[2:]
+            try:
+                resolved = s_full.safe_path(path)
+                norm = resolved.relative_to(workdir).as_posix()
+            except (ValueError, OSError):
+                norm = path.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
             domain = _TRIAL_TARGETS.get(norm)
             if domain is not None:
                 try:
@@ -173,6 +177,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
         result = self._write("writer_agent", "planning/finalizations/card_actions.json", actions_content)
 
         written = self.workdir / "planning" / "finalizations" / "card_actions.json"
+        print(result)
         self.assertTrue(written.exists(), "文件应被写入磁盘")
 
         self.assertIn("Trial Apply", result)
@@ -302,6 +307,45 @@ class WriterTrialTriggerTests(unittest.TestCase):
         result = self._write("writer_agent", "planning/finalizations/ledger_actions.json", content)
 
         self.assertIn("Trial Apply", result)
+        self.assertIn("PASS", result)
+
+    # ------------------------------------------------------------------
+    # 10. 绝对路径也能触发试落盘
+    # ------------------------------------------------------------------
+    def test_absolute_path_triggers_trial(self):
+        """用绝对路径写 ledger_actions.json 也能触发试落盘。"""
+        content = json.dumps({
+            "schema_version": 1, "domain": "ledger", "chapter_id": "CH-005",
+            "actions": [{
+                "op": "update", "id": "DES-001",
+                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "graph_refs": [], "linked": {"characters": [], "events": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
+                "new": {"last_touched_chapter": "CH-005", "graph_refs": []},
+            }],
+        }, ensure_ascii=False)
+
+        abs_path = str(self.workdir / "planning" / "finalizations" / "ledger_actions.json")
+        result = self._write("writer_agent", abs_path, content)
+
+        self.assertIn("Trial Apply", result)
+        self.assertIn("domain=ledger", result)
+        self.assertIn("PASS", result)
+
+    def test_absolute_path_card_actions_triggers_trial(self):
+        """用绝对路径写 card_actions.json 也能触发试落盘。"""
+        content = json.dumps({
+            "schema_version": 1, "domain": "cards",
+            "actions": [{
+                "op": "update", "id": "char_alice",
+                "old_content": "## 基础信息\n\n测试角色",
+                "new_content": "## 基础信息\n\n角色更新",
+            }],
+        }, ensure_ascii=False)
+
+        abs_path = str(self.workdir / "planning" / "finalizations" / "card_actions.json")
+        result = self._write("writer_agent", abs_path, content)
+
+        self.assertIn("Trial Apply", result)
+        self.assertIn("domain=cards", result)
         self.assertIn("PASS", result)
 
 

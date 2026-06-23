@@ -39,6 +39,7 @@ from novel_ledgers import update_ledgers as apply_ledger_updates
 from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
 from novel_graph import build_graph_contract
+from graph_dryrun import dryrun_graph_actions
 from model_runtime import execute_model_command
 from model_runtime import ContextUsageTracker
 from model_runtime import ModelConfigError
@@ -961,6 +962,9 @@ def safe_path(p: str) -> Path:
 
 def run_bash(command: str) -> str:
     dangerous = ["rm -rf /", "sudo", "shutdown", "reboot", "> /dev/"]
+    if sys.platform == "win32":
+        dangerous.extend(["rd /s /q \\", "rd /s /q C:\\", "del /f /s /q C:\\",
+                          "format ", "diskpart"])
     if any(d in command for d in dangerous):
         return "Error: Dangerous command blocked"
     try:
@@ -1117,6 +1121,13 @@ def run_graph_read_cypher(cypher: str, params: dict = None, limit: int = None) -
 def run_update_graph(actions: list) -> str:
     def work(store: NovelGraphStore):
         return store.update_graph(actions or [])
+
+    return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
+
+
+def run_dryrun_graph_actions(actions: list) -> str:
+    def work(store: NovelGraphStore):
+        return dryrun_graph_actions(store, actions or [])
 
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
@@ -2102,7 +2113,7 @@ class MessageBus:
         return f"Sent {msg_type} to {to} [msg_id={msg_id}]"
 
     def send_blocking(self, sender: str, to: str, content: str,
-                      timeout: float = 60) -> dict:
+                      timeout: float = 360) -> dict:
         msg_id = uuid.uuid4().hex[:12]
         event = threading.Event()
         with self._reply_lock:
@@ -2403,9 +2414,13 @@ class TeammateManager:
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
         base = run_write(path, content, role=name)
         if name == "writer_agent" and not base.startswith("Error:"):
-            norm = path.replace("\\", "/")
-            while norm.startswith("./"):
-                norm = norm[2:]
+            try:
+                resolved = safe_path(path)
+                norm = resolved.relative_to(WORKDIR).as_posix()
+            except (ValueError, OSError):
+                norm = path.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
             domain = _TRIAL_TARGETS.get(norm)
             if domain is not None:
                 try:
@@ -2448,7 +2463,7 @@ class TeammateManager:
             if tool_input.get("blocking"):
                 result = self.bus.send_blocking(
                     name, tool_input["to"], tool_input["content"],
-                    timeout=tool_input.get("timeout", 60)
+                    timeout=tool_input.get("timeout", 360)
                 )
                 return json.dumps(result, ensure_ascii=False)
             else:
@@ -3321,6 +3336,7 @@ TOOL_HANDLERS = {
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
+    "dryrun_graph_actions": lambda **kw: run_dryrun_graph_actions(kw["actions"]),
     "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
     "shift_story_date": lambda **kw: run_shift_story_date(kw["base_date"], kw["offset_days"], kw.get("day_part")),
     "compare_story_time": lambda **kw: run_compare_story_time(kw["a"], kw["b"]),
@@ -3361,10 +3377,12 @@ TOOL_HANDLERS = {
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
 }
 
+_PLATFORM_HINT = "当前操作系统: Windows。请使用 Windows 命令（dir、echo、type、findstr 等），不要使用 Unix 命令（ls、cat、grep、head 等）。" if sys.platform == "win32" else f"当前操作系统: {sys.platform}。"
+
 TOOLS = [
-    {"name": "bash", "description": "执行 shell 命令。",
+    {"name": "bash", "description": f"执行 shell 命令。{_PLATFORM_HINT}",
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-    {"name": "read_file", "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。对已知行号的内容，也可用 bash 的 sed -n '起始,终止p' 命令替代。",
+    {"name": "read_file", "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。",
      "input_schema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
          "limit": {"type": "integer", "description": "最大返回行数（从头截断），省略则读取全文。建议改用 start_line/end_line 精确指定范围。", "minimum": 1},
@@ -3403,6 +3421,8 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "update_graph", "description": "执行受控图谱更新。支持的操作: upsert_node / upsert_relationship / replace_current_state / record_belief / record_info_gap / link_ledger_ref。",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，每个元素为一个操作对象，含 op 字段指定操作类型。", "items": {"type": "object"}}}, "required": ["actions"]}},
+    {"name": "dryrun_graph_actions", "description": "试执行图谱操作（不落盘），逐条报告成功/失败。用于在正式 update_graph 前校验操作合法性。",
+     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，格式同 update_graph。", "items": {"type": "object"}}}, "required": ["actions"]}},
     {"name": "graph_read_cypher", "description": "执行受控只读 Cypher 查询图谱数据，项目作用域隔离。",
      "input_schema": {"type": "object", "properties": {
          "cypher": {"type": "string", "description": "只读 Cypher 查询语句。"},
@@ -3476,7 +3496,8 @@ TOOLS = [
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
          "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
-         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
+         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False},
+         "timeout": {"type": "integer", "description": "blocking=true 时的超时秒数，默认 360。", "default": 360}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead_agent 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
@@ -3875,7 +3896,7 @@ def _render_session_list() -> str:
         sid = item["session_id"]
         name = name_map.get(sid, "")
         name_suffix = f" — {name}" if name else ""
-        lines.append(f"{marker} {sid}{name_suffix}  {item['relative_log_path']}")
+        lines.append(f"{marker} {sid}{name_suffix}")
     return "\n".join(lines)
 
 
@@ -4912,6 +4933,27 @@ def _dummy_context():
 # === SECTION: repl ===
 
 
+def _cleanup_orphan_session_files(session_ids: list) -> None:
+    """清理与空 session 对应的 .logs 和 .traces 文件。"""
+    for sid in session_ids:
+        prefix = sid[:8] if len(sid) >= 8 and sid[:8].isdigit() else None
+        # .logs/<date>/session_<id>.jsonl
+        if prefix:
+            log_file = WORKDIR / ".logs" / prefix / f"session_{sid}.jsonl"
+        else:
+            log_file = WORKDIR / ".logs" / f"session_{sid}.jsonl"
+        if log_file.exists():
+            log_file.unlink(missing_ok=True)
+        # .traces/<date>/session_<id>.jsonl
+        traces_dir = Path(os.environ.get("NOVEL_AGENT_TRACE_DIR", ".traces"))
+        if prefix:
+            trace_file = WORKDIR / traces_dir / prefix / f"session_{sid}.jsonl"
+        else:
+            trace_file = WORKDIR / traces_dir / f"session_{sid}.jsonl"
+        if trace_file.exists():
+            trace_file.unlink(missing_ok=True)
+
+
 def _try_restore_session(store: SessionStore, session_id: str) -> Optional[list]:
     """检测并恢复之前的会话历史。返回恢复的 history 或 None。"""
     history, meta = store.load(session_id)
@@ -5018,6 +5060,12 @@ def main():
     log_event("fixed_teammates_ensured", "team", {"message": ensured, "members": TEAM.member_names()})
     global SESSION_STORE
     SESSION_STORE = SessionStore(WORKDIR)
+    # ── 启动时清理空 session ──
+    removed_sessions = SESSION_STORE.cleanup_empty_sessions()
+    if removed_sessions:
+        _cleanup_orphan_session_files(removed_sessions)
+        safe_print_text(f"[session] 已清理 {len(removed_sessions)} 个空会话")
+        log_event("empty_sessions_cleaned", "session", {"count": len(removed_sessions), "ids": removed_sessions})
     restored = _try_restore_session(SESSION_STORE, LOGGER.session_id)
     if restored is not None:
         history = restored
