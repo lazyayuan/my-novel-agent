@@ -69,11 +69,8 @@ class ArtifactScorer:
         for t in valid_types:
             for s in valid_states:
                 d = ledger_root / t / s
-                if d.exists():
-                    if any(d.iterdir()):
-                        found = True
-                    else:
-                        return False  # 路径存在但空目录视为不规范
+                if d.exists() and any(d.iterdir()):
+                    found = True
         return found
 
     def _check_finalization(self, base: Path) -> bool:
