@@ -13,6 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from dotenv import load_dotenv
+load_dotenv()
+
 from eval_isolation import WorktreeIsolation, Neo4jIsolation
 from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge
 from eval_scorers import ArtifactScorer, EfficiencyScorer, BaselineScorer
