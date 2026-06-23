@@ -128,8 +128,7 @@ class TestSendMessageToolSchema(unittest.TestCase):
         props = sm["input_schema"]["properties"]
         self.assertIn("blocking", props)
         self.assertEqual(props["blocking"]["type"], "boolean")
-        self.assertIn("timeout", props)
-        self.assertEqual(props["timeout"]["type"], "integer")
+        self.assertNotIn("timeout", props)
 
 
 if __name__ == "__main__":

@@ -2462,8 +2462,7 @@ class TeammateManager:
                 extra["reply_to"] = reply_to
             if tool_input.get("blocking"):
                 result = self.bus.send_blocking(
-                    name, tool_input["to"], tool_input["content"],
-                    timeout=tool_input.get("timeout", 360)
+                    name, tool_input["to"], tool_input["content"]
                 )
                 return json.dumps(result, ensure_ascii=False)
             else:
@@ -3496,8 +3495,7 @@ TOOLS = [
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
          "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
-         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False},
-         "timeout": {"type": "integer", "description": "blocking=true 时的超时秒数，默认 360。", "default": 360}
+         "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead_agent 的收件箱。",
      "input_schema": {"type": "object", "properties": {}}},
