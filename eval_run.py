@@ -18,35 +18,39 @@ load_dotenv()
 
 from eval_isolation import WorktreeIsolation, Neo4jIsolation
 from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge
-from eval_scorers import ArtifactScorer, EfficiencyScorer, BaselineScorer
+from eval_scorers import ArtifactScorer, MetricDeltaScorer
 from eval_judge import judge_run
 
 DEFAULT_THRESHOLDS = {
-    "missing_chapter": 100,
-    "invalid_ref": 5,
-    "invalid_ref_cap": 30,
-    "bad_ledger_path": 10,
-    "missing_finalization": 20,
+    "missing_artifact": 33,
     "token_overage": 10,
     "duration_overage": 10,
-    "raw_cypher": 10,
-    "missing_step": 10,
+    "toolcall_overage": 10,
+    "errorrate_overage": 10,
+    "cachehit_overage": 10,
+    "graphquery_overage": 10,
+    "dryrun_missing": 10,
 }
 
 PASS_THRESHOLD = 80
 
 
-def compose_score(artifact_score: int, efficiency_score: int, baseline_score: int, judge_overall: int) -> Dict[str, Any]:
-    deterministic_avg = (artifact_score + efficiency_score + baseline_score) / 3
+def compose_score(artifact_score: int, metric_score: int, metric_skipped: bool, judge_overall: int) -> Dict[str, Any]:
+    """合分（暂定最简）：trial = 0.5*artifact + 0.5*judge_scaled。metric 只记录不进 trial。
+
+    用户明确"分数暂时不重要，先把指标算对并记录"，故 metric_delta 不参与 trial 计算，
+    待指标稳定后再接入权重（见 spec §5.2 TODO）。
+    """
     judge_scaled = (judge_overall / 5) * 100
-    trial_score = round(0.5 * deterministic_avg + 0.5 * judge_scaled)
+    trial_score = round(0.5 * artifact_score + 0.5 * judge_scaled)
     return {
         "result": "pass" if trial_score >= PASS_THRESHOLD else "fail",
         "trial_score": trial_score,
         "deterministic": {
             "artifact": artifact_score,
-            "efficiency": efficiency_score,
-            "baseline_delta": baseline_score,
+            "metric_delta": metric_score,
+            "metric_delta_skipped": metric_skipped,
+            "metric_delta_skip_reason": "",  # 由 run_case 填入
         },
         "judge": {
             "overall": judge_overall,
@@ -267,7 +271,7 @@ def _format_review(judge_result) -> str:
 
 def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
              worktree_root: Path, judge_model: str, judge_client,
-             baseline_metrics: Dict[str, Any], required_tool_steps: list,
+             baseline_metrics: Dict[str, Any],
              thresholds: Dict[str, int] = None) -> Dict[str, Any]:
     """端到端跑一道题。"""
     thresholds = thresholds or DEFAULT_THRESHOLDS
@@ -319,9 +323,10 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
 
         print("[eval] [4/7] 确定性评分 ...")
         art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
-        eff_report = EfficiencyScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(session)
-        bl_report = BaselineScorer(baseline_metrics=baseline_metrics, required_tool_steps=required_tool_steps, thresholds=thresholds).score(session)
-        print(f"[eval]   artifact={art_report.score}  efficiency={eff_report.score}  baseline={bl_report.score}")
+        metric_report = MetricDeltaScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(
+            session, artifact_complete=art_report.complete
+        )
+        print(f"[eval]   artifact={art_report.score} (complete={art_report.complete})  metric={metric_report.score} (skipped={metric_report.skipped}/{metric_report.skip_reason})")
 
         print(f"[eval] [5/7] Judge 评分 (model={judge_model}) ...")
         judge_result = judge_run(
@@ -333,10 +338,18 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         print(f"[eval]   judge.overall={judge_result.overall}  process_quality={judge_result.process_quality}")
 
         print("[eval] [6/7] 合成分数 ...")
-        score = compose_score(art_report.score, eff_report.score, bl_report.score, judge_result.overall)
+        score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result.overall)
         score["deterministic"]["artifact_checks"] = art_report.checks
-        score["deterministic"]["efficiency_checks"] = eff_report.checks
-        score["deterministic"]["baseline_checks"] = bl_report.checks
+        score["deterministic"]["metric_delta_skip_reason"] = metric_report.skip_reason
+        score["metric_delta"] = {
+            "score": metric_report.score,
+            "skipped": metric_report.skipped,
+            "skip_reason": metric_report.skip_reason,
+            "checks": metric_report.checks,
+            "dryrun_check": metric_report.dryrun_check,
+            "by_agent": metric_report.by_agent,
+            "deductions": metric_report.deductions,
+        }
         score["judge"]["process_quality"] = judge_result.process_quality
         score["summary"] = judge_result.reason
 
@@ -356,17 +369,11 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
 
 
 def load_baseline(case_id: str, baselines_root: Path):
-    """从 baselines/<case_id>/metrics.json 读基线指标与所需关键步骤。"""
-    base_dir = baselines_root / case_id
-    metrics = {"total_tokens": 0, "total_duration_ms": 0}
-    required_steps = []
-    metrics_path = base_dir / "metrics.json"
+    """从 baselines/<case_id>/metrics.json 读基线执行指标。无文件返回空 dict。"""
+    metrics_path = baselines_root / case_id / "metrics.json"
     if metrics_path.exists():
-        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-    steps_path = base_dir / "required_steps.json"
-    if steps_path.exists():
-        required_steps = json.loads(steps_path.read_text(encoding="utf-8"))
-    return metrics, required_steps
+        return json.loads(metrics_path.read_text(encoding="utf-8"))
+    return {}
 
 
 def build_judge_client():
@@ -392,7 +399,7 @@ def main() -> int:
 
     case_dir = Path(args.case_dir)
     case_id = case_dir.name
-    baseline_metrics, required_steps = load_baseline(case_id, Path(args.baselines_root))
+    baseline_metrics = load_baseline(case_id, Path(args.baselines_root))
     client = build_judge_client()
 
     score = run_case(
@@ -404,7 +411,6 @@ def main() -> int:
         judge_model=args.judge_model,
         judge_client=client,
         baseline_metrics=baseline_metrics,
-        required_tool_steps=required_steps,
     )
     print(json.dumps(score, ensure_ascii=False, indent=2))
     return 0 if score["result"] == "pass" else 1
