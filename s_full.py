@@ -3201,6 +3201,13 @@ class TeammateManager:
     def member_names(self) -> list:
         return [m["name"] for m in self.config["members"]]
 
+    def _has_active_teammates(self) -> bool:
+        """返回是否有仍在工作中的 teammate（非 idle/shutdown）。"""
+        return any(
+            m.get("status") not in ("idle", "shutdown")
+            for m in self.config["members"]
+        )
+
 
 # === SECTION: global_instances ===
 TODO = TodoManager()
@@ -5206,6 +5213,33 @@ def main():
                         history_len_before = len(history)
                     log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
                     print()
+                # Eval-mode fallback: LeadInboxPoller 不可用时，等待活跃 teammate
+                # 完成后再回到 input()，避免 teammate 消息被永久阻塞在 inbox。
+                if not lead_poller:
+                    _eval_wait_max = 120  # 最长等待秒数
+                    _eval_waited = 0
+                    while TEAM._has_active_teammates() and _eval_waited < _eval_wait_max:
+                        time.sleep(POLL_INTERVAL)
+                        _eval_waited += POLL_INTERVAL
+                        pending = BUS.peek_inbox("lead_agent")
+                        if pending:
+                            log_event("eval_inbox_drain", "repl",
+                                      {"count": len(pending), "waited_s": _eval_waited})
+                            try:
+                                agent_loop(history, turn_query=None)
+                            except Exception:
+                                pass
+                            response_content = history[-1]["content"]
+                            assistant_text = flatten_text_content(response_content).strip()
+                            if assistant_text:
+                                _sync_openviking_message("assistant", assistant_text)
+                            new_msgs = history[history_len_before:]
+                            if new_msgs:
+                                SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
+                                history_len_before = len(history)
+                            _eval_waited = 0  # teammate 可能因新消息重新激活，重置计时
+                    if _eval_waited > 0:
+                        log_event("eval_wait_done", "repl", {"waited_s": _eval_waited})
     finally:
         if lead_poller:
             lead_poller.stop()
