@@ -197,6 +197,8 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         raw_out, raw_err = proc.communicate()
     stdout = raw_out.decode("utf-8", errors="replace") if raw_out else ""
     stderr = raw_err.decode("utf-8", errors="replace") if raw_err else ""
+    print(f"[eval-diag] communicate() returned at {datetime.now().strftime('%H:%M:%S')}, "
+          f"returncode={proc.returncode}, proc.stdin.closed={proc.stdin.closed}", flush=True)
 
     # 记录 s_full.py 输出用于诊断
     if proc.returncode != 0:

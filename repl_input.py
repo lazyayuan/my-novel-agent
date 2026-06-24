@@ -89,13 +89,31 @@ def create_repl_prompt(stdin=None):
 
 def read_repl_input(session, prompt_text, inbox_event=None):
     if session is None:
-        print("[eval-diag] read_repl_input: session=None, calling input(), stdin.isatty=", sys.stdin.isatty(), "stdin.closed=", sys.stdin.closed, flush=True)
+        import os
+        _fd = sys.stdin.fileno() if not sys.stdin.closed else -1
+        _fd_status = ""
+        if _fd >= 0:
+            try:
+                os.fstat(_fd)
+                _fd_status = f"fd={_fd} alive"
+            except OSError:
+                _fd_status = f"fd={_fd} INVALID"
+        print(f"[eval-diag] read_repl_input: session=None, stdin.closed={sys.stdin.closed}, "
+              f"stdin.isatty={sys.stdin.isatty()}, {_fd_status}", flush=True)
         try:
             result = input(prompt_text)
             print("[eval-diag] read_repl_input: input() returned:", repr(result[:80]) if result else repr(result), flush=True)
             return result
         except EOFError:
-            print("[eval-diag] read_repl_input: input() raised EOFError, stdin.closed=", sys.stdin.closed, flush=True)
+            _fd2 = sys.stdin.fileno() if not sys.stdin.closed else -1
+            _fd2_status = ""
+            if _fd2 >= 0:
+                try:
+                    os.fstat(_fd2)
+                    _fd2_status = f"fd={_fd2} alive"
+                except OSError:
+                    _fd2_status = f"fd={_fd2} INVALID"
+            print(f"[eval-diag] read_repl_input: EOFError, stdin.closed={sys.stdin.closed}, {_fd2_status}", flush=True)
             raise
     try:
         if ANSI is not None:
