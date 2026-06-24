@@ -3,7 +3,9 @@
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+
+_CST = timezone(timedelta(hours=8))
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -103,7 +105,7 @@ class TraceLogger:
             return
 
         self._seq += 1
-        now = datetime.now(timezone.utc)
+        now = datetime.now(_CST)
 
         record = {
             "ts": now.isoformat(),

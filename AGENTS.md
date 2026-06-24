@@ -215,3 +215,4 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```text
 /chapter_done CH-002 chapters/chapter_2.md
 ```
+python eval_run.py evals/cases/write-ch-012

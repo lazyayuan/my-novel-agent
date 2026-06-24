@@ -7,7 +7,9 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+
+_CST = timezone(timedelta(hours=8))
 from pathlib import Path
 from typing import Any
 from typing import Optional
@@ -42,7 +44,7 @@ def _env_max_chars(value: Optional[str]) -> int:
 
 
 def _local_dt_from_epoch(now_epoch: float) -> datetime:
-    return datetime.fromtimestamp(now_epoch, tz=timezone.utc).astimezone()
+    return datetime.fromtimestamp(now_epoch, tz=_CST)
 
 
 def build_session_id(now_epoch: float, suffix: Optional[str] = None) -> str:
@@ -219,7 +221,7 @@ class RuntimeLogger:
                 seq = self._seq
                 now_epoch = self._now_fn()
                 payload = {
-                    "ts": datetime.fromtimestamp(now_epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "ts": datetime.fromtimestamp(now_epoch, tz=_CST).isoformat(),
                     "epoch_ms": int(now_epoch * 1000),
                     "session_id": self.session_id,
                     "seq": seq,

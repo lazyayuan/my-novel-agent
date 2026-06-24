@@ -1,4 +1,4 @@
-<!-- evals/cases/write-ch-012/rubric.md -->
+    <!-- evals/cases/write-ch-012/rubric.md -->
 # 阅卷标准 — write-ch-012（续写第12章）
 
 ## 硬性通过项（由确定性评分器判，Judge 不重复判）

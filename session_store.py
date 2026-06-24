@@ -1,9 +1,11 @@
 """Session persistence store — save and restore conversation history across restarts."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_CST = timezone(timedelta(hours=8))
 
 
 class SessionStore:
@@ -58,7 +60,7 @@ class SessionStore:
         sdir = self._session_dir(session_id)
         sdir.mkdir(parents=True, exist_ok=True)
 
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(_CST).isoformat(timespec="seconds")
         meta = {
             "session_id": session_id,
             "name": name[:50] if name else "(空会话)",

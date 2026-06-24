@@ -156,7 +156,11 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         env=env,
     )
 
-    # 只发任务文本，不发 /exit
+    # 只发任务文本，不再发 /exit：s_full.py 的 REPL 在跑完任务后会回到 input()
+    # 阻塞等待下一条命令，此时我们用 .logs 静默 3 分钟作为完成信号直接 kill 子进程，
+    # 不依赖 stdin EOF 或 /exit，规避 communicate(input=None) 抢关 stdin 等 race。
+    # ⚠️ 必须追加换行符：s_full.py 非 TTY 走 input() 读行，没 \n 会永久阻塞，
+    # agent 拿不到任务，故把多行任务压成一行后追加 "\n" 让 input() 返回。
     task_bytes = (task_text.replace("\n", " ").strip() + "\n").encode("utf-8")
     _t_start = time.time()
     print(f"[eval]   subject started at {datetime.now().strftime('%H:%M:%S')}")
@@ -167,37 +171,62 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     except (BrokenPipeError, OSError) as exc:
         print(f"[eval-diag] task_bytes write failed: {exc}", flush=True)
 
-    # 独立线程：等完成信号后发 /exit
-    def _wait_and_exit():
-        print(f"[eval-diag] _wait_and_exit started, chapter_id={chapter_id}", flush=True)
-        if chapter_id:
-            completed = _wait_for_completion(worktree, timeout_s)
-            if not completed:
-                print(f"[eval]   [WARN] timeout waiting for {chapter_id}")
-        else:
-            # 没指定 chapter_id，用固定等待（不太精确，兜底）
-            time.sleep(min(timeout_s, 600))
-        elapsed = time.time() - _t_start
-        print(f"[eval-diag] _wait_and_exit: proc.stdin.closed={proc.stdin.closed}, elapsed={elapsed:.0f}s", flush=True)
+    # 读取线程持续收集 stdout/stderr（避免 pipe buffer 被填满导致子进程阻塞写）
+    stdout_chunks = []
+    stderr_chunks = []
+    stdout_closed = threading.Event()
+    stderr_closed = threading.Event()
+
+    def _reader(stream, sink, done_evt):
         try:
-            proc.stdin.write(b"/exit\n")
-            proc.stdin.flush()
-            print(f"[eval]   sending /exit at {datetime.now().strftime('%H:%M:%S')} (elapsed {elapsed:.0f}s)", flush=True)
-        except (BrokenPipeError, OSError) as exc:
-            print(f"[eval-diag] /exit write failed: {exc}, proc.stdin.closed={proc.stdin.closed}", flush=True)
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                sink.append(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            done_evt.set()
 
-    waiter = threading.Thread(target=_wait_and_exit, daemon=True)
-    waiter.start()
+    stdout_t = threading.Thread(
+        target=_reader, args=(proc.stdout, stdout_chunks, stdout_closed), daemon=True
+    )
+    stderr_t = threading.Thread(
+        target=_reader, args=(proc.stderr, stderr_chunks, stderr_closed), daemon=True
+    )
+    stdout_t.start()
+    stderr_t.start()
 
-    # 主线程等进程退出（额外 buffer 给清理留时间）
+    # 等完成信号：有 chapter_id 走 .logs 静默检测；无则固定等待兜底。
+    if chapter_id:
+        completed = _wait_for_completion(worktree, timeout_s)
+        if not completed:
+            print(f"[eval]   [WARN] timeout waiting for {chapter_id}")
+    else:
+        time.sleep(min(timeout_s, 600))
+    elapsed = time.time() - _t_start
+    print(f"[eval-diag] completion signal at elapsed={elapsed:.0f}s, killing subject", flush=True)
+
+    # 直接 kill 子进程结束（不写 /exit，不依赖 stdin EOF）
+    proc.kill()
     try:
-        raw_out, raw_err = proc.communicate(timeout=timeout_s + 60)
+        proc.wait(timeout=60)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        raw_out, raw_err = proc.communicate()
-    stdout = raw_out.decode("utf-8", errors="replace") if raw_out else ""
-    stderr = raw_err.decode("utf-8", errors="replace") if raw_err else ""
-    print(f"[eval-diag] communicate() returned at {datetime.now().strftime('%H:%M:%S')}, "
+        pass
+
+    # 关闭 stdin（仅为回收 fd，不再写任何内容）
+    if not proc.stdin.closed:
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+    stdout_closed.wait(timeout=10)
+    stderr_closed.wait(timeout=10)
+
+    stdout = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    print(f"[eval-diag] subject killed at {datetime.now().strftime('%H:%M:%S')}, "
           f"returncode={proc.returncode}, proc.stdin.closed={proc.stdin.closed}", flush=True)
 
     # 记录 s_full.py 输出用于诊断

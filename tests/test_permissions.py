@@ -268,7 +268,8 @@ class RepoConfigTests(unittest.TestCase):
         self.assertIn("planning/finalizations/ledger_actions.json", read_allow_patterns)
         self.assertIn("planning/finalizations/card_actions.json", read_allow_patterns)
         self.assertIn("planning/finalizations/graph_actions.json", read_allow_patterns)
-        self.assertEqual(len(read_allow_patterns), 12)
+        self.assertIn("evals/cases/*/task.md", read_allow_patterns)
+        self.assertEqual(len(read_allow_patterns), 13)
 
         # read_deny 禁读大纲和卷纲，带 reason
         read_deny_patterns = [r.pattern for r in cfg.global_rules.read_deny]

@@ -12,9 +12,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 from queue import Empty, Queue
+
+_CST = timezone(timedelta(hours=8))
 
 from anthropic import Anthropic
 from character_cards import get_character_cards as build_character_cards
@@ -3467,7 +3469,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
     {"name": "check_background", "description": "查询后台任务状态。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
-    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。chapter_id 为必填，传入当前创作的章节 ID（如 CH-003）。",
+    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。chapter_id 为必填，传入当前创作的章节 ID（如 CH-003）。指定 owner 后，队友会在空闲时自动认领任务，无需再 send_message 通知。",
      "input_schema": {"type": "object", "properties": {
          "subject": {"type": "string", "description": "简短任务标题。"},
          "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
@@ -3490,7 +3492,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "队友名称。"}, "role": {"type": "string", "description": "队友角色。"}, "prompt": {"type": "string", "description": "初始指令。"}}, "required": ["name", "role", "prompt"]}},
     {"name": "list_teammates", "description": "列出所有队友。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "send_message", "description": "向队友发送消息。blocking=true 时等待对方回复。",
+    {"name": "send_message", "description": "向队友发送消息。blocking=true 仅在查询 graph_agent 图谱事实时使用（需要同步拿到结果），其他场景无需阻塞等待。",
      "input_schema": {"type": "object", "properties": {
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
@@ -4747,7 +4749,7 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         # 保存当前会话历史和时间戳
         if history:
             SESSION_STORE.append_messages(old_id, [])
-        SESSION_STORE.update_meta(old_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        SESSION_STORE.update_meta(old_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
         # 切换 session
         history.clear()
         history.extend(target_history)
@@ -4760,7 +4762,7 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
     if cmd == "/session new":
         _request_openviking_commit("session_new", allow_disabled=False)
         log_event("session_end", "repl", {"reason": "session_new"})
-        SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
         history.clear()
         _start_repl_session()
         SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
@@ -5083,16 +5085,23 @@ def main():
                     inbox_evt = lead_poller.inbox_event if lead_poller else None
                     query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m", inbox_event=inbox_evt)
                 except (EOFError, KeyboardInterrupt) as _repl_exc:
+                    import traceback as _tb
                     _exc_name = type(_repl_exc).__name__
+                    _exc_repr = repr(_repl_exc)
+                    _exc_tb = "".join(_tb.format_exception(type(_repl_exc), _repl_exc, _repl_exc.__traceback__))
                     print(f"[eval-diag] REPL exited: {_exc_name}, stdin.closed={sys.stdin.closed}, "
                           f"stdin.isatty={sys.stdin.isatty()}, history_len={len(history)}, "
                           f"pending_inbox={len(BUS.peek_inbox('lead_agent'))}", flush=True)
+                    print(f"[eval-diag] exc_repr: {_exc_repr}", flush=True)
+                    if _exc_tb.strip() and _exc_tb.strip() != "NoneType: None":
+                        print(f"[eval-diag] exc_tb:\n{_exc_tb}", flush=True)
                     _request_openviking_commit("session_end", allow_disabled=False)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof",
-                              "exc_type": _exc_name, "stdin_closed": sys.stdin.closed})
+                              "exc_type": _exc_name, "exc_repr": _exc_repr,
+                              "exc_tb": _exc_tb, "stdin_closed": sys.stdin.closed})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
-                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
                     break
                 # Timeout (prompt returned None): check inbox and process
                 if query is None:
@@ -5125,7 +5134,7 @@ def main():
                     log_event("session_end", "repl", {"reason": "user_exit"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
-                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
                     break
                 if not query.strip().startswith("/"):
                     direct_answer = _submit_pending_answer(query, source="direct_input")
