@@ -153,7 +153,9 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     )
 
     # 只发任务文本，不发 /exit
-    task_bytes = (task_text.strip() + "\n").encode("utf-8")
+    task_bytes = (task_text.replace("\n", " ").strip() + "\n").encode("utf-8")
+    _t_start = time.time()
+    print(f"[eval]   subject started at {datetime.now().strftime('%H:%M:%S')}")
     try:
         proc.stdin.write(task_bytes)
         proc.stdin.flush()
@@ -163,12 +165,14 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     # 独立线程：等完成信号后发 /exit
     def _wait_and_exit():
         if chapter_id:
-            completed = _wait_for_completion(worktree, chapter_id, timeout_s)
+            completed = _wait_for_completion(worktree, timeout_s)
             if not completed:
                 print(f"[eval]   [WARN] timeout waiting for {chapter_id}")
         else:
             # 没指定 chapter_id，用固定等待（不太精确，兜底）
             time.sleep(min(timeout_s, 600))
+        elapsed = time.time() - _t_start
+        print(f"[eval]   sending /exit at {datetime.now().strftime('%H:%M:%S')} (elapsed {elapsed:.0f}s)")
         try:
             proc.stdin.write(b"/exit\n")
             proc.stdin.flush()
@@ -213,19 +217,26 @@ def _chapter_num(chapter_id: str) -> int:
     return int(chapter_id.replace("CH-", ""))
 
 
-def _wait_for_completion(worktree: Path, chapter_id: str, timeout_s: int):
-    """轮询章节文件存在 + finalization action 消费完。"""
-    num = _chapter_num(chapter_id)
-    chapter_path = worktree / "chapters" / f"chapter_{num}.md"
-    fin_dir = worktree / "planning" / "finalizations"
+def _wait_for_completion(worktree: Path, timeout_s: int):
+    """轮询 .logs/ 目录，3 分钟无新日志写入视为 agent 运行结束。"""
+    logs_dir = worktree / ".logs"
+    idle_limit = 180  # 秒
     deadline = time.time() + timeout_s
+    last_mtime = 0.0
     while time.time() < deadline:
-        if chapter_path.exists() and chapter_path.read_text(encoding="utf-8").strip():
-            actions_left = [p for p in fin_dir.glob("*_actions.json") if p.exists()] if fin_dir.exists() else []
-            # action 文件存在但内容为空数组视为消费完
-            all_consumed = all(json.loads(p.read_text(encoding="utf-8")) == [] for p in actions_left) if actions_left else True
-            if all_consumed:
-                return True
+        newest = 0.0
+        if logs_dir.exists():
+            for f in logs_dir.rglob("*.jsonl"):
+                try:
+                    mt = f.stat().st_mtime
+                    if mt > newest:
+                        newest = mt
+                except OSError:
+                    pass
+        if newest > last_mtime:
+            last_mtime = newest
+        elif last_mtime > 0 and (time.time() - last_mtime) >= idle_limit:
+            return True
         time.sleep(2)
     return False
 
@@ -245,6 +256,10 @@ def _copy_artifacts(worktree: Path, dest: Path, chapter_id: str):
     if fin_src.exists():
         (dest / "planning").mkdir(parents=True, exist_ok=True)
         shutil.copytree(fin_src, dest / "planning" / "finalizations", dirs_exist_ok=True)
+    # .logs/ 走相对 worktree 路径，worktree teardown 会被删，这里抢救到归档用于诊断崩溃
+    logs_src = worktree / ".logs"
+    if logs_src.exists():
+        shutil.copytree(logs_src, dest / ".logs", dirs_exist_ok=True)
 
 
 def _format_review(judge_result) -> str:
