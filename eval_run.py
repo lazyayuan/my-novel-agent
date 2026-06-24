@@ -163,11 +163,13 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     try:
         proc.stdin.write(task_bytes)
         proc.stdin.flush()
-    except (BrokenPipeError, OSError):
-        pass
+        print(f"[eval-diag] after task_bytes: proc.stdin.closed={proc.stdin.closed}", flush=True)
+    except (BrokenPipeError, OSError) as exc:
+        print(f"[eval-diag] task_bytes write failed: {exc}", flush=True)
 
     # 独立线程：等完成信号后发 /exit
     def _wait_and_exit():
+        print(f"[eval-diag] _wait_and_exit started, chapter_id={chapter_id}", flush=True)
         if chapter_id:
             completed = _wait_for_completion(worktree, timeout_s)
             if not completed:
@@ -176,12 +178,13 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
             # 没指定 chapter_id，用固定等待（不太精确，兜底）
             time.sleep(min(timeout_s, 600))
         elapsed = time.time() - _t_start
-        print(f"[eval]   sending /exit at {datetime.now().strftime('%H:%M:%S')} (elapsed {elapsed:.0f}s)")
+        print(f"[eval-diag] _wait_and_exit: proc.stdin.closed={proc.stdin.closed}, elapsed={elapsed:.0f}s", flush=True)
         try:
             proc.stdin.write(b"/exit\n")
             proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            pass
+            print(f"[eval]   sending /exit at {datetime.now().strftime('%H:%M:%S')} (elapsed {elapsed:.0f}s)", flush=True)
+        except (BrokenPipeError, OSError) as exc:
+            print(f"[eval-diag] /exit write failed: {exc}, proc.stdin.closed={proc.stdin.closed}", flush=True)
 
     waiter = threading.Thread(target=_wait_and_exit, daemon=True)
     waiter.start()
@@ -240,6 +243,7 @@ def _wait_for_completion(worktree: Path, timeout_s: int):
     idle_limit = 180  # 秒
     deadline = time.time() + timeout_s
     last_mtime = 0.0
+    _tick = 0
     while time.time() < deadline:
         newest = 0.0
         if logs_dir.exists():
@@ -252,9 +256,16 @@ def _wait_for_completion(worktree: Path, timeout_s: int):
                     pass
         if newest > last_mtime:
             last_mtime = newest
+            _tick = 0  # 有新日志，重置 tick
         elif last_mtime > 0 and (time.time() - last_mtime) >= idle_limit:
+            print(f"[eval-diag] _wait_for_completion: idle {time.time() - last_mtime:.0f}s >= {idle_limit}s, returning True", flush=True)
             return True
+        _tick += 1
+        if _tick % 15 == 1:  # 每 ~30s 打印一次状态
+            idle = (time.time() - last_mtime) if last_mtime > 0 else -1
+            print(f"[eval-diag] _wait_for_completion: tick={_tick} idle={idle:.0f}s logs_dir_exists={logs_dir.exists()}", flush=True)
         time.sleep(2)
+    print(f"[eval-diag] _wait_for_completion: deadline reached, returning False", flush=True)
     return False
 
 

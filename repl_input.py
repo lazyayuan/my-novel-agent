@@ -89,7 +89,14 @@ def create_repl_prompt(stdin=None):
 
 def read_repl_input(session, prompt_text, inbox_event=None):
     if session is None:
-        return input(prompt_text)
+        print("[eval-diag] read_repl_input: session=None, calling input(), stdin.isatty=", sys.stdin.isatty(), "stdin.closed=", sys.stdin.closed, flush=True)
+        try:
+            result = input(prompt_text)
+            print("[eval-diag] read_repl_input: input() returned:", repr(result[:80]) if result else repr(result), flush=True)
+            return result
+        except EOFError:
+            print("[eval-diag] read_repl_input: input() raised EOFError, stdin.closed=", sys.stdin.closed, flush=True)
+            raise
     try:
         if ANSI is not None:
             return session.prompt(ANSI(prompt_text))
