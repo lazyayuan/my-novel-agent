@@ -271,7 +271,7 @@ def _chapter_num(chapter_id: str) -> int:
 def _wait_for_completion(worktree: Path, timeout_s: int):
     """轮询 .logs/ 目录，3 分钟无新日志写入视为 agent 运行结束。"""
     logs_dir = worktree / ".logs"
-    idle_limit = 180  # 秒
+    idle_limit = 300  # 秒
     deadline = time.time() + timeout_s
     last_mtime = 0.0
     _tick = 0
