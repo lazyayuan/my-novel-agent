@@ -132,8 +132,12 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
 
 
 def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path,
-                chapter_id: str = "") -> str:
-    """在 worktree 启动 s_full.py，stdin 注入写章指令，等完成后再退出。"""
+                chapter_id: str = "", out_dir: Path = None) -> str:
+    """在 worktree 启动 s_full.py，stdin 注入写章指令，等完成后再退出。
+
+    out_dir 若提供，则将 s_full.py 的完整 stdout/stderr/returncode 落盘到该目录，
+    便于事后诊断进程退出原因（崩溃 traceback、lead 端诊断文字等不随控制台滚动丢失）。
+    """
     import threading
 
     env = {
@@ -198,6 +202,19 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
             print(f"[eval]   stderr ({len(stderr.splitlines())} lines):")
             for line in stderr.splitlines()[-30:]:
                 print(f"     | {line}")
+
+    # 完整 stdout/stderr/returncode 落盘归档，不随控制台滚动丢失
+    # （盲区 A：returncode=0 时原本整段丢弃，崩溃时只 print 末 30 行且无归档）
+    if out_dir is not None:
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "subject_returncode.txt").write_text(
+                f"{proc.returncode}\n", encoding="utf-8"
+            )
+            (out_dir / "subject_stdout.txt").write_text(stdout, encoding="utf-8")
+            (out_dir / "subject_stderr.txt").write_text(stderr, encoding="utf-8")
+        except OSError as exc:
+            print(f"[eval]   [WARN] 落盘 subject 输出失败: {exc}")
 
     # 找本次 session（取最新）
     session_id = _latest_session_id(traces_root)
@@ -322,7 +339,8 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         print(f"[eval]   worktree: {worktree}")
 
         print(f"[eval] [3/7] 跑被测程序 (timeout={timeout_s}s) ...")
-        session_id = run_subject(worktree, case["task"], timeout_s, traces_root, chapter_id)
+        session_id = run_subject(worktree, case["task"], timeout_s, traces_root, chapter_id,
+                                out_dir=run_dir / "artifacts")
         print(f"[eval]   session: {session_id}")
         session = parse_trace_session(traces_root, session_id)
 
