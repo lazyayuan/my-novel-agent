@@ -5082,9 +5082,14 @@ def main():
                 try:
                     inbox_evt = lead_poller.inbox_event if lead_poller else None
                     query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m", inbox_event=inbox_evt)
-                except (EOFError, KeyboardInterrupt):
+                except (EOFError, KeyboardInterrupt) as _repl_exc:
+                    _exc_name = type(_repl_exc).__name__
+                    print(f"[eval-diag] REPL exited: {_exc_name}, stdin.closed={sys.stdin.closed}, "
+                          f"stdin.isatty={sys.stdin.isatty()}, history_len={len(history)}, "
+                          f"pending_inbox={len(BUS.peek_inbox('lead_agent'))}", flush=True)
                     _request_openviking_commit("session_end", allow_disabled=False)
-                    log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof"})
+                    log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof",
+                              "exc_type": _exc_name, "stdin_closed": sys.stdin.closed})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
                     SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
