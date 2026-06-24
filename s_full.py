@@ -3057,7 +3057,7 @@ class TeammateManager:
                                 close_usage_scope()
                                 return
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
-                        if TODO.has_open_items() and rounds_without_todo >= 3:
+                        if TODO.has_open_items() and rounds_without_todo >= 5:
                             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                             log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
                         messages.append({"role": "user", "content": results})
@@ -4529,7 +4529,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                     used_todo = True
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
-        if TODO.has_open_items() and rounds_without_todo >= 3:
+        if TODO.has_open_items() and rounds_without_todo >= 5:
             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         messages.append({"role": "user", "content": results})

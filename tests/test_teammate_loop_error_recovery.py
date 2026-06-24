@@ -104,6 +104,8 @@ def _load_teammate_loop_func(globals_dict: dict):
 
 class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
     def _base_globals(self, client_obj, events: list):
+        def _stream_messages_create(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+            return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
         return {
             "is_fixed_teammate": lambda _name: False,
             "build_agent_log_context": lambda *args, **kwargs: {"agent_name": "worker-1"},
@@ -118,6 +120,13 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
             "POLL_INTERVAL": 0,
             "IDLE_TIMEOUT": 0,
             "TODO": _FakeTodo(False),
+            "max_output_tokens_for_model": lambda _mid: 4096,
+            "auto_compact": lambda msgs: msgs,
+            "_get_novel_context": lambda: "",
+            "TRACE": None,
+            "stream_messages_create": _stream_messages_create,
+            "_resolve_stream_enabled": lambda _name: False,
+            "TOOLS": [{"name": "bash", "input_schema": {"properties": {}, "required": []}}],
         }
 
     def test_teammate_tool_error_is_returned_and_work_continues(self):
@@ -192,11 +201,13 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
         self.assertTrue(shutdown_events)
         self.assertEqual("tool_error_limit_exceeded", shutdown_events[-1]["reason"])
 
-    def test_teammate_gets_todo_reminder_after_three_tool_rounds_without_update(self):
+    def test_teammate_gets_todo_reminder_after_five_tool_rounds_without_update(self):
         responses = [
             _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "step-1"})]),
             _Response("tool_use", [_ToolUseBlock("tool-2", "bash", {"command": "step-2"})]),
             _Response("tool_use", [_ToolUseBlock("tool-3", "bash", {"command": "step-3"})]),
+            _Response("tool_use", [_ToolUseBlock("tool-4", "bash", {"command": "step-4"})]),
+            _Response("tool_use", [_ToolUseBlock("tool-5", "bash", {"command": "step-5"})]),
             _Response("end_turn", [_TextBlock("完成")]),
         ]
         client_obj = _FakeClient(responses)
@@ -211,6 +222,8 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
                 [],
                 [],
                 [],
+                [],
+                [],
                 [{"type": "shutdown_request", "request_id": "req-1"}],
             ]
         )
@@ -221,9 +234,9 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
 
         loop_func(fake_self, "worker-1", "writer", "do work", False)
 
-        self.assertEqual(4, len(client_obj.messages.calls))
-        fourth_call_messages = client_obj.messages.calls[3]["messages"]
-        reminder_payload = fourth_call_messages[-1]["content"]
+        self.assertEqual(6, len(client_obj.messages.calls))
+        sixth_call_messages = client_obj.messages.calls[5]["messages"]
+        reminder_payload = sixth_call_messages[-1]["content"]
         self.assertTrue(
             any(item.get("type") == "text" and "Update your todos" in item.get("text", "") for item in reminder_payload),
             reminder_payload,
