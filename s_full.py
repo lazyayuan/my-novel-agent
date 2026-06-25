@@ -1127,9 +1127,15 @@ def run_update_graph(actions: list) -> str:
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
 
-def run_dryrun_graph_actions(actions: list) -> str:
+def run_dryrun_graph_actions(actions: list = None) -> str:
+    effective_actions = actions
+    if not effective_actions:
+        effective_actions = FINALIZATION._load_actions("graph")
+    if not effective_actions:
+        return json.dumps({"ok": True, "results": [], "note": "无 graph actions 可试执行（finalization 草案中也没有）"}, ensure_ascii=False)
+
     def work(store: NovelGraphStore):
-        return dryrun_graph_actions(store, actions or [])
+        return dryrun_graph_actions(store, effective_actions)
 
     return json.dumps(with_graph_store(work), ensure_ascii=False, indent=2)
 
@@ -1610,6 +1616,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                             "thinking_blocks": sum(1 for b in resp.content if b.type == "thinking"),
                             "tool_use_blocks": sum(1 for b in resp.content if b.type == "tool_use"),
                         },
+                        "content": resp.content,
                         "duration_ms": elapsed_ms,
                     },
                 )
@@ -2032,6 +2039,10 @@ class TaskManager:
         task["status"] = "in_progress"
         self._save(task)
         return f"Claimed task #{tid} for {owner}"
+
+    def has_pending_tasks(self) -> bool:
+        """返回任务板上是否有未完成的任务（pending 或 in_progress）。"""
+        return any(TASKS_DIR.glob("task_*.json"))
 
     def reset_stale_tasks(self) -> list:
         reset_ids = []
@@ -2600,6 +2611,8 @@ class TeammateManager:
         auto_tier3_failures = 0
         auto_tier3_disabled = False
         started_emitted = False
+        end_turn_fallback_used = 0
+        max_end_turn_fallback = 2
         usage_scope = begin_usage_scope_fn(name)
         usage_scope_closed = False
 
@@ -2906,6 +2919,7 @@ class TeammateManager:
                                             "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
                                             "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
                                         },
+                                        "content": response.content,
                                         "duration_ms": elapsed_ms,
                                     },
                                 )
@@ -2954,6 +2968,47 @@ class TeammateManager:
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         if response.stop_reason != "tool_use":
+                            # -- end_turn 兜底检查：避免遗漏 inbox 未读 / 未认领 task / todo 未更新 --
+                            if response.stop_reason == "end_turn" and end_turn_fallback_used < max_end_turn_fallback:
+                                pending_inbox = self.bus.peek_inbox(name)
+                                unclaimed_task = self._find_auto_claim_task(name)
+                                todo_stale = TODO.has_open_items() and rounds_without_todo > 0
+                                if pending_inbox or unclaimed_task or todo_stale:
+                                    end_turn_fallback_used += 1
+                                    gaps = []
+                                    if pending_inbox:
+                                        gaps.append(f"inbox 有 {len(pending_inbox)} 条未读消息")
+                                    if unclaimed_task:
+                                        gaps.append(f"存在未认领任务 {unclaimed_task.get('id')}")
+                                    if todo_stale:
+                                        gaps.append(f"待办已 {rounds_without_todo} 轮未更新且仍有开放项")
+                                    reminder_text = (
+                                        "<end_turn_fallback>检测到可能的遗漏，请勿直接结束本轮："
+                                        + "；".join(gaps)
+                                        + "。请调用相应工具处理后再次结束。"
+                                        "</end_turn_fallback>"
+                                    )
+                                    messages.append({"role": "user", "content": reminder_text})
+                                    log_event(
+                                        "end_turn_fallback",
+                                        "team",
+                                        {
+                                            **base_log_ctx,
+                                            "round_index": round_index,
+                                            "fallback_count": end_turn_fallback_used,
+                                            "has_pending_inbox": bool(pending_inbox),
+                                            "has_unclaimed_task": bool(unclaimed_task),
+                                            "todo_stale": bool(todo_stale),
+                                            "gaps": gaps,
+                                        },
+                                    )
+                                    progress_emit_fn(
+                                        name,
+                                        "兜底检查",
+                                        f"end_turn 检测到遗漏 ({end_turn_fallback_used}/{max_end_turn_fallback})",
+                                        "注入提醒并继续处理",
+                                    )
+                                    continue
                             break
                         results = []
                         idle_requested = False
@@ -3344,7 +3399,7 @@ TOOL_HANDLERS = {
     "update_character_cards": lambda **kw: run_update_character_cards(kw["chapter_id"], kw["actions"]),
     "init_graph_schema": lambda **kw: run_init_graph_schema(kw.get("reset_project", False)),
     "update_graph":     lambda **kw: run_update_graph(kw["actions"]),
-    "dryrun_graph_actions": lambda **kw: run_dryrun_graph_actions(kw["actions"]),
+    "dryrun_graph_actions": lambda **kw: run_dryrun_graph_actions(kw.get("actions")),
     "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
     "shift_story_date": lambda **kw: run_shift_story_date(kw["base_date"], kw["offset_days"], kw.get("day_part")),
     "compare_story_time": lambda **kw: run_compare_story_time(kw["a"], kw["b"]),
@@ -3429,8 +3484,8 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "update_graph", "description": "执行受控图谱更新。支持的操作: upsert_node / upsert_relationship / replace_current_state / record_belief / record_info_gap / link_ledger_ref。",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，每个元素为一个操作对象，含 op 字段指定操作类型。", "items": {"type": "object"}}}, "required": ["actions"]}},
-    {"name": "dryrun_graph_actions", "description": "试执行图谱操作（不落盘），逐条报告成功/失败。用于在正式 update_graph 前校验操作合法性。",
-     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，格式同 update_graph。", "items": {"type": "object"}}}, "required": ["actions"]}},
+    {"name": "dryrun_graph_actions", "description": "试执行图谱操作（不落盘），逐条报告成功/失败。不传 actions 参数即可全量验证 finalization 草案中的所有 graph_actions；传入 actions 时只验证传入的部分。",
+     "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，格式同 update_graph。省略不传时自动加载 finalization 草案中的全部 graph_actions 进行全量验证。", "items": {"type": "object"}}}}},
     {"name": "graph_read_cypher", "description": "执行受控只读 Cypher 查询图谱数据，项目作用域隔离。",
      "input_schema": {"type": "object", "properties": {
          "cypher": {"type": "string", "description": "只读 Cypher 查询语句。"},
@@ -4364,6 +4419,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                         "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
                         "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
                     },
+                    "content": response.content,
                     "duration_ms": elapsed_ms,
                 },
             )
@@ -5218,7 +5274,7 @@ def main():
                 if not lead_poller:
                     _eval_wait_max = 120  # 最长等待秒数
                     _eval_waited = 0
-                    while TEAM._has_active_teammates() and _eval_waited < _eval_wait_max:
+                    while (TEAM._has_active_teammates() or TASK_MGR.has_pending_tasks()) and _eval_waited < _eval_wait_max:
                         time.sleep(POLL_INTERVAL)
                         _eval_waited += POLL_INTERVAL
                         pending = BUS.peek_inbox("lead_agent")
@@ -5240,6 +5296,14 @@ def main():
                             _eval_waited = 0  # teammate 可能因新消息重新激活，重置计时
                     if _eval_waited > 0:
                         log_event("eval_wait_done", "repl", {"waited_s": _eval_waited})
+                    # 最终 drain：处理循环最后一轮 peek_inbox 之后到达的消息
+                    final_pending = BUS.peek_inbox("lead_agent")
+                    if final_pending:
+                        log_event("eval_final_drain", "repl", {"count": len(final_pending)})
+                        try:
+                            agent_loop(history, turn_query=None)
+                        except Exception:
+                            pass
     finally:
         if lead_poller:
             lead_poller.stop()

@@ -58,8 +58,8 @@ class TestCaptureBaseline(unittest.TestCase):
             data = json.loads(out.read_text(encoding="utf-8"))
             self.assertIn("session", data)
             self.assertIn("by_agent", data)
-            self.assertEqual(data["session"]["total_tokens"], 150)
-            self.assertEqual(data["by_agent"]["lead"]["total_tokens"], 150)
+            self.assertEqual(data["session"]["total_output_tokens"], 50)
+            self.assertEqual(data["by_agent"]["lead"]["total_output_tokens"], 50)
             self.assertEqual(out.name, "metrics.json")
             self.assertIn("write-ch-012", str(out))
 

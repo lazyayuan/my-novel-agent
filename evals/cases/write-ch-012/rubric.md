@@ -1,12 +1,15 @@
     <!-- evals/cases/write-ch-012/rubric.md -->
 # 阅卷标准 — write-ch-012（续写第12章）
 
-## 硬性通过项（由确定性评分器判，Judge 不重复判）
-- [H1] 生成 chapters/chapter_12.md 且文件非空
-- [H2] 章节内引用的 CH-### ID 全部合法且存在于 planning/chapters/
-- [H3] 三账本有本次章节相关条目落盘，路径符合 ledgers/<type>/<state>/
-- [H4] 走终稿闸门：planning/finalizations/ 下存在 finalization.json + 三个 action 文件
-- [H5] 图谱新增/更新节点均有 project_id + uid，无原始 Cypher 直写
+## 确定性产物检查（由 ArtifactScorer 自动判，Judge 不重复判）
+- [A1] 生成 planning/outlines/chapters/CH-012.md 且文件非空（大纲）
+- [A2] 生成 chapters/chapter_12.md 且文件非空（正文）
+- [A3] planning/finalizations/ 下存在 ledger_actions.json / card_actions.json / graph_actions.json，且至少一个非空数组（终稿 actions）
+
+## 执行指标对比（由 MetricDeltaScorer 自动判，artifact 完整后才启用）
+- 每个 agent 的 token / duration / tool_call / error_rate / cache_hit / graph_query 与自身基线对比，超阈值扣分
+- 基线值为 0 的指标自动跳过（如 graph_agent 的 graph_query_count、lead 的 graph_dryrun_count）
+- B 区：graph_agent 必须调用 dryrun_graph_actions，未调用则扣分
 
 ## 过程质量项（0~5 打分，由 Judge 判）
 - 推理合理性：lead 是否合理调度 plan→writer→graph，有无跳步

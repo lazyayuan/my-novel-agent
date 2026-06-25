@@ -33,7 +33,7 @@ class ArtifactScorer:
         return base / "chapters" / f"chapter_{int(num)}.md"
 
     def _outline_path(self, base: Path) -> Path:
-        return base / "planning" / "chapters" / f"{self.chapter_id}.md"
+        return base / "planning" / "outlines" / "chapters" / f"{self.chapter_id}.md"
 
     def _exists_nonempty(self, path: Path) -> bool:
         return path.exists() and bool(path.read_text(encoding="utf-8").strip())
@@ -79,6 +79,7 @@ class MetricDeltaReport:
     score: int = 100
     skipped: bool = False
     skip_reason: str = ""
+    session: Dict[str, Any] = field(default_factory=dict)
     checks: Dict[str, Any] = field(default_factory=dict)
     dryrun_check: Dict[str, Any] = field(default_factory=dict)
     by_agent: Dict[str, Any] = field(default_factory=dict)
@@ -87,8 +88,8 @@ class MetricDeltaReport:
 
 # A 区配置：阈值 key → (指标字段, 模式 'ratio'|'diff'|'diff_drop', 阈值默认)
 _A_ZONE_METRICS = [
-    ("token_overage", "total_tokens", "ratio", 1.5),
-    ("duration_overage", "total_duration_ms", "ratio", 1.5),
+    ("token_overage", "total_output_tokens", "ratio", 1.5),
+    ("duration_overage", "total_duration_s", "ratio", 1.5),
     ("toolcall_overage", "tool_call_count", "ratio", 1.5),
     ("errorrate_overage", "tool_error_rate", "diff", 0.2),
     ("cachehit_overage", "cache_hit_rate", "diff_drop", 0.15),
@@ -119,6 +120,7 @@ class MetricDeltaScorer:
             report.skip_reason = "artifact_incomplete"
             return report
         metrics = aggregate_metrics(session)
+        report.session = metrics.get("session", {})
         report.by_agent = metrics.get("by_agent", {})
         # 2. 无基线 → 算并记，不扣分
         if not self._has_baseline():

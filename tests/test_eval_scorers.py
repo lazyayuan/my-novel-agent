@@ -15,7 +15,7 @@ class TestArtifactScorer(unittest.TestCase):
     def _full_artifacts(self, base: Path, chapter_id="CH-011"):
         num = chapter_id.replace("CH-", "")
         self._write(base / "chapters" / f"chapter_{int(num)}.md", "# 正文\n内容")
-        self._write(base / "planning" / "chapters" / f"{chapter_id}.md", f"# {chapter_id} 章纲")
+        self._write(base / "planning" / "outlines" / "chapters" / f"{chapter_id}.md", f"# {chapter_id} 章纲")
         fin = base / "planning" / "finalizations"
         fin.mkdir(parents=True, exist_ok=True)
         (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
@@ -51,7 +51,7 @@ class TestArtifactScorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "   ")
-            self._write(base / "planning" / "chapters" / "CH-011.md", "章纲")
+            self._write(base / "planning" / "outlines" / "chapters" / "CH-011.md", "章纲")
             fin = base / "planning" / "finalizations"
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
@@ -66,7 +66,7 @@ class TestArtifactScorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
-            self._write(base / "planning" / "chapters" / "CH-011.md", "章纲")
+            self._write(base / "planning" / "outlines" / "chapters" / "CH-011.md", "章纲")
             fin = base / "planning" / "finalizations"
             fin.mkdir(parents=True, exist_ok=True)
             for n in ("ledger_actions.json", "card_actions.json", "graph_actions.json"):
@@ -79,7 +79,7 @@ class TestArtifactScorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
-            self._write(base / "planning" / "chapters" / "CH-011.md", "章纲")
+            self._write(base / "planning" / "outlines" / "chapters" / "CH-011.md", "章纲")
             fin = base / "planning" / "finalizations"
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text("[]", encoding="utf-8")
@@ -93,7 +93,7 @@ class TestArtifactScorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
-            self._write(base / "planning" / "chapters" / "CH-011.md", "章纲")
+            self._write(base / "planning" / "outlines" / "chapters" / "CH-011.md", "章纲")
             fin = base / "planning" / "finalizations"
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
@@ -134,7 +134,7 @@ def _reqm(rid, agent, inp, out, dur, tool_uses, messages, cache_read=0):
 class TestMetricDeltaSkipSemantics(unittest.TestCase):
     def test_skip_when_artifact_incomplete_and_does_not_read_metrics(self):
         session = _session_metric([_reqm("r1", "lead", 100, 50, 1000, 1, [])])
-        scorer = MetricDeltaScorer(baseline_metrics={"session": {}, "by_agent": {"lead": {"total_tokens": 50}}})
+        scorer = MetricDeltaScorer(baseline_metrics={"session": {}, "by_agent": {"lead": {"total_output_tokens": 50}}})
         r = scorer.score(session, artifact_complete=False)
         self.assertTrue(r.skipped)
         self.assertEqual(r.skip_reason, "artifact_incomplete")
@@ -152,7 +152,7 @@ class TestMetricDeltaSkipSemantics(unittest.TestCase):
         self.assertIn("lead", r.by_agent)
 
     def test_no_skip_when_baseline_present(self):
-        base = {"session": {"total_tokens": 100}, "by_agent": {"lead": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1}}}
+        base = {"session": {}, "by_agent": {"lead": {"total_output_tokens": 100, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1}}}
         session = _session_metric([_reqm("r1", "lead", 100, 0, 1000, 1, [])])
         r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
         self.assertFalse(r.skipped)
@@ -163,7 +163,7 @@ class TestMetricDeltaAZone(unittest.TestCase):
     def _base_all(self, lead_dict):
         return {"session": {}, "by_agent": {
             "lead": lead_dict,
-            "graph_agent": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+            "graph_agent": {"total_output_tokens": 1000, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
         }}
 
     def _session_with_dryrun(self, lead_reqs):
@@ -175,22 +175,22 @@ class TestMetricDeltaAZone(unittest.TestCase):
         ])
 
     def test_token_overage_deducts(self):
-        base = self._base_all({"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        base = self._base_all({"total_output_tokens": 30, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
         session = self._session_with_dryrun([_reqm("r1", "lead", 150, 50, 1000, 1, [])])
         r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
         self.assertEqual(r.score, 90)
-        self.assertFalse(r.checks["lead.total_tokens"]["passed"])
+        self.assertFalse(r.checks["lead.total_output_tokens"]["passed"])
 
     def test_baseline_zero_metric_skipped(self):
-        base = self._base_all({"total_tokens": 0, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        base = self._base_all({"total_output_tokens": 0, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
         session = self._session_with_dryrun([_reqm("r1", "lead", 150, 50, 1000, 1, [])])
         r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
-        self.assertEqual(r.checks["lead.total_tokens"]["deduct"], 0)
-        self.assertEqual(r.checks["lead.total_tokens"]["reason"], "baseline_zero")
+        self.assertEqual(r.checks["lead.total_output_tokens"]["deduct"], 0)
+        self.assertEqual(r.checks["lead.total_output_tokens"]["reason"], "baseline_zero")
         self.assertEqual(r.score, 100)
 
     def test_error_rate_overage_deducts(self):
-        base = self._base_all({"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 2, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
+        base = self._base_all({"total_output_tokens": 1000, "total_duration_s": 1.0, "tool_call_count": 2, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1})
         messages = [
             {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "x"}]},
             {"role": "user", "content": [{"type": "tool_result", "is_error": False, "content": "ok"}]},
@@ -201,7 +201,7 @@ class TestMetricDeltaAZone(unittest.TestCase):
         self.assertEqual(r.score, 90)
 
     def test_cache_hit_drop_deducts(self):
-        base = self._base_all({"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.5, "graph_query_count": 0, "graph_dryrun_count": 1})
+        base = self._base_all({"total_output_tokens": 1000, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.5, "graph_query_count": 0, "graph_dryrun_count": 1})
         session = self._session_with_dryrun([_reqm("r1", "lead", 1000, 0, 1000, 1, [], cache_read=200)])
         r = MetricDeltaScorer(baseline_metrics=base).score(session, artifact_complete=True)
         self.assertFalse(r.checks["lead.cache_hit_rate"]["passed"])
@@ -209,12 +209,12 @@ class TestMetricDeltaAZone(unittest.TestCase):
 
     def test_per_agent_independent_deduction(self):
         base = {"session": {}, "by_agent": {
-            "lead": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
-            "graph_agent": {"total_tokens": 100, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+            "lead": {"total_output_tokens": 60, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
+            "graph_agent": {"total_output_tokens": 60, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 1},
         }}
         session = _session_metric([
-            _reqm("r1", "lead", 200, 0, 1000, 1, []),
-            _reqm("r2", "graph_agent", 200, 0, 1000, 1, [
+            _reqm("r1", "lead", 200, 100, 1000, 1, []),
+            _reqm("r2", "graph_agent", 200, 100, 1000, 1, [
                 {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
             ]),
         ])
@@ -224,8 +224,8 @@ class TestMetricDeltaAZone(unittest.TestCase):
 
 class TestMetricDeltaBZone(unittest.TestCase):
     def _base_with_dryrun(self, dryrun_base=1):
-        return {"session": {}, "by_agent": {"lead": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 0},
-                                             "graph_agent": {"total_tokens": 1000, "total_duration_ms": 1000, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": dryrun_base}}}
+        return {"session": {}, "by_agent": {"lead": {"total_output_tokens": 1000, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": 0},
+                                             "graph_agent": {"total_output_tokens": 1000, "total_duration_s": 1.0, "tool_call_count": 1, "tool_error_rate": 0.0, "cache_hit_rate": 0.0, "graph_query_count": 0, "graph_dryrun_count": dryrun_base}}}
 
     def test_dryrun_not_called_deducts(self):
         base = self._base_with_dryrun(dryrun_base=1)

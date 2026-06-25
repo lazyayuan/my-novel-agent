@@ -371,10 +371,16 @@
             </div>
 
             <div id="tabRaw" class="tab-content">
-                <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
-                    <button onclick="copyRawJson(this)" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制</button>
+                <h3 style="margin-bottom: 8px; color: #e94560;">请求 Raw JSON</h3>
+                <div style="display: flex; justify-content: flex-end; margin-bottom: 4px;">
+                    <button onclick="copyRawJson('rawRequestContent', this)" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制请求</button>
                 </div>
-                <div id="rawContent" class="code-block"></div>
+                <div id="rawRequestContent" class="code-block"></div>
+                <h3 style="margin: 20px 0 8px; color: #e94560;">响应 Raw JSON</h3>
+                <div style="display: flex; justify-content: flex-end; margin-bottom: 4px;">
+                    <button onclick="copyRawJson('rawResponseContent', this)" style="background: #533483; border: none; color: #e0e0e0; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;">📋 复制响应</button>
+                </div>
+                <div id="rawResponseContent" class="code-block"></div>
             </div>
         </div>
     </div>
@@ -1240,23 +1246,52 @@
 
             // 渲染 Response
             if (response) {
-                const responseData = {
-                    stop_reason: response.data?.stop_reason,
-                    usage: response.data?.usage,
-                    content_summary: response.data?.content_summary,
-                    duration_ms: response.data?.duration_ms,
-                };
-                document.getElementById('responseContent').textContent =
-                    JSON.stringify(responseData, null, 2);
+                const respData = response.data || {};
+                let respHtml = '';
+
+                // 摘要信息
+                respHtml += `<div style="margin-bottom:16px;">`;
+                respHtml += `<p><strong>stop_reason:</strong> ${escapeHtml(respData.stop_reason || 'unknown')}</p>`;
+                respHtml += `<p><strong>duration:</strong> ${respData.duration_ms || 0}ms</p>`;
+                const usage = respData.usage || {};
+                respHtml += `<p><strong>usage:</strong> input=${usage.input_tokens||0}, output=${usage.output_tokens||0}, cache_read=${usage.cache_read_input_tokens||0}, cache_create=${usage.cache_creation_input_tokens||0}</p>`;
+                respHtml += `</div>`;
+
+                // Content blocks
+                const content = respData.content || [];
+                if (content.length > 0) {
+                    respHtml += `<h3 style="margin-bottom:8px;">Content Blocks (${content.length})</h3>`;
+                    for (let i = 0; i < content.length; i++) {
+                        const block = content[i];
+                        respHtml += `<div class="message-item">`;
+                        respHtml += `<div class="message-role">[${i+1}] ${escapeHtml(block.type || 'unknown')}</div>`;
+                        if (block.type === 'thinking' && block.thinking) {
+                            respHtml += `<div class="message-content">${escapeHtml(block.thinking)}</div>`;
+                        } else if (block.type === 'text' && block.text) {
+                            respHtml += `<div class="message-content">${escapeHtml(block.text)}</div>`;
+                        } else if (block.type === 'tool_use') {
+                            respHtml += `<div class="message-content"><strong>${escapeHtml(block.name || '?')}</strong>(id: ${escapeHtml(block.id || '')})\n${escapeHtml(JSON.stringify(block.input || {}, null, 2))}</div>`;
+                        } else {
+                            respHtml += `<div class="message-content">${escapeHtml(JSON.stringify(block, null, 2))}</div>`;
+                        }
+                        respHtml += `</div>`;
+                    }
+                }
+
+                document.getElementById('responseContent').innerHTML = respHtml;
             } else {
                 document.getElementById('responseContent').textContent = '(无响应数据)';
             }
 
-            // 渲染 Raw JSON（完整的请求和响应原始数据）
-            const rawObj = { request: request.data || {} };
-            if (response) rawObj.response = response.data || {};
-            document.getElementById('rawContent').textContent =
-                JSON.stringify(rawObj, null, 2);
+            // 渲染 Raw JSON（请求和响应分开显示）
+            document.getElementById('rawRequestContent').textContent =
+                JSON.stringify(request.data || {}, null, 2);
+            if (response) {
+                document.getElementById('rawResponseContent').textContent =
+                    JSON.stringify(response.data || {}, null, 2);
+            } else {
+                document.getElementById('rawResponseContent').textContent = '(无响应数据)';
+            }
 
             // 渲染 Diff（与前一个请求对比）
             renderDiff(requestId);
@@ -1266,8 +1301,8 @@
         }
 
         // 复制 Raw JSON
-        function copyRawJson(btn) {
-            const rawContent = document.getElementById('rawContent');
+        function copyRawJson(contentId, btn) {
+            const rawContent = document.getElementById(contentId);
             if (!rawContent) return;
 
             const text = rawContent.textContent;

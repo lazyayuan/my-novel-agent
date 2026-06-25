@@ -315,6 +315,10 @@ def _copy_artifacts(worktree: Path, dest: Path, chapter_id: str):
     if fin_src.exists():
         (dest / "planning").mkdir(parents=True, exist_ok=True)
         shutil.copytree(fin_src, dest / "planning" / "finalizations", dirs_exist_ok=True)
+    outline_src = worktree / "planning" / "outlines"
+    if outline_src.exists():
+        (dest / "planning").mkdir(parents=True, exist_ok=True)
+        shutil.copytree(outline_src, dest / "planning" / "outlines", dirs_exist_ok=True)
     # .logs/ 走相对 worktree 路径，worktree teardown 会被删，这里抢救到归档用于诊断崩溃
     logs_src = worktree / ".logs"
     if logs_src.exists():
@@ -420,6 +424,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
             "score": metric_report.score,
             "skipped": metric_report.skipped,
             "skip_reason": metric_report.skip_reason,
+            "session": metric_report.session,
             "checks": metric_report.checks,
             "dryrun_check": metric_report.dryrun_check,
             "by_agent": metric_report.by_agent,

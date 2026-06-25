@@ -115,8 +115,7 @@ def _new_metric_bucket() -> Dict[str, Any]:
     return {
         "total_input_tokens": 0,
         "total_output_tokens": 0,
-        "total_tokens": 0,
-        "total_duration_ms": 0,
+        "total_duration_s": 0.0,
         "request_count": 0,
         "tool_call_count": 0,
         "tool_error_count": 0,
@@ -135,10 +134,10 @@ def _accumulate(bucket: Dict[str, Any], req: TraceRequest):
     else:
         bucket["total_input_tokens"] += req.response.input_tokens
         bucket["total_output_tokens"] += req.response.output_tokens
-        bucket["total_tokens"] += req.response.input_tokens + req.response.output_tokens
-        bucket["total_duration_ms"] += req.response.duration_ms
+        bucket["total_duration_s"] += req.response.duration_ms / 1000
         bucket["tool_call_count"] += req.response.tool_use_blocks
         bucket["cache_read_tokens"] += req.response.cache_read_tokens
+    seen_tool_ids = bucket.setdefault("_seen_tool_ids", set())
     for msg in req.messages:
         content = msg.get("content")
         if not isinstance(content, list):
@@ -148,6 +147,10 @@ def _accumulate(bucket: Dict[str, Any], req: TraceRequest):
                 continue
             btype = block.get("type")
             if btype == "tool_result":
+                tid = block.get("tool_use_id", "")
+                if tid in seen_tool_ids:
+                    continue
+                seen_tool_ids.add(tid)
                 c = block.get("content", "")
                 cs = json.dumps(c, ensure_ascii=False) if isinstance(c, list) else str(c)
                 if block.get("is_error", False) or cs.lstrip().startswith("Error"):
@@ -162,8 +165,10 @@ def _accumulate(bucket: Dict[str, Any], req: TraceRequest):
 
 
 def _finalize_bucket(bucket: Dict[str, Any]):
-    if bucket["total_input_tokens"] > 0:
-        bucket["cache_hit_rate"] = round(bucket["cache_read_tokens"] / bucket["total_input_tokens"], 4)
+    bucket.pop("_seen_tool_ids", None)
+    denom = bucket["total_input_tokens"] + bucket["cache_read_tokens"]
+    if denom > 0:
+        bucket["cache_hit_rate"] = round(bucket["cache_read_tokens"] / denom, 4)
     if bucket["tool_call_count"] > 0:
         bucket["tool_error_rate"] = round(bucket["tool_error_count"] / bucket["tool_call_count"], 4)
 
@@ -171,9 +176,9 @@ def _finalize_bucket(bucket: Dict[str, Any]):
 def aggregate_metrics(session: TraceSession) -> Dict[str, Any]:
     """聚合一次 session 的执行指标，分 session 总量与 by_agent 两层。
 
-    返回字段（每层 12 项）：
-      total_input_tokens / total_output_tokens / total_tokens
-      total_duration_ms / request_count / tool_call_count
+    返回字段（每层 11 项）：
+      total_input_tokens / total_output_tokens
+      total_duration_s / request_count / tool_call_count
       tool_error_count / tool_error_rate
       cache_read_tokens / cache_hit_rate
       graph_query_count / graph_dryrun_count

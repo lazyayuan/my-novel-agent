@@ -76,7 +76,7 @@ class TestRunCase(unittest.TestCase):
         mock_metric_inst.score.return_value.skip_reason = ""
         mock_metric_inst.score.return_value.checks = {}
         mock_metric_inst.score.return_value.dryrun_check = {"called": True, "count": 1, "passed": True, "deduct": 0}
-        mock_metric_inst.score.return_value.by_agent = {"lead": {"total_tokens": 100}}
+        mock_metric_inst.score.return_value.by_agent = {"lead": {"total_output_tokens": 100}}
         mock_metric_inst.score.return_value.deductions = []
         mock_metric.return_value = mock_metric_inst
         mock_judge.return_value = MagicMock(result="pass", process_quality=4, overall=4, reason="ok",
@@ -93,7 +93,7 @@ class TestRunCase(unittest.TestCase):
             result = run_case(case_dir=case_dir, run_root=run_root, traces_root=Path(tmp) / "traces",
                               repo_root=Path(tmp), worktree_root=Path(tmp) / "wt",
                               judge_model="test-model", judge_client=MagicMock(),
-                              baseline_metrics={"session": {}, "by_agent": {"lead": {"total_tokens": 50}}})
+                              baseline_metrics={"session": {}, "by_agent": {"lead": {"total_output_tokens": 50}}})
             self.assertEqual(result["result"], "pass")
             run_dir = list(run_root.iterdir())[0]
             score_text = (run_dir / "score.yaml").read_text(encoding="utf-8")

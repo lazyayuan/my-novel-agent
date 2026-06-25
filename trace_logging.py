@@ -158,6 +158,7 @@ class TraceLogger:
             "stop_reason": response.get("stop_reason", "unknown"),
             "usage": response.get("usage", {}),
             "content_summary": response.get("content_summary", {}),
+            "content": response.get("content", []),
             "duration_ms": response.get("duration_ms", 0),
         }, agent=agent)
 

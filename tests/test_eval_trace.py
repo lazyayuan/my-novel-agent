@@ -81,17 +81,15 @@ class TestAggregateMetrics(unittest.TestCase):
         metrics = aggregate_metrics(session)
         self.assertEqual(metrics["session"]["total_input_tokens"], 300)
         self.assertEqual(metrics["session"]["total_output_tokens"], 150)
-        self.assertEqual(metrics["session"]["total_tokens"], 450)
-        self.assertEqual(metrics["session"]["total_duration_ms"], 2000)
+        self.assertEqual(metrics["session"]["total_duration_s"], 2.0)
         self.assertEqual(metrics["session"]["tool_call_count"], 2)
         self.assertEqual(metrics["session"]["request_count"], 2)
-        self.assertAlmostEqual(metrics["session"]["cache_hit_rate"], (80 + 150) / (100 + 200), places=4)
+        self.assertAlmostEqual(metrics["session"]["cache_hit_rate"], (80 + 150) / (100 + 200 + 80 + 150), places=4)
 
     def test_aggregate_handles_missing_responses(self):
         session = TraceSession(session_id="s", model="m")
         session.requests = [TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[], metadata={})]
         metrics = aggregate_metrics(session)
-        self.assertEqual(metrics["session"]["total_tokens"], 0)
         self.assertEqual(metrics["session"]["tool_call_count"], 0)
         self.assertEqual(metrics["session"]["request_count"], 1)
 
@@ -136,10 +134,9 @@ class TestAggregateMetrics(unittest.TestCase):
         m = aggregate_metrics(session)
         self.assertIn("session", m)
         self.assertIn("by_agent", m)
-        self.assertEqual(m["session"]["total_tokens"], 450)
         self.assertEqual(m["session"]["request_count"], 2)
         self.assertEqual(m["session"]["tool_call_count"], 3)
-        self.assertAlmostEqual(m["session"]["cache_hit_rate"], (80+150)/(100+200), places=4)
+        self.assertAlmostEqual(m["session"]["cache_hit_rate"], (80+150)/(100+200+80+150), places=4)
         self.assertEqual(m["session"]["graph_query_count"], 1)
         self.assertEqual(m["session"]["graph_dryrun_count"], 1)
         self.assertIn("lead", m["by_agent"])
@@ -148,8 +145,8 @@ class TestAggregateMetrics(unittest.TestCase):
         self.assertEqual(m["by_agent"]["lead"]["graph_dryrun_count"], 0)
         self.assertEqual(m["by_agent"]["graph_agent"]["graph_query_count"], 0)
         self.assertEqual(m["by_agent"]["graph_agent"]["graph_dryrun_count"], 1)
-        self.assertEqual(m["by_agent"]["lead"]["total_tokens"], 150)
-        self.assertEqual(m["by_agent"]["graph_agent"]["total_tokens"], 300)
+        self.assertEqual(m["by_agent"]["lead"]["total_output_tokens"], 50)
+        self.assertEqual(m["by_agent"]["graph_agent"]["total_output_tokens"], 100)
 
     def test_aggregate_counts_real_tool_errors_and_rate(self):
         session = TraceSession(session_id="s", model="m")
