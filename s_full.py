@@ -962,6 +962,30 @@ def safe_path(p: str) -> Path:
         raise ValueError(f"Path escapes workspace: {p}")
     return path
 
+
+# 章节文件名规范化：CH-012.md → chapter_12.md（CH-XXX 是模型幻觉，chapter_N 才是规范格式）
+_CH_PREFIX_RE = re.compile(r'^CH-(\d{3})\.md$', re.IGNORECASE)
+
+def normalize_chapter_path(path_str: str) -> str:
+    """将章节文件路径规范化为 chapter_N.md 格式。
+
+    支持转换：
+      - chapters/CH-012.md → chapters/chapter_12.md
+      - chapters/CH-005.md → chapters/chapter_5.md
+
+    非章节路径保持不变。
+    """
+    p = Path(path_str)
+    # 只处理 chapters/ 目录下的文件
+    if p.parent.name != 'chapters':
+        return path_str
+    m = _CH_PREFIX_RE.match(p.name)
+    if not m:
+        return path_str
+    num = int(m.group(1))
+    # chapter_N 不补零
+    return (p.parent / f'chapter_{num}.md').as_posix()
+
 def run_bash(command: str) -> str:
     dangerous = ["rm -rf /", "sudo", "shutdown", "reboot", "> /dev/"]
     if sys.platform == "win32":
@@ -1011,6 +1035,24 @@ def run_read(path: str, limit: int = None, start_line: int = None, end_line: int
         return f"Error: {e}"
 
 def run_write(path: str, content: str, role: str = "lead") -> str:
+    original_path = path
+    path = normalize_chapter_path(path)
+    if path != original_path:
+        # 路径被规范化，写入后返回提示
+        try:
+            target = safe_path(path)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
+        if not result.allowed:
+            return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
+        try:
+            fp = target
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(content, encoding="utf-8")
+            return f"Wrote {len(content)} bytes to {path}\n[路径已自动修正] {original_path} → {path}，请使用 chapter_N.md 格式"
+        except Exception as e:
+            return f"Error: {e}"
     try:
         target = safe_path(path)
     except ValueError as exc:
@@ -1034,6 +1076,11 @@ def _read_finalization_chapter_id() -> str:
 
 def run_edit(path: str, old_string: str, new_string: str,
              replace_all: bool = False, role: str = "lead") -> str:
+    original_path = path
+    path = normalize_chapter_path(path)
+    path_note = ""
+    if path != original_path:
+        path_note = f"\n[路径已自动修正] {original_path} → {path}，请使用 chapter_N.md 格式"
     try:
         target = safe_path(path)
     except ValueError as exc:
@@ -1056,7 +1103,7 @@ def run_edit(path: str, old_string: str, new_string: str,
         new_content = c.replace(old_string, new_string, -1 if replace_all else 1)
         fp.write_text(new_content, encoding="utf-8")
         n = count if replace_all else 1
-        return f"Edited {path} ({n} replacement{'s' if n > 1 else ''})"
+        return f"Edited {path} ({n} replacement{'s' if n > 1 else ''}){path_note}"
     except Exception as e:
         return f"Error: {e}"
 

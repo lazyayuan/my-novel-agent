@@ -20,7 +20,7 @@ class TestArtifactScorer(unittest.TestCase):
         fin.mkdir(parents=True, exist_ok=True)
         (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
         (fin / "card_actions.json").write_text("[]", encoding="utf-8")
-        (fin / "graph_actions.json").write_text("[]", encoding="utf-8")
+        (fin / "graph_actions.json").write_text('[{"op":"upsert_node"}]', encoding="utf-8")
 
     def test_full_pass_score_100_and_complete(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,7 +41,7 @@ class TestArtifactScorer(unittest.TestCase):
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
             (fin / "card_actions.json").write_text("[]", encoding="utf-8")
-            (fin / "graph_actions.json").write_text("[]", encoding="utf-8")
+            (fin / "graph_actions.json").write_text('[{"op":"upsert_node"}]', encoding="utf-8")
             r = ArtifactScorer(chapter_id="CH-011").score(base)
             self.assertFalse(r.checks["outline"])
             self.assertEqual(r.score, 67)
@@ -56,26 +56,27 @@ class TestArtifactScorer(unittest.TestCase):
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
             (fin / "card_actions.json").write_text("[]", encoding="utf-8")
-            (fin / "graph_actions.json").write_text("[]", encoding="utf-8")
+            (fin / "graph_actions.json").write_text('[{"op":"upsert_node"}]', encoding="utf-8")
             r = ArtifactScorer(chapter_id="CH-011").score(base)
             self.assertFalse(r.checks["chapter"])
             self.assertEqual(r.score, 67)
             self.assertFalse(r.complete)
 
-    def test_actions_all_empty_arrays_deducts(self):
+    def test_actions_graph_empty_deducts(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
             self._write(base / "planning" / "outlines" / "chapters" / "CH-011.md", "章纲")
             fin = base / "planning" / "finalizations"
             fin.mkdir(parents=True, exist_ok=True)
-            for n in ("ledger_actions.json", "card_actions.json", "graph_actions.json"):
-                (fin / n).write_text("[]", encoding="utf-8")
+            (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
+            (fin / "card_actions.json").write_text('[{"op":"y"}]', encoding="utf-8")
+            (fin / "graph_actions.json").write_text("[]", encoding="utf-8")
             r = ArtifactScorer(chapter_id="CH-011").score(base)
             self.assertFalse(r.checks["actions"])
             self.assertEqual(r.score, 67)
 
-    def test_actions_one_nonempty_passes(self):
+    def test_actions_graph_nonempty_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
@@ -89,7 +90,7 @@ class TestArtifactScorer(unittest.TestCase):
             self.assertTrue(r.checks["actions"])
             self.assertTrue(r.complete)
 
-    def test_missing_one_action_file_deducts(self):
+    def test_missing_graph_actions_file_deducts(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             self._write(base / "chapters" / "chapter_11.md", "正文")
@@ -98,6 +99,7 @@ class TestArtifactScorer(unittest.TestCase):
             fin.mkdir(parents=True, exist_ok=True)
             (fin / "ledger_actions.json").write_text('[{"op":"x"}]', encoding="utf-8")
             (fin / "card_actions.json").write_text("[]", encoding="utf-8")
+            # graph_actions.json 缺失
             r = ArtifactScorer(chapter_id="CH-011").score(base)
             self.assertFalse(r.checks["actions"])
             self.assertEqual(r.score, 67)

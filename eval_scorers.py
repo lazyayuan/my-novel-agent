@@ -40,20 +40,17 @@ class ArtifactScorer:
 
     def _check_actions(self, base: Path) -> bool:
         fin_dir = base / "planning" / "finalizations"
-        names = ["ledger_actions.json", "card_actions.json", "graph_actions.json"]
-        if not all((fin_dir / n).exists() for n in names):
+        graph_path = fin_dir / "graph_actions.json"
+        if not graph_path.exists():
             return False
-        for n in names:
-            raw = (fin_dir / n).read_text(encoding="utf-8").strip()
-            if not raw:
-                continue
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError:
-                return False
-            if parsed != []:
-                return True
-        return False
+        raw = graph_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return False
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+        return parsed != []
 
     def score(self, base: Path) -> ArtifactReport:
         report = ArtifactReport()
