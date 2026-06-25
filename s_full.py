@@ -2050,6 +2050,8 @@ class TaskManager:
                 (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
                 return f"Task {tid} deleted"
         if add_blocked_by:
+            for dep_id in add_blocked_by:
+                self._load(dep_id)  # 不存在会抛 ValueError（含已完成被删除的）
             task["blockedBy"] = list(set(task["blockedBy"] + add_blocked_by))
         if remove_blocked_by:
             task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]

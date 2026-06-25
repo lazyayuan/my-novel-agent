@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 语言
 
-除代码与命令示例外，沟通与说明统一使用中文。git commit message 也必须使用中文。
+除代码与命令示例外，沟通与说明统一使用中文。完成任何功能或修复后，必须使用中文 commit message。
 
 ## 项目概览
 
