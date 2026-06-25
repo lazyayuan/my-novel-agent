@@ -5319,7 +5319,7 @@ def main():
                 # Eval-mode fallback: LeadInboxPoller 不可用时，等待活跃 teammate
                 # 完成后再回到 input()，避免 teammate 消息被永久阻塞在 inbox。
                 if not lead_poller:
-                    _eval_wait_max = 120  # 最长等待秒数
+                    _eval_wait_max = 300  # 最长等待秒数（5分钟）
                     _eval_waited = 0
                     while (TEAM._has_active_teammates() or TASK_MGR.has_pending_tasks()) and _eval_waited < _eval_wait_max:
                         time.sleep(POLL_INTERVAL)
