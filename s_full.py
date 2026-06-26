@@ -3533,7 +3533,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"reset_project": {"type": "boolean"}}}},
     {"name": "update_graph", "description": "执行受控图谱更新。支持的操作: upsert_node / upsert_relationship / replace_current_state / record_belief / record_info_gap / link_ledger_ref。",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，每个元素为一个操作对象，含 op 字段指定操作类型。", "items": {"type": "object"}}}, "required": ["actions"]}},
-    {"name": "dryrun_graph_actions", "description": "试执行图谱操作（不落盘），逐条报告成功/失败。不传 actions 参数即可全量验证 finalization 草案中的所有 graph_actions；传入 actions 时只验证传入的部分。",
+    {"name": "dryrun_graph_actions", "description": "试执行图谱操作（不落盘）。全部通过返回 {ok: true}；有失败时只返回失败的操作及原因。不传 actions 参数即可全量验证 finalization 草案中的所有 graph_actions；传入 actions 时只验证传入的部分。",
      "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "description": "操作列表，格式同 update_graph。省略不传时自动加载 finalization 草案中的全部 graph_actions 进行全量验证。", "items": {"type": "object"}}}}},
     {"name": "graph_read_cypher", "description": "执行受控只读 Cypher 查询图谱数据，项目作用域隔离。",
      "input_schema": {"type": "object", "properties": {

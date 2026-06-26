@@ -105,7 +105,7 @@ class DryrunGraphActionsTests(unittest.TestCase):
     def make_store(self, responses=None):
         return NovelGraphStore(FakeDriver(responses=responses), project_id="test-project")
 
-    def test_valid_upsert_node_returns_ok_per_action(self):
+    def test_valid_upsert_node_returns_ok(self):
         store = self.make_store()
         actions = [
             {"op": "upsert_node", "node": {"kind": "Event", "id": "EVT-001"}},
@@ -113,9 +113,8 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         report = dryrun_graph_actions(store, actions)
 
-        self.assertEqual(len(report), 1)
-        self.assertTrue(report[0]["ok"])
-        self.assertEqual(report[0]["op"], "upsert_node:Event:EVT-001")
+        self.assertTrue(report["ok"])
+        self.assertNotIn("errors", report)
 
     def test_multiple_valid_actions_all_ok(self):
         store = self.make_store()
@@ -126,8 +125,8 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         report = dryrun_graph_actions(store, actions)
 
-        self.assertEqual(len(report), 2)
-        self.assertTrue(all(r["ok"] for r in report))
+        self.assertTrue(report["ok"])
+        self.assertNotIn("errors", report)
 
     def test_invalid_action_returns_error(self):
         store = self.make_store()
@@ -137,9 +136,10 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         report = dryrun_graph_actions(store, actions)
 
-        self.assertEqual(len(report), 1)
-        self.assertFalse(report[0]["ok"])
-        self.assertIn("error", report[0])
+        self.assertFalse(report["ok"])
+        self.assertIn("errors", report)
+        self.assertEqual(len(report["errors"]), 1)
+        self.assertIn("error", report["errors"][0])
 
     def test_unsupported_op_returns_error(self):
         store = self.make_store()
@@ -149,9 +149,9 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         report = dryrun_graph_actions(store, actions)
 
-        self.assertEqual(len(report), 1)
-        self.assertFalse(report[0]["ok"])
-        self.assertIn("unsupported", report[0]["error"])
+        self.assertFalse(report["ok"])
+        self.assertIn("errors", report)
+        self.assertIn("unsupported", report["errors"][0]["error"])
 
     def test_transaction_is_closed_after_dryrun(self):
         store = self.make_store()
@@ -214,12 +214,12 @@ class DryrunGraphActionsTests(unittest.TestCase):
         # dryrun uses begin_transaction, NOT execute_write
         self.assertEqual(len(execute_write_calls), 0)
 
-    def test_empty_actions_returns_empty_report(self):
+    def test_empty_actions_returns_ok(self):
         store = self.make_store()
 
         report = dryrun_graph_actions(store, [])
 
-        self.assertEqual(report, [])
+        self.assertEqual(report, {"ok": True})
 
 
 if __name__ == "__main__":

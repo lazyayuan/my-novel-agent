@@ -17,7 +17,7 @@ def _action_id(action: dict) -> str:
     return op
 
 
-def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Execute graph actions in an explicit transaction without committing (auto-rollback).
 
     Args:
@@ -25,7 +25,8 @@ def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> List[Dict
         actions: List of graph action dicts (same format as graph_actions.json)
 
     Returns:
-        List of {"op": str, "ok": bool, "error": str (if failed)} per action.
+        {"ok": True} if all actions passed, or
+        {"ok": False, "errors": [{"op": str, "error": str}, ...]} for failed actions only.
     """
     session_kwargs = {"database": store.database} if store.database else {}
     with store.driver.session(**session_kwargs) as session:
@@ -35,9 +36,10 @@ def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> List[Dict
         finally:
             tx.close()  # auto-rollback — never commit
 
-    # Build per-action report from the aggregated result
     if result["ok"]:
-        return [{"op": _action_id(action), "ok": True} for action in actions]
+        return {"ok": True}
     else:
         error_msg = "\n".join(result["errors"]) if result["errors"] else "unknown error"
-        return [{"op": _action_id(action), "ok": False, "error": error_msg} for action in actions]
+        # 所有 action 都标记为失败（事务原子性：一个失败全部回滚）
+        errors = [{"op": _action_id(action), "error": error_msg} for action in actions]
+        return {"ok": False, "errors": errors}
