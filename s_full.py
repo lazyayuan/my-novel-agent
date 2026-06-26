@@ -2652,8 +2652,8 @@ class TeammateManager:
         return str(handler(**tool_input))
 
     def _check_exit_guards(self, name, messages, round_index, base_log_ctx,
-                           progress_emit_fn, log_event) -> bool:
-        """检查退出守卫（回复 + 任务）。返回 True 表示阻止进入 idle。"""
+                           progress_emit_fn, log_event, rounds_without_todo=0) -> bool:
+        """检查退出守卫（回复 + 任务 + 兜底）。返回 True 表示阻止进入 idle。"""
         # -- 回复守卫 --
         unreplied = self.bus.get_unreplied(name)
         if unreplied:
@@ -2715,6 +2715,39 @@ class TeammateManager:
                 progress_emit_fn(name, "任务守卫",
                     f"检测到 {len(owned_in_progress)} 个未完成任务 ({task_guard_count + 1}/{_TASK_GUARD_MAX_REMINDERS})",
                     "注入提醒，继续处理")
+                return True
+        # -- 兜底检查：未读 inbox / 未认领 task / todo 过期 --
+        fallback_count = getattr(self, '_exit_fallback_count', {}).get(name, 0)
+        if fallback_count < _REPLY_GUARD_MAX_REMINDERS:
+            pending_inbox = self.bus.peek_inbox(name)
+            unclaimed_task = self._find_auto_claim_task(name)
+            todo_stale = TODO.has_open_items() and rounds_without_todo > 0
+            if pending_inbox or unclaimed_task or todo_stale:
+                if not hasattr(self, '_exit_fallback_count'):
+                    self._exit_fallback_count = {}
+                self._exit_fallback_count[name] = fallback_count + 1
+                gaps = []
+                if pending_inbox:
+                    gaps.append(f"inbox 有 {len(pending_inbox)} 条未读消息")
+                if unclaimed_task:
+                    gaps.append(f"存在未认领任务 {unclaimed_task.get('id')}")
+                if todo_stale:
+                    gaps.append(f"待办已 {rounds_without_todo} 轮未更新且仍有开放项")
+                messages.append({"role": "user", "content":
+                    "<end_turn_fallback>检测到可能的遗漏，请勿直接结束本轮："
+                    + "；".join(gaps)
+                    + "。请调用相应工具处理后再次结束。</end_turn_fallback>"})
+                log_event("end_turn_fallback", "team", {
+                    **base_log_ctx, "round_index": round_index,
+                    "fallback_count": fallback_count + 1,
+                    "has_pending_inbox": bool(pending_inbox),
+                    "has_unclaimed_task": bool(unclaimed_task),
+                    "todo_stale": bool(todo_stale),
+                    "gaps": gaps,
+                })
+                progress_emit_fn(name, "兜底检查",
+                    f"检测到遗漏 ({fallback_count + 1}/{_REPLY_GUARD_MAX_REMINDERS})",
+                    "注入提醒并继续处理")
                 return True
         return False
 
@@ -2801,8 +2834,6 @@ class TeammateManager:
         auto_tier3_failures = 0
         auto_tier3_disabled = False
         started_emitted = False
-        end_turn_fallback_used = 0
-        max_end_turn_fallback = 2
         usage_scope = begin_usage_scope_fn(name)
         usage_scope_closed = False
 
@@ -3164,52 +3195,12 @@ class TeammateManager:
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
                                 progress_emit_fn, log_event,
+                                rounds_without_todo=rounds_without_todo,
                             )
                             if guard_blocked:
                                 idle_requested = False
                                 continue
                         if response.stop_reason != "tool_use":
-                            # -- end_turn 兜底检查：避免遗漏 inbox 未读 / 未认领 task / todo 未更新 --
-                            if response.stop_reason == "end_turn" and end_turn_fallback_used < max_end_turn_fallback:
-                                pending_inbox = self.bus.peek_inbox(name)
-                                unclaimed_task = self._find_auto_claim_task(name)
-                                todo_stale = TODO.has_open_items() and rounds_without_todo > 0
-                                if pending_inbox or unclaimed_task or todo_stale:
-                                    end_turn_fallback_used += 1
-                                    gaps = []
-                                    if pending_inbox:
-                                        gaps.append(f"inbox 有 {len(pending_inbox)} 条未读消息")
-                                    if unclaimed_task:
-                                        gaps.append(f"存在未认领任务 {unclaimed_task.get('id')}")
-                                    if todo_stale:
-                                        gaps.append(f"待办已 {rounds_without_todo} 轮未更新且仍有开放项")
-                                    reminder_text = (
-                                        "<end_turn_fallback>检测到可能的遗漏，请勿直接结束本轮："
-                                        + "；".join(gaps)
-                                        + "。请调用相应工具处理后再次结束。"
-                                        "</end_turn_fallback>"
-                                    )
-                                    messages.append({"role": "user", "content": reminder_text})
-                                    log_event(
-                                        "end_turn_fallback",
-                                        "team",
-                                        {
-                                            **base_log_ctx,
-                                            "round_index": round_index,
-                                            "fallback_count": end_turn_fallback_used,
-                                            "has_pending_inbox": bool(pending_inbox),
-                                            "has_unclaimed_task": bool(unclaimed_task),
-                                            "todo_stale": bool(todo_stale),
-                                            "gaps": gaps,
-                                        },
-                                    )
-                                    progress_emit_fn(
-                                        name,
-                                        "兜底检查",
-                                        f"end_turn 检测到遗漏 ({end_turn_fallback_used}/{max_end_turn_fallback})",
-                                        "注入提醒并继续处理",
-                                    )
-                                    continue
                             break
                         results = []
                         idle_requested = False
