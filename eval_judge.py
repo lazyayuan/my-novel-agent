@@ -377,7 +377,7 @@ def judge_run(rubric_text: str, for_judge_by_agent: Dict[str, str], model: str, 
         agent_rubric = agent_rubrics.get(agent_name, "")
 
         # 分块
-        chunks = _split_content(agent_transcript, max_chars=2000)
+        chunks = _split_content(agent_transcript, max_chars=3000)
 
         # 构建连续对话
         messages: List[Dict[str, str]] = []

@@ -215,4 +215,15 @@ python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v
 ```text
 /chapter_done CH-002 chapters/chapter_2.md
 ```
+### 跑case 
 python eval_run.py evals/cases/write-ch-012
+### 重跑评分
+python eval_run.py evals/cases/write-ch-012 --resume 20260625-212002-5fd1a6
+### 作为基线
+python eval_baseline_capture.py evals/runs/20260625-212002-5fd1a6 --case-id write-ch-012
+
+### 完整运行，跳过 Judge
+python eval_run.py evals/cases/write-ch-012 --skip-judge
+
+### 重跑评分，跳过 Judge
+python eval_run.py evals/cases/write-ch-012 --resume 20260625-212002-5fd1a6 --skip-judge
