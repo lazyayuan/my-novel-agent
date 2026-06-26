@@ -35,13 +35,18 @@ DEFAULT_THRESHOLDS = {
 PASS_THRESHOLD = 80
 
 
-def compose_score(artifact_score: int, metric_score: int, metric_skipped: bool, judge_overall: int) -> Dict[str, Any]:
+def compose_score(artifact_score: int, metric_score: int, metric_skipped: bool, judge_overall: int,
+                  judge_skipped: bool = False) -> Dict[str, Any]:
     """合分（暂定最简）：trial = 0.5*artifact + 0.5*judge。metric 只记录不进 trial。
 
     用户明确"分数暂时不重要，先把指标算对并记录"，故 metric_delta 不参与 trial 计算，
     待指标稳定后再接入权重（见 spec §5.2 TODO）。
+    judge_skipped=True 时 trial_score 直接用 artifact_score。
     """
-    trial_score = round(0.5 * artifact_score + 0.5 * judge_overall)
+    if judge_skipped:
+        trial_score = artifact_score
+    else:
+        trial_score = round(0.5 * artifact_score + 0.5 * judge_overall)
     return {
         "result": "pass" if trial_score >= PASS_THRESHOLD else "fail",
         "trial_score": trial_score,
@@ -53,6 +58,7 @@ def compose_score(artifact_score: int, metric_score: int, metric_skipped: bool, 
         },
         "judge": {
             "overall": judge_overall,
+            "skipped": judge_skipped,
         },
     }
 
@@ -374,7 +380,8 @@ def _format_review_new(judge_result: Dict[str, Any]) -> str:
 def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
              worktree_root: Path, judge_model: str, judge_client,
              baseline_metrics: Dict[str, Any],
-             thresholds: Dict[str, int] = None) -> Dict[str, Any]:
+             thresholds: Dict[str, int] = None,
+             skip_judge: bool = False) -> Dict[str, Any]:
     """端到端跑一道题。"""
     thresholds = thresholds or DEFAULT_THRESHOLDS
     case = _load_case(case_dir)
@@ -432,17 +439,21 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         )
         print(f"[eval]   artifact={art_report.score} (complete={art_report.complete})  metric={metric_report.score} (skipped={metric_report.skipped}/{metric_report.skip_reason})")
 
-        print(f"[eval] [5/7] Judge 评分 (model={judge_model}) ...")
-        judge_result = judge_run(
-            rubric_text=case["rubric"],
-            for_judge_by_agent=for_judge_by_agent,
-            model=judge_model,
-            client=judge_client,
-        )
-        print(f"[eval]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
+        if skip_judge:
+            print("[eval] [5/7] Judge 评分已跳过")
+            judge_result = {"overall": 0, "by_agent": {}, "reason": "skipped", "evidence": [], "improvements": []}
+        else:
+            print(f"[eval] [5/7] Judge 评分 (model={judge_model}) ...")
+            judge_result = judge_run(
+                rubric_text=case["rubric"],
+                for_judge_by_agent=for_judge_by_agent,
+                model=judge_model,
+                client=judge_client,
+            )
+            print(f"[eval]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
 
         print("[eval] [6/7] 合成分数 ...")
-        score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'])
+        score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'], judge_skipped=skip_judge)
         score["deterministic"]["artifact_checks"] = art_report.checks
         score["deterministic"]["metric_delta_skip_reason"] = metric_report.skip_reason
         score["metric_delta"] = {
@@ -460,7 +471,8 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
 
         print("[eval] [7/7] 归档产物 ...")
         artifact.write_score(score)
-        artifact.write_review(_format_review_new(judge_result))
+        if not skip_judge:
+            artifact.write_review(_format_review_new(judge_result))
         workflow_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True).stdout.strip()
         artifact.write_meta(workflow_rev, started_at, datetime.now().isoformat())
 
@@ -494,7 +506,8 @@ def build_judge_client():
 def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
                 judge_model: str, judge_client,
                 baseline_metrics: Dict[str, Any],
-                thresholds: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+                thresholds: Optional[Dict[str, int]] = None,
+                skip_judge: bool = False) -> Dict[str, Any]:
     """从已有 run 目录重跑评分（跳过隔离和被测程序）。"""
     thresholds = thresholds or DEFAULT_THRESHOLDS
     case = _load_case(case_dir)
@@ -519,17 +532,21 @@ def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
     )
     print(f"[resume]   artifact={art_report.score} (complete={art_report.complete})  metric={metric_report.score} (skipped={metric_report.skipped}/{metric_report.skip_reason})")
 
-    print(f"[resume] [2/3] Judge 评分 (model={judge_model}) ...")
-    judge_result = judge_run(
-        rubric_text=case["rubric"],
-        for_judge_by_agent=for_judge_by_agent,
-        model=judge_model,
-        client=judge_client,
-    )
-    print(f"[resume]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
+    if skip_judge:
+        print("[resume] [2/3] Judge 评分已跳过")
+        judge_result = {"overall": 0, "by_agent": {}, "reason": "skipped", "evidence": [], "improvements": []}
+    else:
+        print(f"[resume] [2/3] Judge 评分 (model={judge_model}) ...")
+        judge_result = judge_run(
+            rubric_text=case["rubric"],
+            for_judge_by_agent=for_judge_by_agent,
+            model=judge_model,
+            client=judge_client,
+        )
+        print(f"[resume]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
 
     print("[resume] [3/3] 合成分数 ...")
-    score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'])
+    score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'], judge_skipped=skip_judge)
     score["deterministic"]["artifact_checks"] = art_report.checks
     score["deterministic"]["metric_delta_skip_reason"] = metric_report.skip_reason
     score["metric_delta"] = {
@@ -547,7 +564,8 @@ def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
 
     # 归档（覆盖 score 和 review）
     artifact.write_score(score)
-    artifact.write_review(_format_review_new(judge_result))
+    if not skip_judge:
+        artifact.write_review(_format_review_new(judge_result))
 
     print(f"[resume] 完成: {score['result'].upper()} (score={score['trial_score']})")
     return score
@@ -563,12 +581,13 @@ def main() -> int:
     parser.add_argument("--baselines-root", default="evals/baselines")
     parser.add_argument("--judge-model", default=os.environ.get("MODEL_ID", "claude-haiku-4-5"))
     parser.add_argument("--resume", metavar="RUN_DIR", help="从已有 run 目录重跑评分（跳过隔离和被测程序）")
+    parser.add_argument("--skip-judge", action="store_true", help="跳过 Judge 评分，只跑确定性评分")
     args = parser.parse_args()
 
     case_dir = Path(args.case_dir)
     case_id = case_dir.name
     baseline_metrics = load_baseline(case_id, Path(args.baselines_root))
-    client = build_judge_client()
+    client = build_judge_client() if not args.skip_judge else None
 
     if args.resume:
         run_dir = Path(args.resume)
@@ -581,6 +600,7 @@ def main() -> int:
             judge_model=args.judge_model,
             judge_client=client,
             baseline_metrics=baseline_metrics,
+            skip_judge=args.skip_judge,
         )
     else:
         score = run_case(
@@ -592,6 +612,7 @@ def main() -> int:
             judge_model=args.judge_model,
             judge_client=client,
             baseline_metrics=baseline_metrics,
+            skip_judge=args.skip_judge,
         )
     print(json.dumps(score, ensure_ascii=False, indent=2))
     return 0 if score["result"] == "pass" else 1
