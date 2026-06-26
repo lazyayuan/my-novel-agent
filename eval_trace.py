@@ -156,6 +156,10 @@ def _accumulate(bucket: Dict[str, Any], req: TraceRequest):
                 if block.get("is_error", False) or cs.lstrip().startswith("Error"):
                     bucket["tool_error_count"] += 1
             elif btype == "tool_use":
+                tid = block.get("id", "")
+                if tid in seen_tool_ids:
+                    continue
+                seen_tool_ids.add(tid)
                 name = block.get("name", "")
                 inp = block.get("input", {}) or {}
                 if name == "send_message" and inp.get("to") == "graph_agent" and inp.get("blocking"):

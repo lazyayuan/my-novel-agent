@@ -125,10 +125,10 @@ class TestAggregateMetrics(unittest.TestCase):
         session = TraceSession(session_id="s", model="m")
         session.requests = [
             self._req_with_messages("r1", "lead", 100, 50, 1000, 1, [
-                {"role": "assistant", "content": [{"type": "tool_use", "name": "send_message", "input": {"to": "graph_agent", "blocking": True}}]},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "send_message", "input": {"to": "graph_agent", "blocking": True}}]},
             ], cache_read=80),
             self._req_with_messages("r2", "graph_agent", 200, 100, 800, 2, [
-                {"role": "assistant", "content": [{"type": "tool_use", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t2", "name": "dryrun_graph_actions", "input": {"actions": []}}]},
             ], cache_read=150),
         ]
         m = aggregate_metrics(session)

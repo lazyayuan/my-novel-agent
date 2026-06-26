@@ -237,9 +237,8 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
             import eval_run
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent
-            # chapter_id 必须非空才会走 _wait_for_completion 分支
-            session = eval_run.run_subject(worktree, "do the task", 60, traces_root,
-                                           chapter_id="CH-999")
+            # task_text 非空会走 _wait_for_completion 分支
+            session = eval_run.run_subject(worktree, "do the task", 60, traces_root)
 
         self.assertEqual(session, "test-sess")
         # 必须调用 _wait_for_completion
@@ -293,7 +292,7 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent
             eval_run.run_subject(worktree, "write CH-012\nwith newline test", 60,
-                                 traces_root, chapter_id="CH-012")
+                                 traces_root)
 
         # 必须有写入
         self.assertTrue(written, f"应至少写入 task_bytes, 实得到 {written!r}")

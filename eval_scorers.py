@@ -22,52 +22,72 @@ class ArtifactReport:
 
 
 class ArtifactScorer:
-    """产物检查：大纲/正文/actions 三类存在且非空。单阈值扣分。"""
+    """产物检查：声明式 checks 列表驱动，支持 file_nonempty / json_nonempty_array。"""
 
-    def __init__(self, chapter_id: str, thresholds: Dict[str, int] = None):
-        self.chapter_id = chapter_id
+    def __init__(self, checks: List[Dict[str, str]], thresholds: Dict[str, int] = None):
+        """
+        checks: env.yaml 的 checks 列表，每项 {"name": str, "type": str, "path": str}
+        """
+        self.checks = checks
         self.thresholds = thresholds or {}
 
-    def _chapter_path(self, base: Path) -> Path:
-        num = self.chapter_id.replace("CH-", "")
-        return base / "chapters" / f"chapter_{int(num)}.md"
+    @staticmethod
+    def _check_file_nonempty(path: Path) -> bool:
+        exists = path.exists()
+        content_ok = exists and bool(path.read_text(encoding="utf-8").strip())
+        print(f"[scorer]   file_nonempty: {path}  exists={exists}  content_ok={content_ok}")
+        return content_ok
 
-    def _outline_path(self, base: Path) -> Path:
-        return base / "planning" / "outlines" / "chapters" / f"{self.chapter_id}.md"
-
-    def _exists_nonempty(self, path: Path) -> bool:
-        return path.exists() and bool(path.read_text(encoding="utf-8").strip())
-
-    def _check_actions(self, base: Path) -> bool:
-        fin_dir = base / "planning" / "finalizations"
-        graph_path = fin_dir / "graph_actions.json"
-        if not graph_path.exists():
+    @staticmethod
+    def _check_json_nonempty_array(path: Path) -> bool:
+        if not path.exists():
+            print(f"[scorer]   json_nonempty_array: {path}  exists=False")
             return False
-        raw = graph_path.read_text(encoding="utf-8").strip()
+        raw = path.read_text(encoding="utf-8").strip()
         if not raw:
+            print(f"[scorer]   json_nonempty_array: {path}  empty_content")
             return False
         try:
             parsed = json.loads(raw)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
+            print(f"[scorer]   json_nonempty_array: {path}  json_error={e}")
             return False
-        return parsed != []
+        # graph_actions.json 结构为 {"actions": [...], ...}，检查 actions 字段
+        if isinstance(parsed, dict):
+            actions = parsed.get("actions", [])
+        elif isinstance(parsed, list):
+            actions = parsed
+        else:
+            print(f"[scorer]   json_nonempty_array: {path}  unexpected_type={type(parsed).__name__}")
+            return False
+        is_list = isinstance(actions, list)
+        nonempty = is_list and len(actions) > 0
+        print(f"[scorer]   json_nonempty_array: {path}  actions_is_list={is_list}  len={len(actions) if is_list else 'N/A'}  nonempty={nonempty}")
+        return nonempty
+
+    _CHECKERS = {
+        "file_nonempty": "_check_file_nonempty",
+        "json_nonempty_array": "_check_json_nonempty_array",
+    }
 
     def score(self, base: Path) -> ArtifactReport:
         report = ArtifactReport()
         per = self.thresholds.get("missing_artifact", 33)
-        outline_ok = self._exists_nonempty(self._outline_path(base))
-        chapter_ok = self._exists_nonempty(self._chapter_path(base))
-        actions_ok = self._check_actions(base)
-        report.checks = {"outline": outline_ok, "chapter": chapter_ok, "actions": actions_ok}
-        for key, ok, label in [
-            ("outline", outline_ok, "大纲缺失或为空"),
-            ("chapter", chapter_ok, "正文缺失或为空"),
-            ("actions", actions_ok, "actions 文件缺失或全为空数组"),
-        ]:
+        print(f"[scorer] scoring base={base}  checks={len(self.checks)}")
+        for check in self.checks:
+            name = check["name"]
+            check_type = check["type"]
+            rel_path = check["path"]
+            checker_name = self._CHECKERS.get(check_type)
+            if not checker_name:
+                raise ValueError(f"未知检查类型: {check_type}")
+            checker = getattr(self, checker_name)
+            ok = checker(base / rel_path)
+            report.checks[name] = ok
             if not ok:
                 report.score = max(0, report.score - per)
-                report.deductions.append({"check": key, "amount": per, "reason": label})
-        report.complete = outline_ok and chapter_ok and actions_ok
+                report.deductions.append({"check": name, "amount": per, "reason": f"{name} 检查未通过"})
+        report.complete = all(report.checks.values()) if report.checks else False
         return report
 
 

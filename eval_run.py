@@ -13,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import yaml
+
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -20,6 +22,7 @@ from eval_isolation import WorktreeIsolation, Neo4jIsolation
 from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge, render_for_judge_by_agent
 from eval_scorers import ArtifactScorer, MetricDeltaScorer
 from eval_judge import judge_run
+from eval_baseline_capture import _infer_session_id, _load_session_from_transcript
 
 DEFAULT_THRESHOLDS = {
     "missing_artifact": 33,
@@ -113,7 +116,7 @@ def _to_yaml(data: Dict[str, Any], indent: int = 0) -> str:
 
 
 def _load_case(case_dir: Path) -> Dict[str, Any]:
-    """读取题目录的 4 个文件。meta.yaml 用极简解析（key: value 行）。"""
+    """读取题目录的 4 个文件。env.yaml 用 yaml.safe_load 支持嵌套结构。"""
     meta = {}
     meta_text = (case_dir / "meta.yaml").read_text(encoding="utf-8")
     for line in meta_text.splitlines():
@@ -121,13 +124,8 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
         if ":" in line and not line.startswith("#"):
             k, v = line.split(":", 1)
             meta[k.strip()] = v.strip()
-    env = {}
     env_text = (case_dir / "env.yaml").read_text(encoding="utf-8")
-    for line in env_text.splitlines():
-        line = line.strip()
-        if ":" in line and not line.startswith("#"):
-            k, v = line.split(":", 1)
-            env[k.strip()] = v.strip()
+    env = yaml.safe_load(env_text) or {}
     return {
         "meta": meta,
         "task": (case_dir / "task.md").read_text(encoding="utf-8"),
@@ -137,7 +135,7 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
 
 
 def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path,
-                chapter_id: str = "", out_dir: Path = None) -> str:
+                out_dir: Optional[Path] = None) -> str:
     """在 worktree 启动 s_full.py，stdin 注入写章指令，等完成后再退出。
 
     out_dir 若提供，则将 s_full.py 的完整 stdout/stderr/returncode 落盘到该目录，
@@ -203,11 +201,11 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     stdout_t.start()
     stderr_t.start()
 
-    # 等完成信号：有 chapter_id 走 .logs 静默检测；无则固定等待兜底。
-    if chapter_id:
+    # 等完成信号：有 task_text 走 .logs 静默检测；无则固定等待兜底。
+    if task_text:
         completed = _wait_for_completion(worktree, timeout_s)
         if not completed:
-            print(f"[eval]   [WARN] timeout waiting for {chapter_id}")
+            print(f"[eval]   [WARN] timeout waiting for completion")
     else:
         time.sleep(min(timeout_s, 600))
     elapsed = time.time() - _t_start
@@ -269,10 +267,6 @@ def _latest_session_id(traces_root: Path) -> str:
     return name[len("session_"):-len(".jsonl")]
 
 
-def _chapter_num(chapter_id: str) -> int:
-    return int(chapter_id.replace("CH-", ""))
-
-
 def _wait_for_completion(worktree: Path, timeout_s: int):
     """轮询 .logs/ 目录，3 分钟无新日志写入视为 agent 运行结束。"""
     logs_dir = worktree / ".logs"
@@ -305,29 +299,20 @@ def _wait_for_completion(worktree: Path, timeout_s: int):
     return False
 
 
-def _copy_artifacts(worktree: Path, dest: Path, chapter_id: str):
-    """复制本次产物到归档。"""
+def _copy_artifacts(worktree: Path, dest: Path, artifacts: List[str]):
+    """按 env.yaml 声明的 artifacts 列表复制产物到归档。路径以 / 结尾视为目录。"""
     import shutil
-    num = _chapter_num(chapter_id)
-    chapter_src = worktree / "chapters" / f"chapter_{num}.md"
-    if chapter_src.exists():
-        (dest / "chapters").mkdir(parents=True, exist_ok=True)
-        shutil.copy(chapter_src, dest / "chapters" / chapter_src.name)
-    ledger_src = worktree / "ledgers"
-    if ledger_src.exists():
-        shutil.copytree(ledger_src, dest / "ledgers", dirs_exist_ok=True)
-    fin_src = worktree / "planning" / "finalizations"
-    if fin_src.exists():
-        (dest / "planning").mkdir(parents=True, exist_ok=True)
-        shutil.copytree(fin_src, dest / "planning" / "finalizations", dirs_exist_ok=True)
-    outline_src = worktree / "planning" / "outlines"
-    if outline_src.exists():
-        (dest / "planning").mkdir(parents=True, exist_ok=True)
-        shutil.copytree(outline_src, dest / "planning" / "outlines", dirs_exist_ok=True)
-    # .logs/ 走相对 worktree 路径，worktree teardown 会被删，这里抢救到归档用于诊断崩溃
-    logs_src = worktree / ".logs"
-    if logs_src.exists():
-        shutil.copytree(logs_src, dest / ".logs", dirs_exist_ok=True)
+    for rel in artifacts:
+        src = worktree / rel
+        if not src.exists():
+            continue
+        dst = dest / rel
+        if rel.endswith("/"):
+            dst.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src, dst)
 
 
 def _format_review(judge_result) -> str:
@@ -385,7 +370,10 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
     """端到端跑一道题。"""
     thresholds = thresholds or DEFAULT_THRESHOLDS
     case = _load_case(case_dir)
-    chapter_id = case["env"].get("chapter_id", "CH-011")
+    env = case["env"]
+    task_text = env.get("task_text") or case["task"]
+    checks = env.get("checks", [])
+    artifacts = env.get("artifacts", [])
     timeout_s = int(case["meta"].get("timeout_s", 600))
 
     started_at = datetime.now().isoformat()
@@ -405,7 +393,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
     )
 
     try:
-        print(f"[eval] 题目: {case_dir.name}  章节: {chapter_id}  超时: {timeout_s}s")
+        print(f"[eval] 题目: {case_dir.name}  超时: {timeout_s}s")
         print(f"[eval] 产物目录: {run_dir}")
 
         print("[eval] [1/7] 隔离环境: Neo4j dump ...")
@@ -416,7 +404,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         print(f"[eval]   worktree: {worktree}")
 
         print(f"[eval] [3/7] 跑被测程序 (timeout={timeout_s}s) ...")
-        session_id = run_subject(worktree, case["task"], timeout_s, traces_root, chapter_id,
+        session_id = run_subject(worktree, task_text, timeout_s, traces_root,
                                 out_dir=run_dir / "artifacts")
         print(f"[eval]   session: {session_id}")
         session = parse_trace_session(traces_root, session_id)
@@ -430,10 +418,10 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         artifact.write_transcript(transcript_jsonl, for_judge_text)
 
         # 复制产物
-        _copy_artifacts(worktree, run_dir / "artifacts", chapter_id)
+        _copy_artifacts(worktree, run_dir / "artifacts", artifacts)
 
         print("[eval] [4/7] 确定性评分 ...")
-        art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
+        art_report = ArtifactScorer(checks=checks, thresholds=thresholds).score(run_dir / "artifacts")
         metric_report = MetricDeltaScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(
             session, artifact_complete=art_report.complete
         )
@@ -503,7 +491,7 @@ def build_judge_client():
     return Anthropic(**kwargs)
 
 
-def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
+def resume_case(case_dir: Path, run_dir: Path,
                 judge_model: str, judge_client,
                 baseline_metrics: Dict[str, Any],
                 thresholds: Optional[Dict[str, int]] = None,
@@ -511,22 +499,23 @@ def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
     """从已有 run 目录重跑评分（跳过隔离和被测程序）。"""
     thresholds = thresholds or DEFAULT_THRESHOLDS
     case = _load_case(case_dir)
-    chapter_id = case["env"].get("chapter_id", "CH-011")
+    checks = case["env"].get("checks", [])
 
     artifact = RunArtifact(run_dir=run_dir, case_id=case["meta"].get("id", case_dir.name))
 
-    # 找 session（取 traces 最新）
-    session_id = _latest_session_id(traces_root)
-    session = parse_trace_session(traces_root, session_id)
+    # 从 run 自身的 transcript.jsonl 重建 session（不依赖 .traces/ 目录）
+    transcript_path = run_dir / "transcript.jsonl"
+    session_id = _infer_session_id(run_dir)
+    session = _load_session_from_transcript(transcript_path, session_id)
 
     # 生成按 agent 拆分的 transcript
     for_judge_by_agent = render_for_judge_by_agent(session)
 
-    print(f"[resume] 题目: {case_dir.name}  章节: {chapter_id}  run: {run_dir.name}")
+    print(f"[resume] 题目: {case_dir.name}  run: {run_dir.name}")
     print(f"[resume] session: {session_id}")
 
     print("[resume] [1/3] 确定性评分 ...")
-    art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
+    art_report = ArtifactScorer(checks=checks, thresholds=thresholds).score(run_dir / "artifacts")
     metric_report = MetricDeltaScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(
         session, artifact_complete=art_report.complete
     )
@@ -596,7 +585,6 @@ def main() -> int:
         score = resume_case(
             case_dir=case_dir,
             run_dir=run_dir,
-            traces_root=Path(args.traces_root),
             judge_model=args.judge_model,
             judge_client=client,
             baseline_metrics=baseline_metrics,
