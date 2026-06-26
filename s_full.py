@@ -2058,6 +2058,14 @@ class TaskManager:
         self._save(task)
         return json.dumps(task, ensure_ascii=False, indent=2)
 
+    def find_in_progress_by_owner(self, owner: str) -> list:
+        result = []
+        for f in TASKS_DIR.glob("task_*.json"):
+            task = json.loads(f.read_text(encoding="utf-8"))
+            if task.get("status") == "in_progress" and task.get("owner") == owner:
+                result.append(task)
+        return result
+
     def list_all(self) -> str:
         tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
         if not tasks: return "No tasks."
@@ -2272,6 +2280,25 @@ def build_auto_reply_content(original_content: str) -> str:
         "original_content": original_content,
         "note": "Teammate did not reply",
     }, ensure_ascii=False)
+
+
+_TASK_GUARD_MAX_REMINDERS = 2
+
+
+def build_task_completion_reminder(tasks: list) -> str:
+    lines = []
+    for t in tasks:
+        lines.append(f"  - 任务 #{t['id']}: {t['subject']}")
+    detail = "\n".join(lines)
+    return (
+        f"<task_guard>你有 {len(tasks)} 个任务处于 in_progress 但未标记完成，"
+        f"请调用 task_update(task_id, status='completed') 标记完成后结束：\n"
+        f"{detail}</task_guard>"
+    )
+
+
+def build_task_auto_complete_content(task_id: int, subject: str) -> str:
+    return f"Task #{task_id} ({subject}) auto-completed by system: teammate did not mark it completed within expected turns."
 
 
 class LeadInboxPoller:
@@ -3119,6 +3146,55 @@ class TeammateManager:
                                             name,
                                             "回复守卫",
                                             f"检测到 {len(unreplied)} 条未回复消息 ({reply_guard_count + 1}/{_REPLY_GUARD_MAX_REMINDERS})",
+                                            "注入提醒，继续处理",
+                                        )
+                                        continue
+                            # -- 任务守卫：检查 owned in_progress 任务是否忘记标记完成 --
+                            if response.stop_reason == "end_turn":
+                                owned_in_progress = self.task_mgr.find_in_progress_by_owner(name)
+                                if owned_in_progress:
+                                    task_guard_count = getattr(self, '_task_guard_count', {}).get(name, 0)
+                                    if task_guard_count >= _TASK_GUARD_MAX_REMINDERS:
+                                        # 自动完成
+                                        for t in owned_in_progress:
+                                            self.task_mgr.update(t["id"], "completed")
+                                        if hasattr(self, '_task_guard_count'):
+                                            self._task_guard_count.pop(name, None)
+                                        log_event(
+                                            "task_guard_auto_complete",
+                                            "team",
+                                            {
+                                                **base_log_ctx,
+                                                "round_index": round_index,
+                                                "auto_completed": [t["id"] for t in owned_in_progress],
+                                            },
+                                        )
+                                        progress_emit_fn(
+                                            name,
+                                            "任务守卫",
+                                            f"自动完成 {len(owned_in_progress)} 个任务",
+                                            "继续进入 idle",
+                                        )
+                                    else:
+                                        if not hasattr(self, '_task_guard_count'):
+                                            self._task_guard_count = {}
+                                        self._task_guard_count[name] = task_guard_count + 1
+                                        reminder_text = build_task_completion_reminder(owned_in_progress)
+                                        messages.append({"role": "user", "content": reminder_text})
+                                        log_event(
+                                            "task_guard_reminder",
+                                            "team",
+                                            {
+                                                **base_log_ctx,
+                                                "round_index": round_index,
+                                                "reminder_count": task_guard_count + 1,
+                                                "task_count": len(owned_in_progress),
+                                            },
+                                        )
+                                        progress_emit_fn(
+                                            name,
+                                            "任务守卫",
+                                            f"检测到 {len(owned_in_progress)} 个未完成任务 ({task_guard_count + 1}/{_TASK_GUARD_MAX_REMINDERS})",
                                             "注入提醒，继续处理",
                                         )
                                         continue

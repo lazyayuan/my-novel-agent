@@ -1,4 +1,4 @@
-"""Tests for MessageBus blocking send and reply_to mechanism."""
+"""Tests for MessageBus blocking send, reply_to, and guard mechanisms."""
 import json
 import threading
 import time
@@ -236,6 +236,68 @@ class TestBuildReplyReminder(unittest.TestCase):
         from s_full import build_auto_reply_content
         content = build_auto_reply_content("查询角色关系")
         self.assertIn("查询角色关系", content)
+
+
+class TestTaskGuard(unittest.TestCase):
+    """TaskGuard: 检测 teammate 拥有的 in_progress 任务并提醒完成。"""
+
+    def _make_task(self, task_dir, task_id, subject, status, owner="", blocked_by=None):
+        task = {"id": task_id, "subject": subject, "context": "ctx",
+                "status": status, "owner": owner, "blockedBy": blocked_by or []}
+        (task_dir / f"task_{task_id}.json").write_text(
+            json.dumps(task, ensure_ascii=False, indent=2), encoding="utf-8")
+        return task
+
+    def test_find_in_progress_by_owner(self):
+        from s_full import TaskManager
+        tmp = Path(tempfile.mkdtemp())
+        mgr = TaskManager()
+        self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
+        self._make_task(tmp, 2, "查图谱", "pending", owner="writer_agent")
+        self._make_task(tmp, 3, "别的任务", "in_progress", owner="plan_agent")
+        with patch("s_full.TASKS_DIR", tmp):
+            result = mgr.find_in_progress_by_owner("writer_agent")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["id"], 1)
+
+    def test_find_in_progress_by_owner_empty(self):
+        from s_full import TaskManager
+        tmp = Path(tempfile.mkdtemp())
+        mgr = TaskManager()
+        self._make_task(tmp, 1, "写大纲", "pending", owner="writer_agent")
+        with patch("s_full.TASKS_DIR", tmp):
+            result = mgr.find_in_progress_by_owner("writer_agent")
+        self.assertEqual(len(result), 0)
+
+    def test_find_in_progress_no_owner_match(self):
+        from s_full import TaskManager
+        tmp = Path(tempfile.mkdtemp())
+        mgr = TaskManager()
+        self._make_task(tmp, 1, "写大纲", "in_progress", owner="plan_agent")
+        with patch("s_full.TASKS_DIR", tmp):
+            result = mgr.find_in_progress_by_owner("writer_agent")
+        self.assertEqual(len(result), 0)
+
+    def test_build_task_completion_reminder(self):
+        from s_full import build_task_completion_reminder
+        tasks = [{"id": 1, "subject": "写 CH-001"}]
+        text = build_task_completion_reminder(tasks)
+        self.assertIn("CH-001", text)
+        self.assertIn("task_update", text)
+        self.assertIn("#1", text)
+
+    def test_build_task_completion_reminder_multiple(self):
+        from s_full import build_task_completion_reminder
+        tasks = [{"id": 1, "subject": "写 CH-001"}, {"id": 3, "subject": "查图谱"}]
+        text = build_task_completion_reminder(tasks)
+        self.assertIn("CH-001", text)
+        self.assertIn("查图谱", text)
+
+    def test_build_task_auto_complete_content(self):
+        from s_full import build_task_auto_complete_content
+        text = build_task_auto_complete_content(1, "写 CH-001")
+        self.assertIn("#1", text)
+        self.assertIn("CH-001", text)
 
 
 if __name__ == "__main__":
