@@ -2651,6 +2651,73 @@ class TeammateManager:
             return f"Unknown tool: {tool_name}"
         return str(handler(**tool_input))
 
+    def _check_exit_guards(self, name, messages, round_index, base_log_ctx,
+                           progress_emit_fn, log_event) -> bool:
+        """检查退出守卫（回复 + 任务）。返回 True 表示阻止进入 idle。"""
+        # -- 回复守卫 --
+        unreplied = self.bus.get_unreplied(name)
+        if unreplied:
+            reply_guard_count = getattr(self, '_reply_guard_count', {}).get(name, 0)
+            if reply_guard_count >= _REPLY_GUARD_MAX_REMINDERS:
+                for msg_id, sender, orig_content in unreplied:
+                    self.bus.send(
+                        name, sender,
+                        build_auto_reply_content(orig_content),
+                        extra={"reply_to": msg_id},
+                    )
+                self.bus.clear_unreplied(name)
+                if hasattr(self, '_reply_guard_count'):
+                    self._reply_guard_count.pop(name, None)
+                log_event("reply_guard_auto_reply", "team", {
+                    **base_log_ctx, "round_index": round_index,
+                    "auto_replied_count": len(unreplied),
+                    "recipients": [s for _, s in unreplied],
+                })
+                progress_emit_fn(name, "回复守卫", f"自动兜底回复 {len(unreplied)} 条消息", "继续进入 idle")
+            else:
+                if not hasattr(self, '_reply_guard_count'):
+                    self._reply_guard_count = {}
+                self._reply_guard_count[name] = reply_guard_count + 1
+                messages.append({"role": "user", "content": build_reply_reminder(unreplied)})
+                log_event("reply_guard_reminder", "team", {
+                    **base_log_ctx, "round_index": round_index,
+                    "reminder_count": reply_guard_count + 1,
+                    "unreplied_count": len(unreplied),
+                })
+                progress_emit_fn(name, "回复守卫",
+                    f"检测到 {len(unreplied)} 条未回复消息 ({reply_guard_count + 1}/{_REPLY_GUARD_MAX_REMINDERS})",
+                    "注入提醒，继续处理")
+                return True
+        # -- 任务守卫 --
+        owned_in_progress = self.task_mgr.find_in_progress_by_owner(name)
+        if owned_in_progress:
+            task_guard_count = getattr(self, '_task_guard_count', {}).get(name, 0)
+            if task_guard_count >= _TASK_GUARD_MAX_REMINDERS:
+                for t in owned_in_progress:
+                    self.task_mgr.update(t["id"], "completed")
+                if hasattr(self, '_task_guard_count'):
+                    self._task_guard_count.pop(name, None)
+                log_event("task_guard_auto_complete", "team", {
+                    **base_log_ctx, "round_index": round_index,
+                    "auto_completed": [t["id"] for t in owned_in_progress],
+                })
+                progress_emit_fn(name, "任务守卫", f"自动完成 {len(owned_in_progress)} 个任务", "继续进入 idle")
+            else:
+                if not hasattr(self, '_task_guard_count'):
+                    self._task_guard_count = {}
+                self._task_guard_count[name] = task_guard_count + 1
+                messages.append({"role": "user", "content": build_task_completion_reminder(owned_in_progress)})
+                log_event("task_guard_reminder", "team", {
+                    **base_log_ctx, "round_index": round_index,
+                    "reminder_count": task_guard_count + 1,
+                    "task_count": len(owned_in_progress),
+                })
+                progress_emit_fn(name, "任务守卫",
+                    f"检测到 {len(owned_in_progress)} 个未完成任务 ({task_guard_count + 1}/{_TASK_GUARD_MAX_REMINDERS})",
+                    "注入提醒，继续处理")
+                return True
+        return False
+
     def _find_auto_claim_task(self, name: str) -> dict:
         for path in sorted(TASKS_DIR.glob("task_*.json")):
             task = json.loads(path.read_text(encoding="utf-8"))
@@ -3092,112 +3159,16 @@ class TeammateManager:
                             close_usage_scope()
                             return
                         messages.append({"role": "assistant", "content": response.content})
+                        # -- 退出守卫：end_turn 和 idle 工具都检查 --
+                        if response.stop_reason != "tool_use" or idle_requested:
+                            guard_blocked = self._check_exit_guards(
+                                name, messages, round_index, base_log_ctx,
+                                progress_emit_fn, log_event,
+                            )
+                            if guard_blocked:
+                                idle_requested = False
+                                continue
                         if response.stop_reason != "tool_use":
-                            # -- 回复守卫：检查未回复的 incoming 消息 --
-                            if response.stop_reason == "end_turn":
-                                unreplied = self.bus.get_unreplied(name)
-                                if unreplied:
-                                    reply_guard_count = getattr(self, '_reply_guard_count', {}).get(name, 0)
-                                    if reply_guard_count >= _REPLY_GUARD_MAX_REMINDERS:
-                                        # 自动兜底回复
-                                        for msg_id, sender, orig_content in unreplied:
-                                            self.bus.send(
-                                                name, sender,
-                                                build_auto_reply_content(orig_content),
-                                                extra={"reply_to": msg_id},
-                                            )
-                                        self.bus.clear_unreplied(name)
-                                        if hasattr(self, '_reply_guard_count'):
-                                            self._reply_guard_count.pop(name, None)
-                                        log_event(
-                                            "reply_guard_auto_reply",
-                                            "team",
-                                            {
-                                                **base_log_ctx,
-                                                "round_index": round_index,
-                                                "auto_replied_count": len(unreplied),
-                                                "recipients": [s for _, s in unreplied],
-                                            },
-                                        )
-                                        progress_emit_fn(
-                                            name,
-                                            "回复守卫",
-                                            f"自动兜底回复 {len(unreplied)} 条消息",
-                                            "继续进入 idle",
-                                        )
-                                    else:
-                                        # 注入提醒
-                                        if not hasattr(self, '_reply_guard_count'):
-                                            self._reply_guard_count = {}
-                                        self._reply_guard_count[name] = reply_guard_count + 1
-                                        reminder_text = build_reply_reminder(unreplied, is_final=False)
-                                        messages.append({"role": "user", "content": reminder_text})
-                                        log_event(
-                                            "reply_guard_reminder",
-                                            "team",
-                                            {
-                                                **base_log_ctx,
-                                                "round_index": round_index,
-                                                "reminder_count": reply_guard_count + 1,
-                                                "unreplied_count": len(unreplied),
-                                            },
-                                        )
-                                        progress_emit_fn(
-                                            name,
-                                            "回复守卫",
-                                            f"检测到 {len(unreplied)} 条未回复消息 ({reply_guard_count + 1}/{_REPLY_GUARD_MAX_REMINDERS})",
-                                            "注入提醒，继续处理",
-                                        )
-                                        continue
-                            # -- 任务守卫：检查 owned in_progress 任务是否忘记标记完成 --
-                            if response.stop_reason == "end_turn":
-                                owned_in_progress = self.task_mgr.find_in_progress_by_owner(name)
-                                if owned_in_progress:
-                                    task_guard_count = getattr(self, '_task_guard_count', {}).get(name, 0)
-                                    if task_guard_count >= _TASK_GUARD_MAX_REMINDERS:
-                                        # 自动完成
-                                        for t in owned_in_progress:
-                                            self.task_mgr.update(t["id"], "completed")
-                                        if hasattr(self, '_task_guard_count'):
-                                            self._task_guard_count.pop(name, None)
-                                        log_event(
-                                            "task_guard_auto_complete",
-                                            "team",
-                                            {
-                                                **base_log_ctx,
-                                                "round_index": round_index,
-                                                "auto_completed": [t["id"] for t in owned_in_progress],
-                                            },
-                                        )
-                                        progress_emit_fn(
-                                            name,
-                                            "任务守卫",
-                                            f"自动完成 {len(owned_in_progress)} 个任务",
-                                            "继续进入 idle",
-                                        )
-                                    else:
-                                        if not hasattr(self, '_task_guard_count'):
-                                            self._task_guard_count = {}
-                                        self._task_guard_count[name] = task_guard_count + 1
-                                        reminder_text = build_task_completion_reminder(owned_in_progress)
-                                        messages.append({"role": "user", "content": reminder_text})
-                                        log_event(
-                                            "task_guard_reminder",
-                                            "team",
-                                            {
-                                                **base_log_ctx,
-                                                "round_index": round_index,
-                                                "reminder_count": task_guard_count + 1,
-                                                "task_count": len(owned_in_progress),
-                                            },
-                                        )
-                                        progress_emit_fn(
-                                            name,
-                                            "任务守卫",
-                                            f"检测到 {len(owned_in_progress)} 个未完成任务 ({task_guard_count + 1}/{_TASK_GUARD_MAX_REMINDERS})",
-                                            "注入提醒，继续处理",
-                                        )
-                                        continue
                             # -- end_turn 兜底检查：避免遗漏 inbox 未读 / 未认领 task / todo 未更新 --
                             if response.stop_reason == "end_turn" and end_turn_fallback_used < max_end_turn_fallback:
                                 pending_inbox = self.bus.peek_inbox(name)
