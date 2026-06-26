@@ -91,7 +91,6 @@
 |------|------|
 | `planning/outlines/global.md` | 精简，删除非核心内容 |
 | `planning/outlines/volumes/VOL-001.md` | 精简，删除详细设计 |
-| `planning/outlines/hidden_truth.md` | 新建，存放隐藏真相 |
 
 ---
 

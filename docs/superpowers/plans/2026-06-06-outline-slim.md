@@ -16,7 +16,6 @@
 |------|------|
 | `planning/outlines/global.md` | 精简，删除非核心内容 |
 | `planning/outlines/volumes/VOL-001.md` | 精简，删除详细设计 |
-| `planning/outlines/hidden_truth.md` | 新建，存放隐藏真相 |
 
 ---
 
@@ -24,7 +23,6 @@
 
 **Files:**
 - Modify: `planning/outlines/global.md`
-- Create: `planning/outlines/hidden_truth.md`
 
 - [ ] **Step 1: 创建隐藏真相文件**
 
@@ -349,6 +347,5 @@
 - [ ] **Step 3: 提交变更**
 
 ```bash
-git add planning/outlines/global.md planning/outlines/volumes/VOL-001.md planning/outlines/hidden_truth.md
 git commit -m "refactor: 精简大纲和卷纲，删除重复内容，提高缓存命中率"
 ```
