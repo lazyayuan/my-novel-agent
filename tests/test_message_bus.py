@@ -131,5 +131,112 @@ class TestSendMessageToolSchema(unittest.TestCase):
         self.assertNotIn("timeout", props)
 
 
+class TestPendingIncomingTracking(unittest.TestCase):
+    """MessageBus 追踪未回复的 incoming 消息。"""
+
+    def test_add_pending_incoming(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 1)
+        self.assertEqual(unreplied[0][:2], ("msg001", "graph_agent"))
+
+    def test_add_multiple_pending(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.add_pending_incoming("writer_agent", "msg002", "lead_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 2)
+
+    def test_mark_replied_from_send_removes_matching(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.mark_replied_from_send("writer_agent", "graph_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 0)
+
+    def test_mark_replied_removes_first_match_only(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.add_pending_incoming("writer_agent", "msg002", "graph_agent")
+        bus.mark_replied_from_send("writer_agent", "graph_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 1)
+        self.assertEqual(unreplied[0][0], "msg002")
+
+    def test_mark_replied_no_match_does_nothing(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.mark_replied_from_send("writer_agent", "lead_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 1)
+
+    def test_mark_replied_empty_pending(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.mark_replied_from_send("writer_agent", "graph_agent")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 0)
+
+    def test_get_unreplied_empty(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        self.assertEqual(bus.get_unreplied("nonexistent"), [])
+
+    def test_clear_unreplied(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.add_pending_incoming("writer_agent", "msg002", "lead_agent")
+        bus.clear_unreplied("writer_agent")
+        self.assertEqual(bus.get_unreplied("writer_agent"), [])
+
+    def test_different_teammates_independent(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
+        bus.add_pending_incoming("plan_agent", "msg002", "lead_agent")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)
+        self.assertEqual(len(bus.get_unreplied("plan_agent")), 1)
+        bus.mark_replied_from_send("writer_agent", "graph_agent")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 0)
+        self.assertEqual(len(bus.get_unreplied("plan_agent")), 1)
+
+
+class TestBuildReplyReminder(unittest.TestCase):
+    """build_reply_reminder 构造提醒文本和自动兜底文本。"""
+
+    def test_reminder_text(self):
+        from s_full import build_reply_reminder
+        pending = [("msg001", "graph_agent")]
+        text = build_reply_reminder(pending, is_final=False)
+        self.assertIn("graph_agent", text)
+        self.assertIn("msg001", text)
+        self.assertNotIn("auto_reply", text.lower())
+
+    def test_reminder_text_multiple(self):
+        from s_full import build_reply_reminder
+        pending = [("msg001", "graph_agent"), ("msg002", "lead_agent")]
+        text = build_reply_reminder(pending, is_final=False)
+        self.assertIn("graph_agent", text)
+        self.assertIn("lead_agent", text)
+
+    def test_final_reminder_is_auto_reply(self):
+        from s_full import build_reply_reminder
+        pending = [("msg001", "graph_agent")]
+        text = build_reply_reminder(pending, is_final=True)
+        self.assertIn("graph_agent", text)
+
+    def test_auto_reply_content_format(self):
+        from s_full import build_auto_reply_content
+        content = build_auto_reply_content("查询角色关系")
+        self.assertIn("查询角色关系", content)
+
+
 if __name__ == "__main__":
     unittest.main()

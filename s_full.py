@@ -2155,6 +2155,7 @@ class MessageBus:
         self._pending_replies = {}   # msg_id -> threading.Event
         self._reply_results = {}     # msg_id -> reply_msg dict
         self._reply_targets = {}     # teammate_name -> current_incoming_msg_id
+        self._incoming_pending = {}  # teammate_name -> [(msg_id, sender), ...]
 
     def send(self, sender: str, to: str, content: str,
              msg_type: str = "message", extra: dict = None, msg_id: str = None) -> str:
@@ -2201,6 +2202,24 @@ class MessageBus:
     def clear_reply_target(self, name: str):
         self._reply_targets.pop(name, None)
 
+    def add_pending_incoming(self, name: str, msg_id: str, sender: str, content: str = ""):
+        self._incoming_pending.setdefault(name, []).append((msg_id, sender, content))
+
+    def mark_replied_from_send(self, sender: str, to: str):
+        pending = self._incoming_pending.get(sender)
+        if not pending:
+            return
+        for i, (_, frm, *_) in enumerate(pending):
+            if frm == to:
+                pending.pop(i)
+                return
+
+    def get_unreplied(self, name: str) -> list:
+        return list(self._incoming_pending.get(name, []))
+
+    def clear_unreplied(self, name: str):
+        self._incoming_pending.pop(name, None)
+
     def read_inbox(self, name: str) -> list:
         path = INBOX_DIR / f"{name}.jsonl"
         if not path.exists(): return []
@@ -2225,6 +2244,34 @@ class MessageBus:
                 self.send(sender, n, content, "broadcast")
                 count += 1
         return f"Broadcast to {count} teammates"
+
+
+_REPLY_GUARD_MAX_REMINDERS = 2
+
+
+def build_reply_reminder(unreplied: list, is_final: bool = False) -> str:
+    lines = []
+    for item in unreplied:
+        msg_id, sender = item[0], item[1]
+        lines.append(f"  - 来自 {sender} 的消息 (msg_id={msg_id}) 未回复")
+    detail = "\n".join(lines)
+    if is_final:
+        return (
+            f"<reply_guard>你有 {len(unreplied)} 条消息仍未回复，系统将自动发送兜底回复：\n"
+            f"{detail}\n请在后续工作中注意及时回复消息。</reply_guard>"
+        )
+    return (
+        f"<reply_guard>你有 {len(unreplied)} 条消息未回复，请调用 send_message 回复后再结束：\n"
+        f"{detail}</reply_guard>"
+    )
+
+
+def build_auto_reply_content(original_content: str) -> str:
+    return json.dumps({
+        "auto_reply": True,
+        "original_content": original_content,
+        "note": "Teammate did not reply",
+    }, ensure_ascii=False)
 
 
 class LeadInboxPoller:
@@ -2716,6 +2763,8 @@ class TeammateManager:
                             incoming_msg_id = msg.get("_msg_id")
                             if incoming_msg_id:
                                 self.bus.set_reply_target(name, incoming_msg_id)
+                                if msg.get("type") != "shutdown_request":
+                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""))
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -3017,6 +3066,62 @@ class TeammateManager:
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         if response.stop_reason != "tool_use":
+                            # -- 回复守卫：检查未回复的 incoming 消息 --
+                            if response.stop_reason == "end_turn":
+                                unreplied = self.bus.get_unreplied(name)
+                                if unreplied:
+                                    reply_guard_count = getattr(self, '_reply_guard_count', {}).get(name, 0)
+                                    if reply_guard_count >= _REPLY_GUARD_MAX_REMINDERS:
+                                        # 自动兜底回复
+                                        for msg_id, sender, orig_content in unreplied:
+                                            self.bus.send(
+                                                name, sender,
+                                                build_auto_reply_content(orig_content),
+                                                extra={"reply_to": msg_id},
+                                            )
+                                        self.bus.clear_unreplied(name)
+                                        if hasattr(self, '_reply_guard_count'):
+                                            self._reply_guard_count.pop(name, None)
+                                        log_event(
+                                            "reply_guard_auto_reply",
+                                            "team",
+                                            {
+                                                **base_log_ctx,
+                                                "round_index": round_index,
+                                                "auto_replied_count": len(unreplied),
+                                                "recipients": [s for _, s in unreplied],
+                                            },
+                                        )
+                                        progress_emit_fn(
+                                            name,
+                                            "回复守卫",
+                                            f"自动兜底回复 {len(unreplied)} 条消息",
+                                            "继续进入 idle",
+                                        )
+                                    else:
+                                        # 注入提醒
+                                        if not hasattr(self, '_reply_guard_count'):
+                                            self._reply_guard_count = {}
+                                        self._reply_guard_count[name] = reply_guard_count + 1
+                                        reminder_text = build_reply_reminder(unreplied, is_final=False)
+                                        messages.append({"role": "user", "content": reminder_text})
+                                        log_event(
+                                            "reply_guard_reminder",
+                                            "team",
+                                            {
+                                                **base_log_ctx,
+                                                "round_index": round_index,
+                                                "reminder_count": reply_guard_count + 1,
+                                                "unreplied_count": len(unreplied),
+                                            },
+                                        )
+                                        progress_emit_fn(
+                                            name,
+                                            "回复守卫",
+                                            f"检测到 {len(unreplied)} 条未回复消息 ({reply_guard_count + 1}/{_REPLY_GUARD_MAX_REMINDERS})",
+                                            "注入提醒，继续处理",
+                                        )
+                                        continue
                             # -- end_turn 兜底检查：避免遗漏 inbox 未读 / 未认领 task / todo 未更新 --
                             if response.stop_reason == "end_turn" and end_turn_fallback_used < max_end_turn_fallback:
                                 pending_inbox = self.bus.peek_inbox(name)
@@ -3080,6 +3185,8 @@ class TeammateManager:
                             else:
                                 try:
                                     output = self._dispatch_tool(name, block.name, tool_input)
+                                    if block.name == "send_message":
+                                        self.bus.mark_replied_from_send(name, tool_input.get("to", ""))
                                 except Exception as exc:
                                     status = "error"
                                     tool_error_count += 1
@@ -3195,6 +3302,8 @@ class TeammateManager:
                             incoming_msg_id = msg.get("_msg_id")
                             if incoming_msg_id:
                                 self.bus.set_reply_target(name, incoming_msg_id)
+                                if msg.get("type") != "shutdown_request":
+                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""))
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -5321,7 +5430,7 @@ def main():
                 # Eval-mode fallback: LeadInboxPoller 不可用时，等待活跃 teammate
                 # 完成后再回到 input()，避免 teammate 消息被永久阻塞在 inbox。
                 if not lead_poller:
-                    _eval_wait_max = 300  # 最长等待秒数（5分钟）
+                    _eval_wait_max = 3000  # 最长等待秒数（50分钟）
                     _eval_waited = 0
                     while (TEAM._has_active_teammates() or TASK_MGR.has_pending_tasks()) and _eval_waited < _eval_wait_max:
                         time.sleep(POLL_INTERVAL)
