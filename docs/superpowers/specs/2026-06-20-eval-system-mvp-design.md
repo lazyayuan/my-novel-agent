@@ -54,13 +54,13 @@
 ```
 evals/
   cases/                      # 题库：一题一目录
-    write-ch-011/             # 第一道题：在第10章后续写第11章
+    write-ch-012/             # 第一道题：在第10章后续写第11章
       meta.yaml               # id / version / category / difficulty / timeout_s / 扣分阈值
       task.md                 # 题面：给 lead 的写章指令原话（lead 只能看这个）
       rubric.md               # 阅卷标准：硬性通过项 + 过程质量项（Judge 看的）
       env.yaml                # 环境前提：起点快照来源 / Neo4j dump 路径 / 清理策略
   baselines/
-    write-ch-011/             # 基线快照（现跑一次人工确认后存）
+    write-ch-012/             # 基线快照（现跑一次人工确认后存）
       score.yaml              # 基线分数
       metrics.json            # 基线硬指标（token / 耗时 / 工具调用数 / 缓存命中）
       transcript.for-judge.txt  # 基线判卷用 trace 摘要
@@ -89,11 +89,11 @@ tests/
 - **执行引擎拆 5 个模块**：隔离 / trace 抽取 / 评分器 / Judge / 编排，各自单一职责可单测。
 - **runs/ 按 `<timestamp>-<run_id>` 归档**：每次 run 自包含可回溯。`meta.json` 记 `workflow_rev`（git commit），支持"v0.3→v0.4 改了什么导致退化"的定位。
 - **不碰现有代码**：评测系统纯旁路，靠 `NOVEL_AGENT_TRACE=1` + 环境变量注入隔离参数驱动现有 `s_full.py`。
-- **MVP 只出 1 道题**（`write-ch-011`：续写第 11 章），跑通整个闭环。题库扩展是后续的事。
+- **MVP 只出 1 道题**（`write-ch-012`：续写第 11 章），跑通整个闭环。题库扩展是后续的事。
 
 ## 4. 数据流（一次 run 的 10 步）
 
-以 `python eval_run.py evals/cases/write-ch-011` 为例：
+以 `python eval_run.py evals/cases/write-ch-012` 为例：
 
 1. **解析题面 + 准备隔离环境**（`eval_isolation.py`）
    - 读 `env.yaml`：起点快照来源 = 生产 Neo4j + 当前 `ledgers/` `chapters/` `characters/` `planning/`
@@ -126,7 +126,7 @@ tests/
    - 平均每章调用图谱查询的次数
 
 7. **确定性评分器：基线对比**（`eval_scorers.py`）
-   - 本次指标 vs `baselines/write-ch-011/metrics.json` 逐项对比
+   - 本次指标 vs `baselines/write-ch-012/metrics.json` 逐项对比
    - token / 耗时超标比例 → 扣分
    - 关键步骤缺失检查（MVP 不做 LCS 步骤对齐，用"关键步骤是否存在"替代）
 
@@ -185,10 +185,10 @@ summary: "续写第11章完整落盘，终稿闸门通过；角色状态推进�
 
 **正文质量不进自动评测**——不判、不打分、不归档人工标记。要看正文自行翻 `runs/<run_id>/artifacts/chapters/`，那是归档副产物，不是评测维度。
 
-### 5.2 rubric.md（`write-ch-011` 示例骨架）
+### 5.2 rubric.md（`write-ch-012` 示例骨架）
 
 ```markdown
-# 阅卷标准 — write-ch-011（续写第11章）
+# 阅卷标准 — write-ch-012（续写第11章）
 
 ## 硬性通过项（必须达成，找不到证据 = 不通过；由确定性评分器判，Judge 不重复判）
 - [H1] 生成 chapters/chapter_11.md 且文件非空
@@ -314,9 +314,9 @@ proc.communicate(input=task_input, timeout=timeout_s)
 
 ## 8. MVP 验收标准
 
-1. `python eval_run.py evals/cases/write-ch-011` 能端到端跑通：起隔离环境 → 注入指令 → 收 trace → 判卷 → 出 `score.yaml` + `review.md` → 清理
+1. `python eval_run.py evals/cases/write-ch-012` 能端到端跑通：起隔离环境 → 注入指令 → 收 trace → 判卷 → 出 `score.yaml` + `review.md` → 清理
 2. 跑完后生产 Neo4j 和工作目录无任何残留改动（`git status` 干净，生产图谱节点未变）
-3. 基线快照已建立：`baselines/write-ch-011/` 有 `score.yaml` + `metrics.json` + `transcript.for-judge.txt`
+3. 基线快照已建立：`baselines/write-ch-012/` 有 `score.yaml` + `metrics.json` + `transcript.for-judge.txt`
 4. 确定性评分器 3 个单测通过
 5. Judge 输出符合 schema，evidence 引用 transcript 原文，improvements 三维分类齐全
 6. `runs/<run_id>/` 归档完整，`meta.json` 记录 `workflow_rev`

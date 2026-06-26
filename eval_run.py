@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from eval_isolation import WorktreeIsolation, Neo4jIsolation
-from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge
+from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge, render_for_judge_by_agent
 from eval_scorers import ArtifactScorer, MetricDeltaScorer
 from eval_judge import judge_run
 
@@ -36,13 +36,12 @@ PASS_THRESHOLD = 80
 
 
 def compose_score(artifact_score: int, metric_score: int, metric_skipped: bool, judge_overall: int) -> Dict[str, Any]:
-    """合分（暂定最简）：trial = 0.5*artifact + 0.5*judge_scaled。metric 只记录不进 trial。
+    """合分（暂定最简）：trial = 0.5*artifact + 0.5*judge。metric 只记录不进 trial。
 
     用户明确"分数暂时不重要，先把指标算对并记录"，故 metric_delta 不参与 trial 计算，
     待指标稳定后再接入权重（见 spec §5.2 TODO）。
     """
-    judge_scaled = (judge_overall / 5) * 100
-    trial_score = round(0.5 * artifact_score + 0.5 * judge_scaled)
+    trial_score = round(0.5 * artifact_score + 0.5 * judge_overall)
     return {
         "result": "pass" if trial_score >= PASS_THRESHOLD else "fail",
         "trial_score": trial_score,
@@ -347,6 +346,31 @@ def _format_review(judge_result) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _format_review_new(judge_result: Dict[str, Any]) -> str:
+    """格式化新的 judge 结果（按 agent 分批发放）。"""
+    lines = [
+        "---",
+        f"overall: {judge_result['overall']}",
+        "---",
+        "",
+        "## by_agent",
+    ]
+    for agent, score in judge_result['by_agent'].items():
+        lines.append(f"- {agent}: {score}分")
+    lines.append("")
+    lines.append("## reason")
+    lines.append(judge_result['reason'])
+    lines.append("")
+    lines.append("## evidence")
+    for ev in judge_result['evidence']:
+        lines.append(f"- {ev}")
+    lines.append("")
+    lines.append("## improvements")
+    for imp in judge_result['improvements']:
+        lines.append(f"- {imp}")
+    return "\n".join(lines) + "\n"
+
+
 def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
              worktree_root: Path, judge_model: str, judge_client,
              baseline_metrics: Dict[str, Any],
@@ -391,6 +415,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         session = parse_trace_session(traces_root, session_id)
 
         for_judge_text = render_for_judge(session)
+        for_judge_by_agent = render_for_judge_by_agent(session)
         transcript_jsonl = ""
         session_file = session.find_session_file(traces_root)
         if session_file:
@@ -410,14 +435,14 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         print(f"[eval] [5/7] Judge 评分 (model={judge_model}) ...")
         judge_result = judge_run(
             rubric_text=case["rubric"],
-            for_judge_text=for_judge_text,
+            for_judge_by_agent=for_judge_by_agent,
             model=judge_model,
             client=judge_client,
         )
-        print(f"[eval]   judge.overall={judge_result.overall}  process_quality={judge_result.process_quality}")
+        print(f"[eval]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
 
         print("[eval] [6/7] 合成分数 ...")
-        score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result.overall)
+        score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'])
         score["deterministic"]["artifact_checks"] = art_report.checks
         score["deterministic"]["metric_delta_skip_reason"] = metric_report.skip_reason
         score["metric_delta"] = {
@@ -430,12 +455,12 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
             "by_agent": metric_report.by_agent,
             "deductions": metric_report.deductions,
         }
-        score["judge"]["process_quality"] = judge_result.process_quality
-        score["summary"] = judge_result.reason
+        score["judge"]["by_agent"] = judge_result['by_agent']
+        score["summary"] = judge_result['reason']
 
         print("[eval] [7/7] 归档产物 ...")
         artifact.write_score(score)
-        artifact.write_review(_format_review(judge_result))
+        artifact.write_review(_format_review_new(judge_result))
         workflow_rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True).stdout.strip()
         artifact.write_meta(workflow_rev, started_at, datetime.now().isoformat())
 
@@ -466,15 +491,84 @@ def build_judge_client():
     return Anthropic(**kwargs)
 
 
+def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
+                judge_model: str, judge_client,
+                baseline_metrics: Dict[str, Any],
+                thresholds: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    """从已有 run 目录重跑评分（跳过隔离和被测程序）。"""
+    thresholds = thresholds or DEFAULT_THRESHOLDS
+    case = _load_case(case_dir)
+    chapter_id = case["env"].get("chapter_id", "CH-011")
+
+    artifact = RunArtifact(run_dir=run_dir, case_id=case["meta"].get("id", case_dir.name))
+
+    # 读已有 transcript
+    for_judge_path = run_dir / "transcript.for-judge.txt"
+    if not for_judge_path.exists():
+        raise FileNotFoundError(f"缺少 {for_judge_path}")
+    for_judge_text = for_judge_path.read_text(encoding="utf-8")
+
+    # 找 session（取 traces 最新）
+    session_id = _latest_session_id(traces_root)
+    session = parse_trace_session(traces_root, session_id)
+
+    # 生成按 agent 拆分的 transcript
+    for_judge_by_agent = render_for_judge_by_agent(session)
+
+    print(f"[resume] 题目: {case_dir.name}  章节: {chapter_id}  run: {run_dir.name}")
+    print(f"[resume] session: {session_id}")
+
+    print("[resume] [1/3] 确定性评分 ...")
+    art_report = ArtifactScorer(chapter_id=chapter_id, thresholds=thresholds).score(run_dir / "artifacts")
+    metric_report = MetricDeltaScorer(baseline_metrics=baseline_metrics, thresholds=thresholds).score(
+        session, artifact_complete=art_report.complete
+    )
+    print(f"[resume]   artifact={art_report.score} (complete={art_report.complete})  metric={metric_report.score} (skipped={metric_report.skipped}/{metric_report.skip_reason})")
+
+    print(f"[resume] [2/3] Judge 评分 (model={judge_model}) ...")
+    judge_result = judge_run(
+        rubric_text=case["rubric"],
+        for_judge_by_agent=for_judge_by_agent,
+        model=judge_model,
+        client=judge_client,
+    )
+    print(f"[resume]   judge.overall={judge_result['overall']}  by_agent={judge_result['by_agent']}")
+
+    print("[resume] [3/3] 合成分数 ...")
+    score = compose_score(art_report.score, metric_report.score, metric_report.skipped, judge_result['overall'])
+    score["deterministic"]["artifact_checks"] = art_report.checks
+    score["deterministic"]["metric_delta_skip_reason"] = metric_report.skip_reason
+    score["metric_delta"] = {
+        "score": metric_report.score,
+        "skipped": metric_report.skipped,
+        "skip_reason": metric_report.skip_reason,
+        "session": metric_report.session,
+        "checks": metric_report.checks,
+        "dryrun_check": metric_report.dryrun_check,
+        "by_agent": metric_report.by_agent,
+        "deductions": metric_report.deductions,
+    }
+    score["judge"]["by_agent"] = judge_result['by_agent']
+    score["summary"] = judge_result['reason']
+
+    # 归档（覆盖 score 和 review）
+    artifact.write_score(score)
+    artifact.write_review(_format_review_new(judge_result))
+
+    print(f"[resume] 完成: {score['result'].upper()} (score={score['trial_score']})")
+    return score
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="评测执行引擎")
-    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-011")
+    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-012")
     parser.add_argument("--run-root", default="evals/runs")
     parser.add_argument("--traces-root", default=".traces")
     parser.add_argument("--repo-root", default=".")
     parser.add_argument("--worktree-root", default=".eval-worktrees")
     parser.add_argument("--baselines-root", default="evals/baselines")
     parser.add_argument("--judge-model", default=os.environ.get("MODEL_ID", "claude-haiku-4-5"))
+    parser.add_argument("--resume", metavar="RUN_DIR", help="从已有 run 目录重跑评分（跳过隔离和被测程序）")
     args = parser.parse_args()
 
     case_dir = Path(args.case_dir)
@@ -482,16 +576,29 @@ def main() -> int:
     baseline_metrics = load_baseline(case_id, Path(args.baselines_root))
     client = build_judge_client()
 
-    score = run_case(
-        case_dir=case_dir,
-        run_root=Path(args.run_root),
-        traces_root=Path(args.traces_root),
-        repo_root=Path(args.repo_root),
-        worktree_root=Path(args.worktree_root),
-        judge_model=args.judge_model,
-        judge_client=client,
-        baseline_metrics=baseline_metrics,
-    )
+    if args.resume:
+        run_dir = Path(args.resume)
+        if not run_dir.is_absolute():
+            run_dir = Path(args.run_root) / run_dir
+        score = resume_case(
+            case_dir=case_dir,
+            run_dir=run_dir,
+            traces_root=Path(args.traces_root),
+            judge_model=args.judge_model,
+            judge_client=client,
+            baseline_metrics=baseline_metrics,
+        )
+    else:
+        score = run_case(
+            case_dir=case_dir,
+            run_root=Path(args.run_root),
+            traces_root=Path(args.traces_root),
+            repo_root=Path(args.repo_root),
+            worktree_root=Path(args.worktree_root),
+            judge_model=args.judge_model,
+            judge_client=client,
+            baseline_metrics=baseline_metrics,
+        )
     print(json.dumps(score, ensure_ascii=False, indent=2))
     return 0 if score["result"] == "pass" else 1
 

@@ -298,7 +298,7 @@ def _render_message(msg: Dict[str, Any]) -> List[str]:
                 out.append(f"[tool_call] {_summarize_tool_input(name, inp)}")
         elif role == "user":
             if btype == "tool_result":
-                out.append(_render_tool_result(block))
+                continue  # 跳过 tool_result
             elif btype == "text":
                 txt = block.get("text", "")
                 if txt:
@@ -363,3 +363,50 @@ def render_for_judge(session: TraceSession) -> str:
             lines.append(_render_response(req.response))
         lines.append("")
     return "\n".join(lines)
+
+
+def render_for_judge_by_agent(session: TraceSession) -> Dict[str, str]:
+    """按 agent 拆分 transcript，返回 {agent_name: transcript_text}。"""
+    # 按 agent 分组请求
+    requests_by_agent: Dict[str, List[TraceRequest]] = {}
+    for req in session.requests:
+        agent = req.agent or "_unknown"
+        if agent not in requests_by_agent:
+            requests_by_agent[agent] = []
+        requests_by_agent[agent].append(req)
+
+    result: Dict[str, str] = {}
+    for agent, requests in requests_by_agent.items():
+        lines = [f"# Agent: {agent} (session={session.session_id})", ""]
+        # 统计该 agent 的基本信息
+        total_tool_calls = sum(req.response.tool_use_blocks if req.response else 0 for req in requests)
+        total_errors = 0
+        for req in requests:
+            for msg in req.messages:
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error", False):
+                            total_errors += 1
+        lines.append(f"## Overview")
+        lines.append(f"- {len(requests)} requests, {total_tool_calls} tool_calls, {total_errors} errors")
+        lines.append("")
+
+        # 渲染该 agent 的所有请求
+        cursor: Dict[str, int] = {}
+        for idx, req in enumerate(requests, 1):
+            lines.append(f"## Request {idx} (req_id={req.request_id})")
+            start = cursor.get(agent, 0)
+            if len(req.messages) < start:
+                start = 0
+            new_msgs = req.messages[start:]
+            cursor[agent] = len(req.messages)
+            for msg in new_msgs:
+                lines.extend(_render_message(msg))
+            if req.response is not None:
+                lines.append(_render_response(req.response))
+            lines.append("")
+
+        result[agent] = "\n".join(lines)
+
+    return result

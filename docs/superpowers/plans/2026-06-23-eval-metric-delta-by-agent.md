@@ -1142,7 +1142,7 @@ class TestRunCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_root = Path(tmp) / "runs"
             case_dir = Path(tmp) / "case"; case_dir.mkdir()
-            (case_dir / "meta.yaml").write_text("id: write-ch-011\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "meta.yaml").write_text("id: write-ch-012\ntimeout_s: 60\n", encoding="utf-8")
             (case_dir / "task.md").write_text("写第11章", encoding="utf-8")
             (case_dir / "rubric.md").write_text("rubric", encoding="utf-8")
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")

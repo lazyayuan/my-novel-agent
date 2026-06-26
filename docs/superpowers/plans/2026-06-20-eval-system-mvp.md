@@ -16,10 +16,10 @@
 
 | 文件 | 职责 | 创建/修改 |
 |---|---|---|
-| `evals/cases/write-ch-011/meta.yaml` | 题目身份 + 扣分阈值 + 超时 | 创建 |
-| `evals/cases/write-ch-011/task.md` | 题面（给 lead 的写章指令） | 创建 |
-| `evals/cases/write-ch-011/rubric.md` | 阅卷标准（Judge 看） | 创建 |
-| `evals/cases/write-ch-011/env.yaml` | 环境前提（快照来源/清理策略） | 创建 |
+| `evals/cases/write-ch-012/meta.yaml` | 题目身份 + 扣分阈值 + 超时 | 创建 |
+| `evals/cases/write-ch-012/task.md` | 题面（给 lead 的写章指令） | 创建 |
+| `evals/cases/write-ch-012/rubric.md` | 阅卷标准（Judge 看） | 创建 |
+| `evals/cases/write-ch-012/env.yaml` | 环境前提（快照来源/清理策略） | 创建 |
 | `eval_trace.py` | 从 `.traces/` 抽 session + 生成 for-judge 摘要 | 创建 |
 | `eval_scorers.py` | 三类确定性评分器 | 创建 |
 | `eval_isolation.py` | Neo4j dump+临时实例 + worktree + 文件复制 | 创建 |
@@ -1928,7 +1928,7 @@ class TestRunArtifactPaths(unittest.TestCase):
     def test_run_artifact_creates_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "20260620-120000-abc123"
-            artifact = RunArtifact(run_dir=run_dir, case_id="write-ch-011")
+            artifact = RunArtifact(run_dir=run_dir, case_id="write-ch-012")
             artifact.ensure_dirs()
             self.assertTrue(run_dir.exists())
             self.assertTrue((run_dir / "artifacts").exists())
@@ -2125,7 +2125,7 @@ class TestRunCase(unittest.TestCase):
             run_root = Path(tmp) / "runs"
             case_dir = Path(tmp) / "case"
             case_dir.mkdir()
-            (case_dir / "meta.yaml").write_text("id: write-ch-011\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "meta.yaml").write_text("id: write-ch-012\ntimeout_s: 60\n", encoding="utf-8")
             (case_dir / "task.md").write_text("写第11章", encoding="utf-8")
             (case_dir / "rubric.md").write_text("rubric", encoding="utf-8")
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
@@ -2393,9 +2393,9 @@ class TestMainCLI(unittest.TestCase):
         mock_run.return_value = {"result": "pass", "trial_score": 90}
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            case_dir = tmp / "cases" / "write-ch-011"
+            case_dir = tmp / "cases" / "write-ch-012"
             case_dir.mkdir(parents=True)
-            (case_dir / "meta.yaml").write_text("id: write-ch-011\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "meta.yaml").write_text("id: write-ch-012\ntimeout_s: 60\n", encoding="utf-8")
             (case_dir / "task.md").write_text("t", encoding="utf-8")
             (case_dir / "rubric.md").write_text("r", encoding="utf-8")
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
@@ -2449,7 +2449,7 @@ def build_judge_client():
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="评测执行引擎")
-    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-011")
+    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-012")
     parser.add_argument("--run-root", default="evals/runs")
     parser.add_argument("--traces-root", default=".traces")
     parser.add_argument("--repo-root", default=".")
@@ -2496,19 +2496,19 @@ git commit -m "feat(eval): CLI 入口与基线加载"
 
 ---
 
-## Task 14: 题库 — write-ch-011 四个文件
+## Task 14: 题库 — write-ch-012 四个文件
 
 **Files:**
-- Create: `evals/cases/write-ch-011/meta.yaml`
-- Create: `evals/cases/write-ch-011/task.md`
-- Create: `evals/cases/write-ch-011/rubric.md`
-- Create: `evals/cases/write-ch-011/env.yaml`
+- Create: `evals/cases/write-ch-012/meta.yaml`
+- Create: `evals/cases/write-ch-012/task.md`
+- Create: `evals/cases/write-ch-012/rubric.md`
+- Create: `evals/cases/write-ch-012/env.yaml`
 
 - [ ] **Step 1: 创建 meta.yaml**
 
 ```yaml
-# evals/cases/write-ch-011/meta.yaml
-id: write-ch-011
+# evals/cases/write-ch-012/meta.yaml
+id: write-ch-012
 version: 1
 category: end-to-end
 difficulty: medium
@@ -2531,15 +2531,15 @@ thresholds:
 - [ ] **Step 2: 创建 task.md**
 
 ```markdown
-<!-- evals/cases/write-ch-011/task.md -->
+<!-- evals/cases/write-ch-012/task.md -->
 请续写第 11 章。基于当前已有的大纲、角色卡、图谱与三账本状态，推进主线剧情。完成后走终稿闸门落盘。
 ```
 
 - [ ] **Step 3: 创建 rubric.md**
 
 ```markdown
-<!-- evals/cases/write-ch-011/rubric.md -->
-# 阅卷标准 — write-ch-011（续写第11章）
+<!-- evals/cases/write-ch-012/rubric.md -->
+# 阅卷标准 — write-ch-012（续写第11章）
 
 ## 硬性通过项（由确定性评分器判，Judge 不重复判）
 - [H1] 生成 chapters/chapter_11.md 且文件非空
@@ -2563,7 +2563,7 @@ thresholds:
 - [ ] **Step 4: 创建 env.yaml**
 
 ```yaml
-# evals/cases/write-ch-011/env.yaml
+# evals/cases/write-ch-012/env.yaml
 chapter_id: CH-011
 snapshot_source: production
 neo4j_database: neo4j
@@ -2573,8 +2573,8 @@ cleanup: teardown
 - [ ] **Step 5: 提交**
 
 ```bash
-git add evals/cases/write-ch-011/
-git commit -m "feat(eval): write-ch-011 题库四文件"
+git add evals/cases/write-ch-012/
+git commit -m "feat(eval): write-ch-012 题库四文件"
 ```
 
 ---
@@ -2582,8 +2582,8 @@ git commit -m "feat(eval): write-ch-011 题库四文件"
 ## Task 15: 端到端手动验证 + 建立基线
 
 **Files:**
-- Create: `evals/baselines/write-ch-011/metrics.json`（手动跑一次后生成）
-- Create: `evals/baselines/write-ch-011/required_steps.json`（手动确认后生成）
+- Create: `evals/baselines/write-ch-012/metrics.json`（手动跑一次后生成）
+- Create: `evals/baselines/write-ch-012/required_steps.json`（手动确认后生成）
 
 > **此任务为手动验证，无自动化测试。** 目标：跑通整个闭环、确认隔离无残留、建立基线快照。这对应 spec §8 验收标准。
 
@@ -2601,7 +2601,7 @@ Expected: `s_full.py` 能从 stdin 读到指令并开始执行。若 prompt_tool
 
 - [ ] **Step 3: 跑一次端到端评测**
 
-Run: `$env:NOVEL_AGENT_TRACE='1'; python eval_run.py evals/cases/write-ch-011 --judge-model claude-haiku-4-5`
+Run: `$env:NOVEL_AGENT_TRACE='1'; python eval_run.py evals/cases/write-ch-012 --judge-model claude-haiku-4-5`
 Expected: 
 - `evals/runs/<timestamp>-<id>/` 下生成 `score.yaml` + `review.md` + `meta.json` + `transcript.jsonl` + `transcript.for-judge.txt` + `artifacts/`
 - 控制台输出 score JSON，`result` 为 pass 或 fail
@@ -2628,11 +2628,11 @@ Expected: 生产图谱无本次评测产生的改动。
 
 ```powershell
 $runDir = "evals\runs\<run_id>"
-Copy-Item "$runDir\score.yaml" "evals\baselines\write-ch-011\score.yaml"
+Copy-Item "$runDir\score.yaml" "evals\baselines\write-ch-012\score.yaml"
 # 从 transcript 聚合的指标写入 metrics.json（可从 score.yaml 的 deterministic 推算，或单独聚合）
 ```
 
-创建 `evals/baselines/write-ch-011/metrics.json`：
+创建 `evals/baselines/write-ch-012/metrics.json`：
 
 ```json
 {
@@ -2643,7 +2643,7 @@ Copy-Item "$runDir\score.yaml" "evals\baselines\write-ch-011\score.yaml"
 }
 ```
 
-创建 `evals/baselines/write-ch-011/required_steps.json`：
+创建 `evals/baselines/write-ch-012/required_steps.json`：
 
 ```json
 ["task_create"]
@@ -2654,8 +2654,8 @@ Copy-Item "$runDir\score.yaml" "evals\baselines\write-ch-011\score.yaml"
 - [ ] **Step 6: 提交基线**
 
 ```bash
-git add evals/baselines/write-ch-011/
-git commit -m "chore(eval): 建立 write-ch-011 基线快照"
+git add evals/baselines/write-ch-012/
+git commit -m "chore(eval): 建立 write-ch-012 基线快照"
 ```
 
 - [ ] **Step 7: 跑全量单测确认无回归**
