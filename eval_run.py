@@ -502,12 +502,6 @@ def resume_case(case_dir: Path, run_dir: Path, traces_root: Path,
 
     artifact = RunArtifact(run_dir=run_dir, case_id=case["meta"].get("id", case_dir.name))
 
-    # 读已有 transcript
-    for_judge_path = run_dir / "transcript.for-judge.txt"
-    if not for_judge_path.exists():
-        raise FileNotFoundError(f"缺少 {for_judge_path}")
-    for_judge_text = for_judge_path.read_text(encoding="utf-8")
-
     # 找 session（取 traces 最新）
     session_id = _latest_session_id(traces_root)
     session = parse_trace_session(traces_root, session_id)
