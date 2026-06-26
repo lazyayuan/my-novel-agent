@@ -1188,14 +1188,6 @@ function renderLedgerTab(p) {
       html += renderOtherFields(action);
     }
 
-    // Graph refs
-    if (action.graph_refs && action.graph_refs.length) {
-      html += `<div class="diff-field">
-        <div class="diff-field-name">graph_refs</div>
-        <div class="tag-list">${action.graph_refs.map(r => `<span class="tag-item blue">${esc(r)}</span>`).join('')}</div>
-      </div>`;
-    }
-
     // Linked
     if (action.linked) {
       if (action.linked.characters && action.linked.characters.length) {
@@ -1298,7 +1290,7 @@ function renderOldNewDiff(old, newFields) {
 
 function renderNewFields(action) {
   let html = '';
-  const skipFields = new Set(['op', 'id', 'graph_refs', 'linked', 'exposure_policy', 'usage', 'taboo', 'old', 'new', 'ledger']);
+  const skipFields = new Set(['op', 'id', 'linked', 'exposure_policy', 'usage', 'taboo', 'old', 'new', 'ledger']);
   for (const [key, val] of Object.entries(action)) {
     if (skipFields.has(key)) continue;
     html += `<div class="diff-field">
@@ -1311,7 +1303,7 @@ function renderNewFields(action) {
 
 function renderAddFields(action) {
   let html = '';
-  const skipFields = new Set(['op', 'id', 'graph_refs', 'linked', 'exposure_policy', 'usage', 'taboo', 'ledger']);
+  const skipFields = new Set(['op', 'id', 'linked', 'exposure_policy', 'usage', 'taboo', 'ledger']);
   for (const [key, val] of Object.entries(action)) {
     if (skipFields.has(key)) continue;
     html += `<div class="diff-field">
@@ -1325,7 +1317,7 @@ function renderAddFields(action) {
 function renderOtherFields(action) {
   // Generic fallback for non-update/non-add ops (archive, transform, etc.)
   let html = '';
-  const skipFields = new Set(['op', 'id', 'graph_refs', 'linked', 'exposure_policy', 'usage', 'taboo', 'ledger']);
+  const skipFields = new Set(['op', 'id', 'linked', 'exposure_policy', 'usage', 'taboo', 'ledger']);
   for (const [key, val] of Object.entries(action)) {
     if (skipFields.has(key)) continue;
     html += `<div class="diff-field">

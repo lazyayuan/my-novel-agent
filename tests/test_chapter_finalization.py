@@ -50,7 +50,6 @@ class ChapterFinalizationTests(unittest.TestCase):
             "op": "add",
             "ledger": "desire",
             "title": "New Desire",
-            "graph_refs": ["event:evt_002_001"],
             "note": "A new pull is created.",
         }
 

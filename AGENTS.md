@@ -124,7 +124,7 @@ python s_full.py
 - state：`active` / `locked` / `archived`
 - ID 前缀：`DES-*` / `COST-*` / `INFO-*`
 - chapter ID：`CH-###`
-- front matter 必填：`id`、`created_chapter`、`last_touched_chapter`、`graph_refs`、`linked`、`exposure_policy`
+- front matter 必填：`id`、`created_chapter`、`last_touched_chapter`、`linked`、`exposure_policy`
 - 读/预检/写入口：`get_ledger_brief(...)` / `validate_ledger_updates(...)` / `update_ledgers(...)`
 - 不要绕过工具路径直接改账本文件实现“新账本变更”。
 

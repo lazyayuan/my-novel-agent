@@ -38,7 +38,7 @@ class NovelWorkspaceManagerTests(unittest.TestCase):
         self.write("planning/outlines/global.md", "# Global")
         self.write("planning/finalizations/CH-001/finalization.json", '{"chapter_id":"CH-001"}')
         self.write("characters/base/alice.md", "---\nid: alice\nname: Alice\n---\n")
-        self.write("ledgers/desire/active/DES-001.md", "---\nid: DES-001\ncreated_chapter: CH-001\nlast_touched_chapter: CH-001\ngraph_refs: []\nlinked: {}\nexposure_policy:\n  can_use: true\n  can_reveal: true\n  can_intensify: true\n  can_transform: true\n---\n# Desire\n")
+        self.write("ledgers/desire/active/DES-001.md", "---\nid: DES-001\ncreated_chapter: CH-001\nlast_touched_chapter: CH-001\nlinked: {}\nexposure_policy:\n  can_use: true\n  can_reveal: true\n  can_intensify: true\n  can_transform: true\n---\n# Desire\n")
         self.write(".tasks/task_1.json", '{"id":1}')
         self.write(".team/config.json", '{"team_name":"default","members":[]}')
 

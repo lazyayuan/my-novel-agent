@@ -27,7 +27,7 @@ ARCHIVE_ALLOWED = {
 }
 WEAK_COST_REASON_HINTS = ("不安", "以后", "可能", "暂时", "感觉", "也许", "似乎", "未来")
 CHAPTER_RE = re.compile(r"^CH-(\d+)$")
-UPDATABLE_LEDGER_FIELDS = {"title", "note", "graph_refs", "linked", "exposure_policy", "usage", "taboo"}
+UPDATABLE_LEDGER_FIELDS = {"title", "note", "linked", "exposure_policy", "usage", "taboo"}
 SECTION_HEADINGS = {
     "操盘备注": "note",
     "可用方式": "usage",
@@ -132,7 +132,7 @@ def parse_body_sections(body_text: str) -> Tuple[str, str, List[str], List[str],
 
 
 def validate_front_matter(front_matter: Dict[str, Any], ledger_type: str) -> None:
-    required = {"id", "created_chapter", "last_touched_chapter", "graph_refs", "linked", "exposure_policy"}
+    required = {"id", "created_chapter", "last_touched_chapter", "linked", "exposure_policy"}
     missing = sorted(required - set(front_matter.keys()))
     if missing:
         raise ValueError(f"Ledger is missing front matter fields: {', '.join(missing)}")
@@ -142,8 +142,6 @@ def validate_front_matter(front_matter: Dict[str, Any], ledger_type: str) -> Non
     ledger_id = str(front_matter["id"])
     if not ledger_id.startswith(f"{expected}-"):
         raise ValueError(f"Ledger id {ledger_id} does not match ledger type {ledger_type}")
-    if not isinstance(front_matter["graph_refs"], list):
-        raise ValueError("graph_refs must be a list")
     if not isinstance(front_matter["linked"], dict):
         raise ValueError("linked must be an object")
     policy = front_matter["exposure_policy"]
@@ -301,7 +299,6 @@ def format_brief_item(record: LedgerRecord, current_chapter: str) -> List[str]:
     policy = ", ".join(
         f"{key}={str(value).lower()}" for key, value in merge_exposure_policy(record.front_matter.get("exposure_policy")).items()
     )
-    graph_refs = ", ".join(str(ref) for ref in record.front_matter.get("graph_refs", [])) or "-"
     lines = [
         f"- {record.ledger_id}｜{record.title}",
         f"  - use: {usage}",
@@ -310,7 +307,6 @@ def format_brief_item(record: LedgerRecord, current_chapter: str) -> List[str]:
         f"  - exposure_policy: {policy}",
         f"  - age: {age} chapters",
         f"  - idle: {idle} chapters",
-        f"  - graph_refs: {graph_refs}",
     ]
     return lines
 
@@ -393,8 +389,6 @@ def apply_optional_updates(record: LedgerRecord, action: Dict[str, Any]) -> None
         record.title = str(action["title"])
     if "note" in action and action["note"] is not None:
         record.note = str(action["note"])
-    if "graph_refs" in action and action["graph_refs"] is not None:
-        record.front_matter["graph_refs"] = list(action["graph_refs"])
     if "linked" in action and action["linked"] is not None:
         record.front_matter["linked"] = dict(action["linked"])
     if "exposure_policy" in action and action["exposure_policy"] is not None:
@@ -412,7 +406,6 @@ def _check_ledger_conflict(existing: LedgerRecord, old: Dict[str, Any], index: i
     disk_values = {
         "title": existing.title,
         "note": existing.note,
-        "graph_refs": list(existing.front_matter.get("graph_refs", [])),
         "linked": dict(existing.front_matter.get("linked", {})),
         "exposure_policy": merge_exposure_policy(existing.front_matter.get("exposure_policy")),
         "usage": list(existing.usage),
@@ -438,13 +431,11 @@ def validate_action(action: Dict[str, Any], index: int) -> None:
 
 
 def validate_add_action(action: Dict[str, Any], index: int) -> None:
-    for field in ("ledger", "title", "graph_refs", "note"):
+    for field in ("ledger", "title", "note"):
         if not action.get(field):
             raise ValueError(f"Action {index} add is missing required field: {field}")
     if action["ledger"] not in LEDGER_TYPES:
         raise ValueError(f"Action {index} add has unknown ledger type: {action['ledger']}")
-    if not isinstance(action["graph_refs"], list):
-        raise ValueError(f"Action {index} add graph_refs must be a list")
 
 
 def validate_non_add_action(action: Dict[str, Any], index: int) -> str:
@@ -526,7 +517,6 @@ def _plan_ledger_updates(root: Path, chapter_id: str, actions: List[Dict[str, An
                     "id": next_id,
                     "created_chapter": chapter_id,
                     "last_touched_chapter": chapter_id,
-                    "graph_refs": list(action["graph_refs"]),
                     "linked": dict(action.get("linked") or {}),
                     "exposure_policy": merge_exposure_policy(action.get("exposure_policy")),
                 },

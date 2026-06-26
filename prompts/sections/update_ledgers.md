@@ -33,7 +33,6 @@
   "op": "add",
   "ledger": "desire",
   "title": "读者想知道苏晚晴为何回避旧事",
-  "graph_refs": ["EVT-002-03", "TRUTH-002-01"],
   "note": "CH-002：她主动截断旧事话题，把情绪压回体面，形成新的追问。",
   "linked": {"characters": ["char_su_wanqing"], "events": ["EVT-002-03"]},
   "exposure_policy": {
@@ -55,19 +54,17 @@
   "id": "DES-001",
   "old": {
     "title": "读者想知道苏晚晴为何回避旧事",
-    "note": "CH-001：她在电梯口主动截断话题，留下未解释的回避。",
-    "graph_refs": ["EVT-001-02"]
+    "note": "CH-001：她在电梯口主动截断话题，留下未解释的回避。"
   },
   "new": {
-    "note": "CH-002：林暮晨主动走回咖啡店，但仍未说出真正道歉，使重逢欲望从偶遇转为主动靠近。",
-    "graph_refs": ["EVT-002-02"]
+    "note": "CH-002：林暮晨主动走回咖啡店，但仍未说出真正道歉，使重逢欲望从偶遇转为主动靠近。"
   }
 }
 ```
 
-`old` 必须包含 `new` 中要修改的那些字段的**当前磁盘值**。生成 update action 前，先通过 `get_ledger_brief(current_chapter=...)` 或 `read_file` 读取 `ledgers/<type>/<state>/<ID>.md` 的实际内容，把当前 `title`、`note`、`graph_refs`、`linked`、`exposure_policy`、`usage`、`taboo` 等字段填入 `old`。`new` 只包含本次要改的字段，未提及的字段保留原值。落盘时系统逐字段比对 `old` 与磁盘当前值，若不一致则拒绝并报告冲突。
+`old` 必须包含 `new` 中要修改的那些字段的**当前磁盘值**。生成 update action 前，先通过 `get_ledger_brief(current_chapter=...)` 或 `read_file` 读取 `ledgers/<type>/<state>/<ID>.md` 的实际内容，把当前 `title`、`note`、`linked`、`exposure_policy`、`usage`、`taboo` 等字段填入 `old`。`new` 只包含本次要改的字段，未提及的字段保留原值。落盘时系统逐字段比对 `old` 与磁盘当前值，若不一致则拒绝并报告冲突。
 
-可用字段：`title`、`note`、`graph_refs`、`linked`、`exposure_policy`、`usage`、`taboo`。不需要在 `old` 中放入 `new` 未修改的字段，但放入可以增强冲突检测范围。
+可用字段：`title`、`note`、`linked`、`exposure_policy`、`usage`、`taboo`。不需要在 `old` 中放入 `new` 未修改的字段，但放入可以增强冲突检测范围。
 
 归档账本：
 
@@ -104,7 +101,7 @@
 
 章节事实：林暮晨决定明天再去晚晴咖啡，但他为此推掉重要客户会面。
 
-假设 `get_ledger_brief` 返回 DES-001 当前值：`title=”读者想知道苏晚晴为何回避旧事”`、`note=”CH-001：她在电梯口主动截断话题，留下未解释的回避。”`、`graph_refs=[“EVT-001-02”]`。
+假设 `get_ledger_brief` 返回 DES-001 当前值：`title=”读者想知道苏晚晴为何回避旧事”`、`note=”CH-001：她在电梯口主动截断话题，留下未解释的回避。”`。
 
 草案 actions：
 
@@ -115,23 +112,20 @@
     “id”: “DES-001”,
     “old”: {
       “title”: “读者想知道苏晚晴为何回避旧事”,
-      “note”: “CH-001：她在电梯口主动截断话题，留下未解释的回避。”,
-      “graph_refs”: [“EVT-001-02”]
+      “note”: “CH-001：她在电梯口主动截断话题，留下未解释的回避。”
     },
     “new”: {
-      “note”: “CH-002：林暮晨从被动重逢转为主动靠近，读者期待从”会不会再见”升级为”他如何开口”。”,
-      “graph_refs”: [“EVT-002-04”]
+      “note”: “CH-002：林暮晨从被动重逢转为主动靠近，读者期待从”会不会再见”升级为”他如何开口”。”
     }
   },
   {
-    "op": "add",
-    "ledger": "cost",
-    "title": "主动靠近苏晚晴导致工作机会受损",
-    "graph_refs": ["EVT-002-05"],
-    "note": "CH-002：他推掉客户会面换取再次见面的可能，形成现实层面的代价。",
-    "linked": {"characters": ["char_lin_muchen"], "events": ["EVT-002-05"]},
-    "usage": ["后续可让主管追责，迫使他在事业和旧情之间选择。"],
-    "taboo": ["不要让客户损失在下一章无代价消失。"]
+    “op”: “add”,
+    “ledger”: “cost”,
+    “title”: “主动靠近苏晚晴导致工作机会受损”,
+    “note”: “CH-002：他推掉客户会面换取再次见面的可能，形成现实层面的代价。”,
+    “linked”: {“characters”: [“char_lin_muchen”], “events”: [“EVT-002-05”]},
+    “usage”: [“后续可让主管追责，迫使他在事业和旧情之间选择。”],
+    “taboo”: [“不要让客户损失在下一章无代价消失。”]
   }
 ]
 ```
@@ -154,7 +148,6 @@
     "op": "add",
     "ledger": "info_gap",
     "title": "沈听雨回到这座城市的真实目的",
-    "graph_refs": ["EVT-002-06", "char_shen_tingyu"],
     "note": "CH-002：身份揭示后，新的悬念转向她为何回来以及是否主动接近林暮晨。",
     "linked": {"characters": ["char_shen_tingyu"], "events": ["EVT-002-06"]},
     "exposure_policy": {

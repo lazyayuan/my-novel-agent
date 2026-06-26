@@ -68,7 +68,7 @@ class TrialIsolationTests(unittest.TestCase):
         des001 = desire_dir / "DES-001.md"
         original_content = (
             "---\nid: DES-001\ncreated_chapter: CH-001\n"
-            "last_touched_chapter: CH-001\ngraph_refs: [EVT-001-01]\n"
+            "last_touched_chapter: CH-001\n"
             "linked: {}\nexposure_policy: "
             "{can_use: true, can_reveal: false, can_intensify: true, can_transform: true}\n---\n\n"
             "# 测试账本\n\nCH-001：测试 note。\n"
@@ -262,7 +262,7 @@ class TrialLedgerRealApply(unittest.TestCase):
         self.des001 = desire_dir / "DES-001.md"
         self.des001.write_text(
             "---\nid: DES-001\ncreated_chapter: CH-001\n"
-            "last_touched_chapter: CH-001\ngraph_refs: [EVT-001-01]\n"
+            "last_touched_chapter: CH-001\n"
             "linked: {}\nexposure_policy: "
             "{can_use: true, can_reveal: false, can_intensify: true, can_transform: true}\n---\n\n"
             "# 旧标题\n\n## 操盘备注\nCH-001：旧 note。\n",
@@ -282,8 +282,8 @@ class TrialLedgerRealApply(unittest.TestCase):
             actions=[{
                 "op": "update",
                 "id": "DES-001",
-                "old": {"title": "旧标题", "note": "CH-001：旧 note。", "graph_refs": ["EVT-001-01"]},
-                "new": {"note": "CH-002：新 note。", "graph_refs": ["EVT-002-01"]},
+                "old": {"title": "旧标题", "note": "CH-001：旧 note。"},
+                "new": {"note": "CH-002：新 note。"},
             }],
         )
         self.assertTrue(result["ok"], f"errors: {result.get('errors')}")

@@ -1924,7 +1924,7 @@ def auto_compact(messages: list) -> list:
                 "- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n"
                 "- Do not turn unknown graph evidence into facts.\n"
                 "- Do not invent node IDs, ledger IDs, chapter IDs, scene IDs, or timeline facts.\n"
-                "- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, graph_refs, warnings.\n"
+                "- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, warnings.\n"
                 "- For outline and character-card facts, include only what affects the current work.\n"
                 "- Prefer current authoritative story sources over old assistant narration.\n"
                 "- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n"

@@ -23,7 +23,6 @@ class NovelLedgerTests(unittest.TestCase):
                     "op": "add",
                     "ledger": ledger_type,
                     "title": title,
-                    "graph_refs": [f"{ledger_type}:{title.lower().replace(' ', '_')}"],
                     "note": f"seed {title}",
                     "usage": [f"use {title}"],
                     "taboo": [f"taboo {title}"],
@@ -121,8 +120,8 @@ class NovelLedgerTests(unittest.TestCase):
             self.root,
             "CH-001",
             [
-                {"op": "add", "ledger": "desire", "title": "Valid", "graph_refs": ["desire:valid"], "note": "seed"},
-                {"op": "add", "ledger": "desire", "title": "Invalid", "graph_refs": ["desire:invalid"]},
+                {"op": "add", "ledger": "desire", "title": "Valid", "note": "seed"},
+                {"op": "add", "ledger": "desire", "title": "Invalid"},
             ],
         )
         self.assertFalse(result["ok"])
@@ -133,7 +132,7 @@ class NovelLedgerTests(unittest.TestCase):
         result = validate_ledger_updates(
             self.root,
             "CH-001",
-            [{"op": "add", "ledger": "desire", "title": "Preview", "graph_refs": ["event:preview"], "note": "preview only"}],
+            [{"op": "add", "ledger": "desire", "title": "Preview", "note": "preview only"}],
         )
 
         self.assertTrue(result["ok"], result)
@@ -143,8 +142,8 @@ class NovelLedgerTests(unittest.TestCase):
 
     def test_validate_ledger_updates_matches_update_validation_errors(self):
         actions = [
-            {"op": "add", "ledger": "desire", "title": "Valid", "graph_refs": ["desire:valid"], "note": "seed"},
-            {"op": "add", "ledger": "desire", "title": "Invalid", "graph_refs": ["desire:invalid"]},
+            {"op": "add", "ledger": "desire", "title": "Valid", "note": "seed"},
+            {"op": "add", "ledger": "desire", "title": "Invalid"},
         ]
 
         preview = validate_ledger_updates(self.root, "CH-001", actions)
