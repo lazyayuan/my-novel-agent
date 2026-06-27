@@ -2592,6 +2592,10 @@ class TeammateManager:
                 pass  # 播报失败不影响正常流程
             return str(result)
         if tool_name == "send_message":
+            recipient = tool_input.get("to", "")
+            valid_recipients = set(self.member_names()) | {"lead_agent"}
+            if recipient not in valid_recipients:
+                return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
             extra = {}
             reply_to = self.bus.get_reply_target(name)
             if reply_to:
@@ -3568,6 +3572,18 @@ def _handle_read_inbox() -> str:
     return json.dumps({"messages": []}, indent=2, ensure_ascii=False)
 
 
+def _lead_send_message(kw: dict) -> str:
+    """lead send_message with recipient validation."""
+    recipient = kw.get("to", "")
+    valid_recipients = set(TEAM.member_names()) | {"lead_agent"}
+    if recipient not in valid_recipients:
+        return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
+    if kw.get("blocking"):
+        return json.dumps(BUS.send_blocking("lead_agent", kw["to"], kw["content"], 360), ensure_ascii=False)
+    else:
+        return BUS.send("lead_agent", kw["to"], kw["content"], kw.get("msg_type", "message"))
+
+
 def _task_create_with_guard(**kw):
     """task_create with chapter_id finalization guard."""
     chapter_id = kw.get("chapter_id", "")
@@ -3624,11 +3640,7 @@ TOOL_HANDLERS = {
     "task_list":        lambda **kw: TASK_MGR.list_all(),
     "spawn_teammate":   lambda **kw: TEAM.spawn(kw["name"], kw["role"], kw["prompt"]),
     "list_teammates":   lambda **kw: TEAM.list_all(),
-    "send_message":     lambda **kw: (
-        json.dumps(BUS.send_blocking("lead_agent", kw["to"], kw["content"], 360), ensure_ascii=False)
-        if kw.get("blocking")
-        else BUS.send("lead_agent", kw["to"], kw["content"], kw.get("msg_type", "message"))
-    ),
+    "send_message":     lambda **kw: _lead_send_message(kw),
     "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
