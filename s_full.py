@@ -976,8 +976,8 @@ def normalize_chapter_path(path_str: str) -> str:
     非章节路径保持不变。
     """
     p = Path(path_str)
-    # 只处理 chapters/ 目录下的文件
-    if p.parent.name != 'chapters':
+    # 只处理顶层 chapters/ 目录下的文件，排除 planning/outlines/chapters/ 等嵌套路径
+    if len(p.parts) < 2 or p.parts[0] != 'chapters':
         return path_str
     m = _CH_PREFIX_RE.match(p.name)
     if not m:
