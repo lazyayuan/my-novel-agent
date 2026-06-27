@@ -5194,13 +5194,16 @@ def run_finalize_apply_all() -> str:
     for domain in ("ledger", "cards", "graph"):
         r = FINALIZATION.apply_all(domain, ledger_apply=ledger_apply, card_apply=card_apply, graph_apply=apply_graph_actions)
         results[domain] = r
-    FINALIZATION.clear_all()
+    all_ok = all(r["ok"] for r in results.values())
+    if all_ok:
+        FINALIZATION.clear_all()
     log_event("finalize_apply_all", "chapter_finalization", {
         "chapter_id": chapter_id,
+        "all_ok": all_ok,
         "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": len(v.get("errors", []))} for k, v in results.items()},
     })
     return json.dumps({
-        "ok": all(r["ok"] for r in results.values()),
+        "ok": all_ok,
         "chapter_id": chapter_id,
         "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": v.get("errors", [])} for k, v in results.items()},
     }, ensure_ascii=False, indent=2)
