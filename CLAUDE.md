@@ -61,6 +61,21 @@ $env:RUN_LIVE_SMOKE='1'; python -m unittest tests.test_novel_graph.Neo4jLiveSmok
 - Neo4j：`NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD` / `NEO4J_DATABASE` / `NEO4J_PROJECT_ID`
 - 可选：`ANTHROPIC_BASE_URL`、`NOVEL_AGENT_LOG`、`NOVEL_AGENT_LOG_MAX_CHARS`、`NOVEL_AGENT_TRACE`
 
+## 运行时日志
+
+`.logs/` 目录包含 agent 运行时的 JSONL 日志，排查 bug 时需优先查看。**注意**：日志文件非常大，不要用 Read 工具全量读取（会填满上下文），应使用 Bash 工具 grep 关键信息：
+
+```powershell
+# 查找错误
+grep -n "error" .logs/20260627/*.jsonl | head -20
+
+# 查找特定 agent 的日志
+grep '"agent":"writer_agent"' .logs/20260627/*.jsonl | tail -10
+
+# 查找 shutdown 原因
+grep "agent_shutdown" .logs/20260627/*.jsonl
+```
+
 ## Trace 可观测性
 
 项目支持完整的请求级追踪，用于诊断缓存命中率问题。
