@@ -114,7 +114,7 @@ POLL_INTERVAL = 5
 IDLE_TIMEOUT = 60
 
 
-VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
+VALID_MSG_TYPES = {"message", "reply", "broadcast", "shutdown_request",
                    "shutdown_response", "plan_approval_response"}
 
 PROMPTS = None
@@ -2528,13 +2528,23 @@ class TeammateManager:
 
     def _claim_task_for_member(self, name: str, task_id: int) -> str:
         task = self.task_mgr.load_task(task_id)
+        # 优先提示状态问题：只有 pending 且无阻塞的任务才能认领
+        status = str(task.get("status") or "").strip().lower()
+        if status != "pending":
+            return (
+                f"Error: Task #{task_id} 当前状态为 '{status}'，"
+                f"只有 pending 状态的任务才能认领"
+            )
+        blocked = task.get("blockedBy") or []
+        if blocked:
+            return f"Error: Task #{task_id} 被依赖任务 {blocked} 阻塞，无法认领"
         if not can_claim_task(name, task):
             owner = str(task.get("owner") or "").strip()
             if owner and owner != name:
-                return f"Error: Task #{task_id} is owned by {owner}"
+                return f"Error: Task #{task_id} 的 owner 是 {owner}，{name} 无法认领"
             if is_fixed_teammate(name):
-                return f"Error: {name} may only claim pending tasks owned by {name}"
-            return f"Error: Task #{task_id} cannot be claimed"
+                return f"Error: {name} 只能认领 owner 为 {name} 的 pending 任务"
+            return f"Error: Task #{task_id} 无法被 {name} 认领"
         return self.task_mgr.claim(task_id, name)
 
     def _task_update_for_member(
@@ -2603,10 +2613,9 @@ class TeammateManager:
                 return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
             extra = {}
             reply_to = self.bus.get_reply_target(name)
-            msg_type = "message"
             if reply_to:
                 extra["reply_to"] = reply_to
-                msg_type = "reply"  # 有 reply_to 时自动标记为 reply 类型
+            msg_type = tool_input.get("msg_type", "message")
             if tool_input.get("blocking"):
                 result = self.bus.send_blocking(
                     name, tool_input["to"], tool_input["content"]
@@ -2674,7 +2683,7 @@ class TeammateManager:
                     self.bus.send(
                         name, sender,
                         build_auto_reply_content(orig_content),
-                        msg_type="reply",
+                        msg_type="message",  # 自动回复使用 message 类型
                         extra={"reply_to": msg_id},
                     )
                 self.bus.clear_unreplied(name)
@@ -3588,10 +3597,9 @@ def _lead_send_message(kw: dict) -> str:
         return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
     extra = {}
     reply_to = BUS.get_reply_target("lead_agent")
-    msg_type = kw.get("msg_type", "message")
     if reply_to:
         extra["reply_to"] = reply_to
-        msg_type = "reply"  # 有 reply_to 时自动标记为 reply 类型
+    msg_type = kw.get("msg_type", "message")
     if kw.get("blocking"):
         return json.dumps(BUS.send_blocking("lead_agent", kw["to"], kw["content"], 360), ensure_ascii=False)
     else:
@@ -3781,7 +3789,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
-         "msg_type": {"type": "string", "description": "消息类型，默认 message。", "enum": list(VALID_MSG_TYPES), "default": "message"},
+         "msg_type": {"type": "string", "description": "消息类型。reply 表示回复（不触发对方退出守卫），message 表示普通消息（要求对方回复）。", "enum": list(VALID_MSG_TYPES), "default": "message"},
          "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead_agent 的收件箱。",
