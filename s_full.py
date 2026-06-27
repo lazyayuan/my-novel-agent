@@ -2162,7 +2162,7 @@ class MessageBus:
         self._reply_lock = threading.Lock()
         self._pending_replies = {}   # msg_id -> threading.Event
         self._reply_results = {}     # msg_id -> reply_msg dict
-        self._reply_targets = {}     # teammate_name -> current_incoming_msg_id
+        self._reply_targets = {}     # teammate_name -> [msg_id, ...] (queue)
         self._incoming_pending = {}  # teammate_name -> [(msg_id, sender), ...]
 
     def send(self, sender: str, to: str, content: str,
@@ -2202,16 +2202,21 @@ class MessageBus:
                 self._reply_results.pop(msg_id, None)
 
     def set_reply_target(self, name: str, msg_id: str):
-        self._reply_targets[name] = msg_id
+        """Add msg_id to reply queue for the teammate."""
+        self._reply_targets.setdefault(name, []).append(msg_id)
 
     def get_reply_target(self, name: str) -> str:
-        return self._reply_targets.get(name)
+        """Pop next reply target from queue (FIFO)."""
+        targets = self._reply_targets.get(name, [])
+        return targets.pop(0) if targets else None
 
     def clear_reply_target(self, name: str):
         self._reply_targets.pop(name, None)
 
-    def add_pending_incoming(self, name: str, msg_id: str, sender: str, content: str = ""):
-        self._incoming_pending.setdefault(name, []).append((msg_id, sender, content))
+    def add_pending_incoming(self, name: str, msg_id: str, sender: str, content: str = "", msg_type: str = "message"):
+        """Record pending message. Only non-reply messages are tracked."""
+        if msg_type != "reply":  # reply 类型不记录 pending
+            self._incoming_pending.setdefault(name, []).append((msg_id, sender, content))
 
     def mark_replied_from_send(self, sender: str, to: str):
         pending = self._incoming_pending.get(sender)
@@ -2598,15 +2603,17 @@ class TeammateManager:
                 return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
             extra = {}
             reply_to = self.bus.get_reply_target(name)
+            msg_type = "message"
             if reply_to:
                 extra["reply_to"] = reply_to
+                msg_type = "reply"  # 有 reply_to 时自动标记为 reply 类型
             if tool_input.get("blocking"):
                 result = self.bus.send_blocking(
                     name, tool_input["to"], tool_input["content"]
                 )
                 return json.dumps(result, ensure_ascii=False)
             else:
-                return self.bus.send(name, tool_input["to"], tool_input["content"], extra=extra)
+                return self.bus.send(name, tool_input["to"], tool_input["content"], msg_type=msg_type, extra=extra)
         if tool_name == "claim_task":
             return self._claim_task_for_member(name, int(tool_input["task_id"]))
         if tool_name == "task_update":
@@ -2667,6 +2674,7 @@ class TeammateManager:
                     self.bus.send(
                         name, sender,
                         build_auto_reply_content(orig_content),
+                        msg_type="reply",
                         extra={"reply_to": msg_id},
                     )
                 self.bus.clear_unreplied(name)
@@ -2894,7 +2902,7 @@ class TeammateManager:
                             if incoming_msg_id:
                                 self.bus.set_reply_target(name, incoming_msg_id)
                                 if msg.get("type") != "shutdown_request":
-                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""))
+                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""), msg.get("type", "message"))
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -3346,7 +3354,7 @@ class TeammateManager:
                             if incoming_msg_id:
                                 self.bus.set_reply_target(name, incoming_msg_id)
                                 if msg.get("type") != "shutdown_request":
-                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""))
+                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""), msg.get("type", "message"))
                             if msg.get("type") == "shutdown_request":
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
@@ -3578,10 +3586,16 @@ def _lead_send_message(kw: dict) -> str:
     valid_recipients = set(TEAM.member_names()) | {"lead_agent"}
     if recipient not in valid_recipients:
         return f"Error: 接收方 '{recipient}' 不存在。有效的接收方: {', '.join(sorted(valid_recipients))}"
+    extra = {}
+    reply_to = BUS.get_reply_target("lead_agent")
+    msg_type = kw.get("msg_type", "message")
+    if reply_to:
+        extra["reply_to"] = reply_to
+        msg_type = "reply"  # 有 reply_to 时自动标记为 reply 类型
     if kw.get("blocking"):
         return json.dumps(BUS.send_blocking("lead_agent", kw["to"], kw["content"], 360), ensure_ascii=False)
     else:
-        return BUS.send("lead_agent", kw["to"], kw["content"], kw.get("msg_type", "message"))
+        return BUS.send("lead_agent", kw["to"], kw["content"], msg_type=msg_type, extra=extra)
 
 
 def _task_create_with_guard(**kw):
@@ -4398,6 +4412,10 @@ def agent_loop(messages: list, turn_query: str = ""):
         # s10: check lead inbox
         inbox = BUS.read_inbox("lead_agent")
         if inbox:
+            for msg in inbox:
+                incoming_msg_id = msg.get("_msg_id")
+                if incoming_msg_id:
+                    BUS.set_reply_target("lead_agent", incoming_msg_id)
             messages.append({"role": "user", "content": f"<inbox>{json.dumps(inbox, indent=2, ensure_ascii=False)}</inbox>"})
             log_event("agent_inbox_messages", "lead_loop", {"agent_name": "lead", "count": len(inbox), "messages": inbox})
             progress_emit_fn(

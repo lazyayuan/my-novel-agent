@@ -300,5 +300,81 @@ class TestTaskGuard(unittest.TestCase):
         self.assertIn("CH-001", text)
 
 
+class TestReplyMessageType(unittest.TestCase):
+    """reply 类型消息不记录 pending，避免死循环。"""
+
+    def test_reply_type_not_recorded_as_pending(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        # 普通消息记录 pending
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query", "message")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)
+        # reply 类型不记录 pending
+        bus.add_pending_incoming("writer_agent", "msg002", "graph_agent", "response", "reply")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)  # 仍然是 1
+
+    def test_reply_type_with_reply_to_not_recorded(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        # 带 reply_to 的消息不记录 pending
+        bus.add_pending_incoming("writer_agent", "msg002", "graph_agent", "response", "reply")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 0)
+
+    def test_message_type_recorded_as_pending(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        # 默认 msg_type="message" 记录 pending
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query")
+        self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)
+
+    def test_multiple_messages_only_non_reply_pending(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query1", "message")
+        bus.add_pending_incoming("writer_agent", "msg002", "lead_agent", "reply1", "reply")
+        bus.add_pending_incoming("writer_agent", "msg003", "graph_agent", "query2", "message")
+        unreplied = bus.get_unreplied("writer_agent")
+        self.assertEqual(len(unreplied), 2)
+        self.assertEqual(unreplied[0][0], "msg001")
+        self.assertEqual(unreplied[1][0], "msg003")
+
+
+class TestReplyTargetQueue(unittest.TestCase):
+    """reply_targets 队列行为测试。"""
+
+    def test_set_and_get_reply_target_fifo(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.set_reply_target("writer_agent", "msg001")
+        bus.set_reply_target("writer_agent", "msg002")
+        bus.set_reply_target("writer_agent", "msg003")
+        # FIFO 顺序
+        self.assertEqual(bus.get_reply_target("writer_agent"), "msg001")
+        self.assertEqual(bus.get_reply_target("writer_agent"), "msg002")
+        self.assertEqual(bus.get_reply_target("writer_agent"), "msg003")
+        self.assertIsNone(bus.get_reply_target("writer_agent"))
+
+    def test_get_reply_target_returns_none_when_empty(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        self.assertIsNone(bus.get_reply_target("writer_agent"))
+
+    def test_clear_reply_target_clears_queue(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.set_reply_target("writer_agent", "msg001")
+        bus.set_reply_target("writer_agent", "msg002")
+        bus.clear_reply_target("writer_agent")
+        self.assertIsNone(bus.get_reply_target("writer_agent"))
+
+    def test_different_teammates_have_separate_queues(self):
+        from s_full import MessageBus
+        bus = MessageBus()
+        bus.set_reply_target("writer_agent", "msg001")
+        bus.set_reply_target("plan_agent", "msg002")
+        self.assertEqual(bus.get_reply_target("writer_agent"), "msg001")
+        self.assertEqual(bus.get_reply_target("plan_agent"), "msg002")
+
+
 if __name__ == "__main__":
     unittest.main()
