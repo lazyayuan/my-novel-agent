@@ -3948,7 +3948,10 @@ def tool_schemas_by_name(tool_names: list, agent_name: str = "") -> list:
 
 
 def lead_tools() -> list:
-    tools = tool_schemas_by_name(lead_tool_names())
+    names = lead_tool_names()
+    if os.getenv("NOVEL_AGENT_AUTO_FINALIZE"):
+        names.append("finalize_apply_all")
+    tools = tool_schemas_by_name(names)
     if globals().get("MCP_RUNTIME") is not None:
         tools.extend(MCP_RUNTIME.tools_for_agent("lead"))
     return tools
