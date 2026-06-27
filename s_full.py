@@ -2528,23 +2528,13 @@ class TeammateManager:
 
     def _claim_task_for_member(self, name: str, task_id: int) -> str:
         task = self.task_mgr.load_task(task_id)
-        # 优先提示状态问题：只有 pending 且无阻塞的任务才能认领
-        status = str(task.get("status") or "").strip().lower()
-        if status != "pending":
-            return (
-                f"Error: Task #{task_id} 当前状态为 '{status}'，"
-                f"只有 pending 状态的任务才能认领"
-            )
-        blocked = task.get("blockedBy") or []
-        if blocked:
-            return f"Error: Task #{task_id} 被依赖任务 {blocked} 阻塞，无法认领"
         if not can_claim_task(name, task):
             owner = str(task.get("owner") or "").strip()
             if owner and owner != name:
-                return f"Error: Task #{task_id} 的 owner 是 {owner}，{name} 无法认领"
+                return f"Error: Task #{task_id} is owned by {owner}"
             if is_fixed_teammate(name):
-                return f"Error: {name} 只能认领 owner 为 {name} 的 pending 任务"
-            return f"Error: Task #{task_id} 无法被 {name} 认领"
+                return f"Error: {name} may only claim pending tasks owned by {name}"
+            return f"Error: Task #{task_id} cannot be claimed"
         return self.task_mgr.claim(task_id, name)
 
     def _task_update_for_member(
@@ -3213,7 +3203,7 @@ class TeammateManager:
                             return
                         messages.append({"role": "assistant", "content": response.content})
                         # -- 退出守卫：end_turn 和 idle 工具都检查 --
-                        if response.stop_reason != "tool_use" or idle_requested:
+                        if response.stop_reason != "tool_use":
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
                                 progress_emit_fn, log_event,
@@ -3789,7 +3779,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "to": {"type": "string", "description": "接收方队友名称。"},
          "content": {"type": "string", "description": "消息正文。"},
-         "msg_type": {"type": "string", "description": "消息类型。reply 表示回复（不触发对方退出守卫），message 表示普通消息（要求对方回复）。", "enum": list(VALID_MSG_TYPES), "default": "message"},
+         "msg_type": {"type": "string", "description": "消息类型。reply 表示回复，message 表示普通消息。", "enum": list(VALID_MSG_TYPES), "default": "message"},
          "blocking": {"type": "boolean", "description": "是否等待对方回复。默认 false。超时 360 秒。", "default": False}
      }, "required": ["to", "content"]}},
     {"name": "read_inbox", "description": "读取并清空 lead_agent 的收件箱。",

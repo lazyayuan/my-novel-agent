@@ -170,14 +170,15 @@ class NovelGraphStore:
         self.database = database
 
     @classmethod
-    def from_env(cls) -> "NovelGraphStore":
+    def from_env(cls, *, project_id: Optional[str] = None) -> "NovelGraphStore":
         if GraphDatabase is None:
             raise RuntimeError("Missing dependency: install the 'neo4j' package before using graph tools.")
         config = GraphConfig.from_env()
         if not config.password:
             raise RuntimeError("NEO4J_PASSWORD is required for graph tools.")
         driver = GraphDatabase.driver(config.uri, auth=(config.username, config.password))
-        return cls(driver=driver, project_id=config.project_id, database=config.database)
+        resolved_project_id = project_id if project_id is not None else config.project_id
+        return cls(driver=driver, project_id=resolved_project_id, database=config.database)
 
     def close(self) -> None:
         close = getattr(self.driver, "close", None)
@@ -224,7 +225,8 @@ class NovelGraphStore:
             _require_project_scope(query)
         bounded_query = _ensure_query_limit(query, bounded_limit)
         run_params: Dict[str, Any] = dict(params or {})
-        run_params["project_id"] = self.project_id
+        if not run_params.get("project_id"):
+            run_params["project_id"] = self.project_id
         rows = self._run(bounded_query, run_params)
         if len(rows) > bounded_limit:
             rows = rows[:bounded_limit]
