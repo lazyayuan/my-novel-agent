@@ -2834,6 +2834,7 @@ class TeammateManager:
         auto_tier3_failures = 0
         auto_tier3_disabled = False
         started_emitted = False
+        idle_requested = False
         usage_scope = begin_usage_scope_fn(name)
         usage_scope_closed = False
 
@@ -2876,7 +2877,7 @@ class TeammateManager:
                     started_emitted = True
                 # -- WORK PHASE --
                 if not skip_work_once:
-                    for _ in range(50):
+                    for _ in range(100):
                         inbox = self.bus.read_inbox(name)
                         if inbox:
                             log_event(
