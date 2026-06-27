@@ -3602,6 +3602,11 @@ def _task_create_with_guard(**kw):
     plan = FINALIZATION.load_plan()
     has_pending = FINALIZATION.has_pending_actions()
     if has_pending and plan and plan.get("chapter_id") != chapter_id:
+        if os.getenv("NOVEL_AGENT_AUTO_FINALIZE"):
+            return json.dumps(
+                {"error": f"当前 {plan['chapter_id']} 的 finalization 未完成，请先调用 finalize_apply_all 工具落盘，再开始创作新章节"},
+                ensure_ascii=False,
+            )
         return json.dumps(
             {"error": f"当前 {plan['chapter_id']} 的 finalization 未完成，请先提醒用户审核再开始创作新章节"},
             ensure_ascii=False,
@@ -3660,6 +3665,9 @@ TOOL_HANDLERS = {
     "idle":             lambda **kw: "Lead does not idle.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
 }
+
+if os.getenv("NOVEL_AGENT_AUTO_FINALIZE"):
+    TOOL_HANDLERS["finalize_apply_all"] = lambda **kw: run_finalize_apply_all()
 
 _PLATFORM_HINT = "当前操作系统: Windows。请使用 Windows 命令（dir、echo、type、findstr 等），不要使用 Unix 命令（ls、cat、grep、head 等）。" if sys.platform == "win32" else f"当前操作系统: {sys.platform}。"
 
@@ -3795,6 +3803,13 @@ TOOLS = [
     {"name": "claim_task", "description": "认领任务。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
 ]
+
+if os.getenv("NOVEL_AGENT_AUTO_FINALIZE"):
+    TOOLS.append({
+        "name": "finalize_apply_all",
+        "description": "整体落盘当前章节的所有 finalization actions（ledger → cards → graph）。落盘完成后自动清理 action 文件，允许开始新章节创作。",
+        "input_schema": {"type": "object", "properties": {}},
+    })
 
 TOOL_META = {
     "read_file": {
@@ -5162,6 +5177,30 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
         log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
         return "continue"
     return None
+
+
+def run_finalize_apply_all() -> str:
+    """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
+    if not FINALIZATION.has_pending_actions():
+        return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
+    plan = FINALIZATION.load_plan()
+    chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
+    ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
+    card_apply = lambda cid, ops: apply_character_card_updates(WORKDIR, cid, ops)
+    results = {}
+    for domain in ("ledger", "cards", "graph"):
+        r = FINALIZATION.apply_all(domain, ledger_apply=ledger_apply, card_apply=card_apply, graph_apply=apply_graph_actions)
+        results[domain] = r
+    FINALIZATION.clear_all()
+    log_event("finalize_apply_all", "chapter_finalization", {
+        "chapter_id": chapter_id,
+        "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": len(v.get("errors", []))} for k, v in results.items()},
+    })
+    return json.dumps({
+        "ok": all(r["ok"] for r in results.values()),
+        "chapter_id": chapter_id,
+        "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": v.get("errors", [])} for k, v in results.items()},
+    }, ensure_ascii=False, indent=2)
 
 
 def _handle_repl_finalization_commands(cmd: str, _query: str, _history: list):
