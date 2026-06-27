@@ -1,0 +1,18 @@
+# evals/cases/write-3ch-batch/meta.yaml
+id: write-3ch-batch
+version: 1
+category: end-to-end
+difficulty: hard
+timeout_s: 3600
+chapter_id: CH-013  # 起始章节，实际写 CH-013 ~ CH-015
+
+# 扣分阈值（可调）
+thresholds:
+  missing_artifact: 33
+  token_overage: 10
+  duration_overage: 10
+  toolcall_overage: 10
+  errorrate_overage: 10
+  cachehit_overage: 10
+  graphquery_overage: 10
+  dryrun_missing: 10
