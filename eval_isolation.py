@@ -40,8 +40,8 @@ class WorktreeIsolation:
         return self._worktree_path
 
     def _copy_uncommitted_work(self):
-        """复制未提交的工作产物（章节、账本、角色卡、规划）到 worktree。"""
-        for dirname in ("chapters", "ledgers", "characters", "planning"):
+        """复制未提交的工作产物（章节、账本、角色卡、规划、配置）到 worktree。"""
+        for dirname in ("chapters", "ledgers", "characters", "planning", "config"):
             src = self.repo_root / dirname
             if src.exists():
                 dst = self._worktree_path / dirname

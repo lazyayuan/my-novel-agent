@@ -3103,6 +3103,22 @@ class TeammateManager:
                                                 f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
                                                 "继续请求模型",
                                             )
+                                        else:
+                                            log_event(
+                                                "context_compaction",
+                                                "team",
+                                                {
+                                                    **round_log_ctx,
+                                                    "agent": name,
+                                                    "tier": applied_tier,
+                                                    "requested_tier": requested_tier,
+                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                                    "summary_called": False,
+                                                    "changed": False,
+                                                    "reason": "no_compactable_messages",
+                                                },
+                                            )
                             estimate_meta = observe_context_estimate_fn(
                                 name,
                                 model_id,
@@ -4607,6 +4623,21 @@ def agent_loop(messages: list, turn_query: str = ""):
                         "上下文整理",
                         f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
                         "继续请求模型",
+                    )
+                else:
+                    log_event(
+                        "context_compaction",
+                        "lead_loop",
+                        {
+                            "agent": "lead",
+                            "tier": applied_tier,
+                            "requested_tier": requested_tier,
+                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                            "summary_called": False,
+                            "changed": False,
+                            "reason": "no_compactable_messages",
+                        },
                     )
         estimate_meta = observe_context_estimate_fn(
             "lead",
