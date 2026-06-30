@@ -66,9 +66,11 @@ Preserve still-true facts, remove stale ones, merge new developments.
 Create a new anchored summary from the conversation history.
 ```
 
-**旧摘要提取：** 从压缩区 messages 中查找 `<compressed_context>` 标签（复用 `extract_summary_text`）。
+**旧摘要提取：** 从压缩区 messages 中查找包含 `<compressed_context>` 标签的 user message（复用 `extract_summary_text`）。若存在多个，取最后一个。
 
-**增量消息：** 压缩区中排除旧摘要消息本身，剩余为增量。
+**增量消息：** 压缩区中排除旧摘要消息本身，剩余为增量。若排除后增量为空（即没有新消息），跳过压缩直接返回。
+
+**旧摘要识别规则：** role=user 且 content 为纯字符串（非 list）且包含 `<compressed_context>`。
 
 ### R3: 压缩后续跑
 
