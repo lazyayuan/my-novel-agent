@@ -263,6 +263,65 @@
         ::-webkit-scrollbar-track { background: #1a1a2e; }
         ::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #533483; }
+
+        /* Test Response Modal */
+        .test-modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.7);
+            z-index: 200;
+            justify-content: center;
+            align-items: center;
+        }
+        .test-modal.active { display: flex; }
+        .test-modal-content {
+            background: #16213e;
+            width: 80vw;
+            height: 75vh;
+            border-radius: 8px;
+            border: 1px solid #0f3460;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .test-modal-header {
+            padding: 12px 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #0f3460;
+        }
+        .test-modal-header h3 { color: #4caf50; }
+        .test-modal-body {
+            flex: 1;
+            overflow: auto;
+            padding: 16px;
+        }
+        .test-meta {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 12px;
+            display: flex;
+            gap: 16px;
+        }
+        .test-response {
+            font-family: "Fira Code", "Cascadia Code", monospace;
+            font-size: 13px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            line-height: 1.6;
+            color: #e0e0e0;
+            background: #1a1a2e;
+            padding: 12px;
+            border-radius: 4px;
+            border: 1px solid #0f3460;
+        }
+        .test-error {
+            color: #f44336;
+            background: rgba(244, 67, 54, 0.1);
+            border-color: #f44336;
+        }
     </style>
 </head>
 <body>
@@ -274,6 +333,7 @@
             <input type="file" id="fileInput" accept=".json" style="display:none">
             <button onclick="document.getElementById('fileInput').click()">选择 JSON 文件</button>
             <button id="rawJsonBtn" onclick="showRawJson()" disabled>Raw JSON</button>
+            <button id="testSendBtn" onclick="testSendCompacted()" disabled style="background:#2e7d32;border-color:#4caf50;">测试发送</button>
         </div>
     </div>
 
@@ -375,6 +435,23 @@
         </div>
     </div>
 
+    <!-- Test Response Modal -->
+    <div id="testModal" class="test-modal" onclick="if(event.target===this)closeTestModal()">
+        <div class="test-modal-content">
+            <div class="test-modal-header">
+                <h3>压缩后测试响应</h3>
+                <div style="display:flex;gap:8px;">
+                    <button onclick="copyTestResponse()" style="font-size:12px;padding:4px 10px;">📋 复制</button>
+                    <button onclick="closeTestModal()" style="background:#e94560;border:none;font-size:12px;padding:4px 10px;">✕</button>
+                </div>
+            </div>
+            <div class="test-modal-body">
+                <div class="test-meta" id="testMeta"></div>
+                <div class="test-response" id="testResponseContent">等待发送...</div>
+            </div>
+        </div>
+    </div>
+
     <script>
     // ============ Constants ============
     const TRUNCATE_CHARS = 50;
@@ -459,6 +536,7 @@
     function resetUI() {
         document.getElementById("statsBar").style.display = "none";
         document.getElementById("rawJsonBtn").disabled = true;
+        document.getElementById("testSendBtn").disabled = true;
         document.getElementById("panelLeft").innerHTML =
             '<div class="panel-header"><h3>原始 Messages</h3></div><div class="empty-state">加载 JSON 文件并选择 Tier 后显示</div>';
         document.getElementById("panelRight").innerHTML =
@@ -532,6 +610,7 @@
             document.getElementById("statBuffer").textContent = "-";
         }
         document.getElementById("rawJsonBtn").disabled = false;
+        document.getElementById("testSendBtn").disabled = false;
 
         renderSplitView(leftMessages, compactedMessages, leftLabel, `Tier ${tier} 结果`);
     }
@@ -672,6 +751,48 @@
     }
     function closeRawJson() { document.getElementById("rawModal").classList.remove("active"); }
     function copyRawJson() { navigator.clipboard.writeText(document.getElementById("rawJsonContent").textContent); }
+
+    // ============ Test Send ============
+    async function testSendCompacted() {
+        if (!compactedMessages || !compactedMessages.length) { alert("请先执行压缩"); return; }
+        const apiKey = document.getElementById("apiKey").value.trim();
+        const baseUrl = document.getElementById("baseUrl").value.trim() || "https://api.anthropic.com";
+        const model = document.getElementById("modelName").value.trim() || originalData?.model || "";
+        if (!apiKey) { alert("需要 API Key"); return; }
+
+        const modal = document.getElementById("testModal");
+        const meta = document.getElementById("testMeta");
+        const respEl = document.getElementById("testResponseContent");
+        modal.classList.add("active");
+        respEl.className = "test-response";
+        respEl.textContent = "发送中...";
+        meta.innerHTML = `消息数: ${compactedMessages.length} | Model: ${escapeHtml(model)}`;
+
+        try {
+            const url = baseUrl.replace(/\/+$/, "") + "/v1/messages";
+            const resp = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+                body: JSON.stringify({ model, max_tokens: 1024, messages: compactedMessages }),
+            });
+            if (!resp.ok) {
+                const errText = await resp.text();
+                respEl.classList.add("test-error");
+                respEl.textContent = `API 错误 ${resp.status}:\n${errText.slice(0, 500)}`;
+                return;
+            }
+            const data = await resp.json();
+            const usage = data.usage || {};
+            meta.innerHTML += ` | 输入: ${usage.input_tokens || "?"} | 输出: ${usage.output_tokens || "?"}`;
+            const text = (data.content || []).map(b => b.text || "").join("");
+            respEl.textContent = text || "(空响应)";
+        } catch (err) {
+            respEl.classList.add("test-error");
+            respEl.textContent = `请求失败: ${err.message}`;
+        }
+    }
+    function closeTestModal() { document.getElementById("testModal").classList.remove("active"); }
+    function copyTestResponse() { navigator.clipboard.writeText(document.getElementById("testResponseContent").textContent); }
 
     // ============ Tier 1/2: rule_compact_messages ============
     const WRITE_TOOLS = new Set(["write_file", "edit_file"]);
