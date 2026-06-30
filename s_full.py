@@ -1908,17 +1908,49 @@ def auto_compact(messages: list) -> list:
             end_usage_scope_fn(usage_scope)
         return source_messages
 
-    summary_messages = list(summary_delta)
+    # 增量更新：提取旧摘要
+    prev_summary_text = None
+    prev_summary_index = None
+    for idx in range(len(summary_delta) - 1, -1, -1):
+        msg = summary_delta[idx]
+        if str(msg.get("role")) != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            continue
+        text = str(content or "")
+        _tag_start = "<compressed_context>"
+        _tag_end = "</compressed_context>"
+        _si = text.find(_tag_start)
+        _ei = text.find(_tag_end, _si + len(_tag_start)) if _si >= 0 else -1
+        if _si >= 0 and _ei >= 0:
+            prev_summary_text = text[_si + len(_tag_start):_ei].strip()
+            prev_summary_index = idx
+            break
+
+    if prev_summary_index is not None:
+        summary_messages = [m for i, m in enumerate(summary_delta) if i != prev_summary_index]
+        if not summary_messages:
+            if standalone_scope:
+                emit_token_summary_fn(scope_agent, model_id, scope=usage_scope)
+                end_usage_scope_fn(usage_scope)
+            return source_messages
+    else:
+        summary_messages = list(summary_delta)
+
     response = None
     last_exc = None
     max_attempts = 3
+    # 预算控制：min(8192, 模型配置的 max_output_tokens)
+    max_output_tokens_fn = globals().get("max_output_tokens_for_model")
+    if callable(max_output_tokens_fn):
+        max_compaction_tokens = min(8192, max_output_tokens_fn(model_id))
+    else:
+        max_compaction_tokens = 8192
     try:
         for attempt in range(max_attempts):
             old_history_text = json.dumps(summary_messages, ensure_ascii=False, default=str)
-            summary_prompt = (
-                "You are compacting a novel-agent session.\n\n"
-                "Write private reasoning in <analysis>. It will be discarded.\n"
-                "Write only durable handoff state in <summary>. The summary will replace old context.\n\n"
+            rules_text = (
                 "Rules:\n"
                 "- Preserve all non-tool user instructions exactly unless they are extremely long.\n"
                 "- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n"
@@ -1942,28 +1974,51 @@ def auto_compact(messages: list) -> list:
                 "## 关键决策\n- [决策内容及原因，或填写\"（无）\"]\n\n"
                 "## 后续步骤\n- [有序的下一步行动，或填写\"（无）\"]\n\n"
                 "## 关键上下文\n- [重要的技术事实、错误信息、待解决问题，或填写\"（无）\"]\n\n"
-                "## 相关文件\n- [文件或目录路径：为什么重要，或填写\"（无）\"]\n\n"
-                "<old_history>\n"
-                f"{old_history_text}\n"
-                "</old_history>"
+                "## 相关文件\n- [文件或目录路径：为什么重要，或填写\"（无）\"]\n"
             )
+            if prev_summary_text:
+                summary_prompt = (
+                    "You are compacting a novel-agent session.\n\n"
+                    "Write private reasoning in <analysis>. It will be discarded.\n"
+                    "Write only durable handoff state in <summary>. The summary will replace old context.\n\n"
+                    f"{rules_text}\n"
+                    "<previous-summary>\n"
+                    f"{prev_summary_text}\n"
+                    "</previous-summary>\n\n"
+                    "<old_history>\n"
+                    f"{old_history_text}\n"
+                    "</old_history>\n\n"
+                    "Merge the previous summary with the new history.\n"
+                    "Preserve still-true facts, remove stale ones, merge new developments."
+                )
+            else:
+                summary_prompt = (
+                    "You are compacting a novel-agent session.\n\n"
+                    "Write private reasoning in <analysis>. It will be discarded.\n"
+                    "Write only durable handoff state in <summary>. The summary will replace old context.\n\n"
+                    f"{rules_text}\n"
+                    "<old_history>\n"
+                    f"{old_history_text}\n"
+                    "</old_history>\n\n"
+                    "Create a new anchored summary from the conversation history."
+                )
             request_message = {"role": "user", "content": summary_prompt}
             request_payload = {
                 "messages": [request_message],
-                "max_tokens": 2000,
+                "max_tokens": max_compaction_tokens,
             }
             estimate_meta = observe_context_estimate_fn(
                 scope_agent,
                 model_id,
                 request_payload,
-                2000,
+                max_compaction_tokens,
                 scope=usage_scope,
             )
             try:
                 response = client.messages.create(
                     model=model_id,
                     messages=[request_message],
-                    max_tokens=2000,
+                    max_tokens=max_compaction_tokens,
                 )
             except Exception as exc:
                 last_exc = exc
@@ -1997,6 +2052,7 @@ def auto_compact(messages: list) -> list:
             return [
                 {"role": "user", "content": f"<compressed_context>{summary}</compressed_context>"},
                 *protected_tail,
+                {"role": "user", "content": "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."},
             ]
         if last_exc is not None:
             raise last_exc

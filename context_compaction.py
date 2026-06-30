@@ -51,7 +51,13 @@ class CompactionResult:
     error: str | None = None
 
 
-def decide_compaction_from_estimate(estimate: dict, *, context_window: int | None) -> CompactionDecision:
+def decide_compaction_from_estimate(
+    estimate: dict,
+    *,
+    context_window: int | None,
+    buffer_min_tokens: int = 20000,
+    buffer_ratio: float = 0.10,
+) -> CompactionDecision:
     input_estimate = int((estimate or {}).get("input_estimate") or 0)
     projected_ratio = (estimate or {}).get("projected_ratio")
     if not isinstance(context_window, int) or context_window <= 0:
@@ -61,7 +67,10 @@ def decide_compaction_from_estimate(estimate: dict, *, context_window: int | Non
 
     tier = 0
     if projected_ratio is not None:
-        if projected_ratio >= 0.95:
+        # 动态计算 Tier 3 阈值：buffer = max(绝对下限, 窗口 * 比例)
+        buffer = max(int(buffer_min_tokens), int(context_window * buffer_ratio))
+        safe_ratio = 1.0 - buffer / context_window
+        if projected_ratio >= safe_ratio:
             tier = 3
         elif projected_ratio >= 0.80:
             tier = 2

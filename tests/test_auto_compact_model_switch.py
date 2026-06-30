@@ -62,6 +62,7 @@ class AutoCompactModelSwitchTests(unittest.TestCase):
                     "time": __import__("time"),
                     "client": client_obj,
                     "current_model_id": lambda: model_state["id"],
+                    "TRACE": None,
                     "split_messages_for_summary": lambda messages, **_kwargs: (
                         messages[:-1],
                         messages[-1:],
@@ -78,6 +79,9 @@ class AutoCompactModelSwitchTests(unittest.TestCase):
             self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
             self.assertEqual("<compressed_context>summary</compressed_context>", compacted[0]["content"])
             self.assertEqual("tail", compacted[1]["content"])
+            # synthetic message at the end
+            self.assertEqual(3, len(compacted))
+            self.assertIn("Continue", compacted[2]["content"])
 
         run_once("model-a")
         model_state["id"] = "model-b"
@@ -95,6 +99,7 @@ class AutoCompactModelSwitchTests(unittest.TestCase):
                 "time": __import__("time"),
                 "client": client_obj,
                 "current_model_id": lambda: "model-a",
+                "TRACE": None,
                 "rule_compact_messages": lambda messages, **_kwargs: SimpleNamespace(
                     messages=list(messages),
                     changed=False,
@@ -122,6 +127,9 @@ class AutoCompactModelSwitchTests(unittest.TestCase):
         self.assertEqual("<compressed_context>handoff</compressed_context>", compacted[0]["content"])
         self.assertEqual("tail-1", compacted[1]["content"])
         self.assertEqual("tail-2", compacted[2]["content"])
+        # synthetic message at the end
+        self.assertEqual(4, len(compacted))
+        self.assertIn("Continue", compacted[3]["content"])
 
 
 if __name__ == "__main__":
