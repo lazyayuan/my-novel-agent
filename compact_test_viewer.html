@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Context Compaction Test Viewer</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #e0e0e0;
+            line-height: 1.6;
+        }
+
+        /* Header */
+        .header {
+            background: #16213e;
+            padding: 12px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #0f3460;
+        }
+        .header h1 { font-size: 18px; color: #e94560; }
+        .header-controls { display: flex; gap: 12px; align-items: center; }
+
+        /* Buttons */
+        button {
+            background: #0f3460;
+            color: #e0e0e0;
+            border: 1px solid #533483;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background 0.2s;
+        }
+        button:hover:not(:disabled) { background: #533483; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button.active { background: #e94560; border-color: #e94560; color: #fff; }
+
+        /* API Config Panel */
+        .config-panel {
+            background: #16213e;
+            border-bottom: 1px solid #0f3460;
+            overflow: hidden;
+            max-height: 0;
+            transition: max-height 0.3s ease;
+        }
+        .config-panel.open { max-height: 200px; }
+        .config-inner {
+            padding: 12px 24px;
+            display: flex;
+            gap: 16px;
+            align-items: flex-end;
+            flex-wrap: wrap;
+        }
+        .config-field label { display: block; font-size: 12px; color: #888; margin-bottom: 4px; }
+        .config-field input {
+            background: #1a1a2e;
+            color: #e0e0e0;
+            border: 1px solid #0f3460;
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-size: 13px;
+            width: 280px;
+        }
+        .config-field input[type="password"] { width: 220px; }
+
+        /* Toolbar */
+        .toolbar {
+            background: #16213e;
+            padding: 10px 24px;
+            display: flex;
+            gap: 16px;
+            align-items: center;
+            border-bottom: 1px solid #0f3460;
+        }
+        .tier-group { display: flex; gap: 8px; }
+        .tier-btn { min-width: 100px; font-weight: 600; }
+        .tier-btn.tier1 { border-color: #4caf50; }
+        .tier-btn.tier1.active { background: #4caf50; }
+        .tier-btn.tier2 { border-color: #ff9800; }
+        .tier-btn.tier2.active { background: #ff9800; }
+        .tier-btn.tier3 { border-color: #e94560; }
+        .tier-btn.tier3.active { background: #e94560; }
+        .file-info { color: #888; font-size: 13px; margin-left: auto; }
+        .toggle-config { font-size: 12px; color: #888; cursor: pointer; user-select: none; }
+        .toggle-config:hover { color: #e0e0e0; }
+
+        /* Stats Bar */
+        .stats-bar {
+            display: flex;
+            gap: 24px;
+            padding: 8px 24px;
+            background: #1a1a3e;
+            border-bottom: 1px solid #0f3460;
+        }
+        .stat-item { display: flex; align-items: baseline; gap: 6px; }
+        .stat-label { font-size: 12px; color: #888; }
+        .stat-value { font-size: 16px; font-weight: bold; color: #e94560; }
+        .stat-value.green { color: #4caf50; }
+
+        /* Split View */
+        .split-view {
+            display: flex;
+            height: calc(100vh - 155px);
+        }
+        .panel {
+            flex: 1;
+            overflow-y: auto;
+            padding: 12px;
+        }
+        .panel-left { border-right: 2px solid #0f3460; }
+        .panel-header {
+            position: sticky;
+            top: 0;
+            background: #1a1a2e;
+            padding: 8px 0;
+            margin-bottom: 8px;
+            z-index: 10;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .panel-header h3 { font-size: 14px; color: #888; }
+
+        /* Message Items */
+        .msg {
+            margin-bottom: 4px;
+            padding: 6px 10px;
+            background: #16213e;
+            border-radius: 3px;
+            border-left: 3px solid #0f3460;
+            font-size: 12px;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .msg:hover { background: #1a1a3e; }
+        .msg.role-assistant { border-left-color: #533483; }
+        .msg.role-user { border-left-color: #0f3460; }
+        .msg.role-system { border-left-color: #e94560; }
+        .msg.compacted {
+            border-left-color: #ff9800;
+            background: rgba(255, 152, 0, 0.1);
+        }
+        .msg.removed-msg {
+            border-left-color: #f44336;
+            background: rgba(244, 67, 54, 0.08);
+            opacity: 0.7;
+        }
+        .msg.new-msg {
+            border-left-color: #4caf50;
+            background: rgba(76, 175, 80, 0.1);
+        }
+        .msg.highlight-target {
+            outline: 2px solid #ff9800;
+            outline-offset: -2px;
+        }
+        .msg-meta {
+            font-size: 11px;
+            color: #666;
+            margin-bottom: 2px;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+        .badge {
+            display: inline-block;
+            padding: 0 5px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: 600;
+        }
+        .badge-changed { background: #ff9800; color: #000; }
+        .badge-removed { background: #f44336; color: #fff; }
+        .badge-added { background: #4caf50; color: #fff; }
+        .msg-body {
+            font-family: "Fira Code", "Cascadia Code", monospace;
+            white-space: pre-wrap;
+            word-break: break-all;
+            height: 120px;
+            overflow-y: auto;
+            color: #bbb;
+            font-size: 11px;
+            line-height: 1.5;
+        }
+
+        /* Empty state */
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: #666;
+        }
+
+        /* Loading */
+        .loading-overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.6);
+            z-index: 100;
+            justify-content: center;
+            align-items: center;
+        }
+        .loading-overlay.active { display: flex; }
+        .loading-spinner {
+            background: #16213e;
+            padding: 32px 48px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid #533483;
+        }
+        .loading-spinner p { margin-top: 12px; color: #888; }
+
+        /* Raw JSON modal */
+        .raw-modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.7);
+            z-index: 200;
+            justify-content: center;
+            align-items: center;
+        }
+        .raw-modal.active { display: flex; }
+        .raw-modal-content {
+            background: #16213e;
+            width: 90vw;
+            height: 85vh;
+            border-radius: 8px;
+            border: 1px solid #0f3460;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .raw-modal-header {
+            padding: 12px 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #0f3460;
+        }
+        .raw-modal-header h3 { color: #e94560; }
+        .raw-json-block {
+            flex: 1;
+            overflow: auto;
+            padding: 16px;
+            font-family: "Fira Code", monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #1a1a2e; }
+        ::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #533483; }
+    </style>
+</head>
+<body>
+    <!-- Header -->
+    <div class="header">
+        <h1>Context Compaction Test Viewer</h1>
+        <div class="header-controls">
+            <span class="toggle-config" onclick="toggleConfig()">API 配置 ▾</span>
+            <input type="file" id="fileInput" accept=".json" style="display:none">
+            <button onclick="document.getElementById('fileInput').click()">选择 JSON 文件</button>
+            <button id="rawJsonBtn" onclick="showRawJson()" disabled>Raw JSON</button>
+        </div>
+    </div>
+
+    <!-- API Config Panel -->
+    <div id="configPanel" class="config-panel">
+        <div class="config-inner">
+            <div class="config-field">
+                <label>API Key (Tier 3 需要)</label>
+                <input type="password" id="apiKey" placeholder="sk-..." oninput="saveConfig()">
+            </div>
+            <div class="config-field">
+                <label>Base URL</label>
+                <input type="text" id="baseUrl" placeholder="https://api.anthropic.com" oninput="saveConfig()">
+            </div>
+            <div class="config-field">
+                <label>Model</label>
+                <input type="text" id="modelName" placeholder="从 JSON 自动读取" oninput="saveConfig()">
+            </div>
+        </div>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+        <div class="tier-group">
+            <button class="tier-btn tier1" onclick="runTier(1)">Tier 1</button>
+            <button class="tier-btn tier2" onclick="runTier(2)">Tier 2</button>
+            <button class="tier-btn tier3" onclick="runTier(3)">Tier 3</button>
+        </div>
+        <span class="file-info" id="fileInfo">未加载文件</span>
+    </div>
+
+    <!-- Stats Bar -->
+    <div class="stats-bar" id="statsBar" style="display:none;">
+        <div class="stat-item">
+            <span class="stat-label">原始消息:</span>
+            <span class="stat-value" id="statOriginal">-</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-label">压缩后:</span>
+            <span class="stat-value green" id="statCompacted">-</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-label">压缩比:</span>
+            <span class="stat-value" id="statRatio">-</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-label">Tier:</span>
+            <span class="stat-value" id="statTier">-</span>
+        </div>
+    </div>
+
+    <!-- Split View -->
+    <div class="split-view">
+        <div class="panel panel-left" id="panelLeft">
+            <div class="panel-header"><h3>原始 Messages</h3></div>
+            <div class="empty-state">加载 JSON 文件并选择 Tier 后显示</div>
+        </div>
+        <div class="panel panel-right" id="panelRight">
+            <div class="panel-header"><h3>压缩后 Messages</h3></div>
+            <div class="empty-state">加载 JSON 文件并选择 Tier 后显示</div>
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loadingOverlay" class="loading-overlay">
+        <div class="loading-spinner">
+            <h2>Tier 3 压缩中</h2>
+            <p>正在调用 LLM 生成摘要...</p>
+        </div>
+    </div>
+
+    <!-- Raw JSON Modal -->
+    <div id="rawModal" class="raw-modal" onclick="if(event.target===this)closeRawJson()">
+        <div class="raw-modal-content">
+            <div class="raw-modal-header">
+                <h3>压缩后请求 Raw JSON</h3>
+                <div style="display:flex;gap:8px;">
+                    <button onclick="copyRawJson()" style="font-size:12px;padding:4px 10px;">📋 复制</button>
+                    <button onclick="closeRawJson()" style="background:#e94560;border:none;font-size:12px;padding:4px 10px;">✕</button>
+                </div>
+            </div>
+            <div class="raw-json-block" id="rawJsonContent"></div>
+        </div>
+    </div>
+
+    <script>
+    // ============ Constants ============
+    const TRUNCATE_CHARS = 50;
+    const PROTECTED_TAIL_MESSAGES = 8;
+    const PROTECTED_TAIL_TOKENS = 12000;
+    const STORY_SOURCE_TOOLS = new Set(["get_ledger_brief", "get_character_cards"]);
+    const COORDINATION_TOOLS = new Set([
+        "TodoWrite", "ask_user", "task_list", "task_get", "task_create",
+        "task_update", "claim_task", "read_inbox", "send_message",
+        "broadcast", "shutdown_request", "plan_approval",
+    ]);
+    const READ_FILE_TOOL = "read_file";
+
+    // ============ State ============
+    let originalData = null;
+    let currentTier = 0;
+    let compactedMessages = null;
+    let indexMapping = [];
+
+    // ============ Init ============
+    document.addEventListener("DOMContentLoaded", () => {
+        loadConfig();
+        document.getElementById("fileInput").addEventListener("change", handleFileSelect);
+        autoLoadDefault();
+    });
+
+    // ============ Config ============
+    function loadConfig() {
+        const cfg = JSON.parse(localStorage.getItem("compactTestConfig") || "{}");
+        if (cfg.apiKey) document.getElementById("apiKey").value = cfg.apiKey;
+        if (cfg.baseUrl) document.getElementById("baseUrl").value = cfg.baseUrl;
+        if (cfg.modelName) document.getElementById("modelName").value = cfg.modelName;
+    }
+    function saveConfig() {
+        localStorage.setItem("compactTestConfig", JSON.stringify({
+            apiKey: document.getElementById("apiKey").value,
+            baseUrl: document.getElementById("baseUrl").value,
+            modelName: document.getElementById("modelName").value,
+        }));
+    }
+    function toggleConfig() {
+        document.getElementById("configPanel").classList.toggle("open");
+    }
+
+    // ============ File Loading ============
+    async function autoLoadDefault() {
+        try {
+            const resp = await fetch("request_raw_json_for_compact.json");
+            if (resp.ok) loadData(await resp.json(), "request_raw_json_for_compact.json");
+        } catch (e) { /* ignore */ }
+    }
+    function handleFileSelect(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            try { loadData(JSON.parse(ev.target.result), file.name); }
+            catch (err) { alert("JSON 解析失败: " + err.message); }
+        };
+        reader.readAsText(file);
+    }
+    function loadData(data, filename) {
+        originalData = data;
+        currentTier = 0;
+        compactedMessages = null;
+        indexMapping = [];
+        document.getElementById("fileInfo").textContent =
+            `已加载: ${filename} (${(data.messages || []).length} 条消息)`;
+        const modelInput = document.getElementById("modelName");
+        if (!modelInput.value && data.model) {
+            modelInput.value = data.model;
+            saveConfig();
+        }
+        resetUI();
+    }
+    function resetUI() {
+        document.getElementById("statsBar").style.display = "none";
+        document.getElementById("rawJsonBtn").disabled = true;
+        document.getElementById("panelLeft").innerHTML =
+            '<div class="panel-header"><h3>原始 Messages</h3></div><div class="empty-state">加载 JSON 文件并选择 Tier 后显示</div>';
+        document.getElementById("panelRight").innerHTML =
+            '<div class="panel-header"><h3>压缩后 Messages</h3></div><div class="empty-state">加载 JSON 文件并选择 Tier 后显示</div>';
+        document.querySelectorAll(".tier-btn").forEach(b => b.classList.remove("active"));
+    }
+
+    // ============ Tier Execution ============
+    async function runTier(tier) {
+        if (!originalData) { alert("请先加载 JSON 文件"); return; }
+
+        document.querySelectorAll(".tier-btn").forEach(b => b.classList.remove("active"));
+        document.querySelector(`.tier-btn.tier${tier}`).classList.add("active");
+        currentTier = tier;
+
+        const messages = deepCopy(originalData.messages || []);
+
+        // 计算左侧基准（前一级结果）
+        let leftMessages, leftLabel;
+        if (tier === 1) {
+            leftMessages = messages;
+            leftLabel = "原始 Messages";
+        } else {
+            const prev = ruleCompactMessages(messages, tier - 1);
+            leftMessages = prev.messages;
+            leftLabel = `Tier ${tier - 1} 结果`;
+        }
+
+        // 计算右侧结果
+        let result;
+        if (tier <= 2) {
+            result = ruleCompactMessages(messages, tier);
+        } else {
+            const apiKey = document.getElementById("apiKey").value.trim();
+            const baseUrl = document.getElementById("baseUrl").value.trim() || "https://api.anthropic.com";
+            const model = document.getElementById("modelName").value.trim() || originalData.model || "";
+            if (!apiKey) { alert("Tier 3 需要 API Key"); return; }
+            document.getElementById("loadingOverlay").classList.add("active");
+            try {
+                result = await tier3Compact(messages, apiKey, baseUrl, model);
+            } catch (err) {
+                document.getElementById("loadingOverlay").classList.remove("active");
+                alert("Tier 3 失败: " + err.message);
+                return;
+            }
+            document.getElementById("loadingOverlay").classList.remove("active");
+        }
+
+        compactedMessages = result.messages;
+        buildIndexMapping(leftMessages, compactedMessages);
+
+        const leftChars = JSON.stringify(leftMessages).length;
+        const compChars = JSON.stringify(compactedMessages).length;
+        document.getElementById("statsBar").style.display = "flex";
+        document.getElementById("statOriginal").textContent = leftMessages.length;
+        document.getElementById("statCompacted").textContent = compactedMessages.length;
+        document.getElementById("statRatio").textContent = (compChars / leftChars * 100).toFixed(1) + "%";
+        document.getElementById("statTier").textContent = "Tier " + tier;
+        document.getElementById("rawJsonBtn").disabled = false;
+
+        renderSplitView(leftMessages, compactedMessages, leftLabel, `Tier ${tier} 结果`);
+    }
+
+    // ============ Index Mapping ============
+    function buildIndexMapping(original, compacted) {
+        indexMapping = [];
+        if (original.length === compacted.length) {
+            indexMapping = compacted.map((_, i) => i);
+        } else {
+            // Tier 3: first item is summary, rest are protected tail
+            const tailCount = compacted.length - 1;
+            indexMapping.push(-1); // summary
+            for (let i = 1; i < compacted.length; i++) {
+                indexMapping.push(original.length - tailCount + (i - 1));
+            }
+        }
+    }
+
+    // ============ Rendering ============
+    function renderSplitView(original, compacted, leftLabel, rightLabel) {
+        const leftPanel = document.getElementById("panelLeft");
+        const rightPanel = document.getElementById("panelRight");
+
+        // Compute which original indices are changed/removed
+        const mappedOriginals = new Set(indexMapping.filter(i => i >= 0));
+        const leftChanged = new Set();
+        for (let i = 0; i < original.length; i++) {
+            if (!mappedOriginals.has(i)) {
+                leftChanged.add(i); // removed
+            } else {
+                const compIdx = indexMapping.indexOf(i);
+                if (compIdx >= 0 && JSON.stringify(original[i]) !== JSON.stringify(compacted[compIdx])) {
+                    leftChanged.add(i); // changed
+                }
+            }
+        }
+
+        // Left panel
+        let leftHtml = `<div class="panel-header"><h3>${leftLabel || "原始 Messages"} <span style="font-size:12px;color:#666;">(${original.length})</span></h3></div>`;
+        for (let i = 0; i < original.length; i++) {
+            const isRemoved = !mappedOriginals.has(i);
+            const isChanged = leftChanged.has(i) && !isRemoved;
+            leftHtml += renderMsg(original[i], i, isChanged, isRemoved, false, "left");
+        }
+
+        // Right panel
+        let rightHtml = `<div class="panel-header"><h3>${rightLabel || "压缩后 Messages"} <span style="font-size:12px;color:#666;">(${compacted.length})</span></h3></div>`;
+        for (let i = 0; i < compacted.length; i++) {
+            const origIdx = indexMapping[i];
+            const isNew = origIdx === -1;
+            const isChanged = !isNew && JSON.stringify(compacted[i]) !== JSON.stringify(original[origIdx]);
+            rightHtml += renderMsg(compacted[i], i, isChanged, false, isNew, "right");
+        }
+
+        leftPanel.innerHTML = leftHtml;
+        rightPanel.innerHTML = rightHtml;
+        syncScroll(leftPanel, rightPanel);
+    }
+
+    function renderMsg(msg, idx, isChanged, isRemoved, isNew, side) {
+        const role = msg.role || "?";
+        let cls = `msg role-${role}`;
+        if (isRemoved) cls += " removed-msg";
+        else if (isNew) cls += " new-msg";
+        else if (isChanged) cls += " compacted";
+
+        let badges = "";
+        if (isRemoved) badges = '<span class="badge badge-removed">移除</span>';
+        else if (isNew) badges = '<span class="badge badge-added">新增</span>';
+        else if (isChanged) badges = '<span class="badge badge-changed">变化</span>';
+
+        const jsonStr = JSON.stringify(msg, null, 2);
+        return `<div class="${cls}" data-idx="${idx}" data-side="${side}" onclick="highlightPair(this)">
+            <div class="msg-meta"><span>#${idx} ${role}</span>${badges}</div>
+            <div class="msg-body">${escapeHtml(jsonStr)}</div>
+        </div>`;
+    }
+
+    function highlightPair(el) {
+        document.querySelectorAll(".msg.highlight-target").forEach(m => m.classList.remove("highlight-target"));
+        el.classList.add("highlight-target");
+
+        const side = el.dataset.side;
+        const idx = parseInt(el.dataset.idx);
+
+        let targetIdx, targetSide;
+        if (side === "left") {
+            targetIdx = indexMapping.indexOf(idx);
+            targetSide = "right";
+        } else {
+            targetIdx = indexMapping[idx];
+            targetSide = "left";
+        }
+
+        if (targetIdx >= 0) {
+            const target = document.querySelector(`.msg[data-side="${targetSide}"][data-idx="${targetIdx}"]`);
+            if (target) {
+                target.classList.add("highlight-target");
+                target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+        }
+    }
+
+    function syncScroll(left, right) {
+        let syncing = false;
+        left.addEventListener("scroll", () => {
+            if (syncing) return;
+            syncing = true;
+            right.scrollTop = left.scrollTop;
+            requestAnimationFrame(() => syncing = false);
+        });
+        right.addEventListener("scroll", () => {
+            if (syncing) return;
+            syncing = true;
+            left.scrollTop = right.scrollTop;
+            requestAnimationFrame(() => syncing = false);
+        });
+    }
+
+    // ============ Raw JSON ============
+    function showRawJson() {
+        if (!originalData || !compactedMessages) return;
+        const output = {
+            request_id: originalData.request_id + "_compacted_t" + currentTier,
+            model: originalData.model,
+            system_prompt: originalData.system_prompt,
+            tools: originalData.tools,
+            messages: compactedMessages,
+        };
+        document.getElementById("rawJsonContent").textContent = JSON.stringify(output, null, 2);
+        document.getElementById("rawModal").classList.add("active");
+    }
+    function closeRawJson() { document.getElementById("rawModal").classList.remove("active"); }
+    function copyRawJson() { navigator.clipboard.writeText(document.getElementById("rawJsonContent").textContent); }
+
+    // ============ Tier 1/2: rule_compact_messages ============
+    const WRITE_TOOLS = new Set(["write_file", "edit_file"]);
+    const TODO_TOOL = "TodoWrite";
+
+    function ruleCompactMessages(messages, tier) {
+        if (tier <= 0 || !messages.length)
+            return { messages: [...messages], changed: false, tier: Math.max(0, tier), stats: {} };
+        const safeTier = Math.min(2, Math.max(0, tier));
+        const pStart = findProtectedTailStart(messages);
+        const toolMeta = collectToolMetadata(messages);
+        const updated = [...messages];
+        const stats = { protected: messages.length - pStart, read_file: 0, story_source: 0, graph_kept: 0, coord_kept: 0, assistant: 0, noncritical: 0, thinking: 0, write_input: 0, todo_dedup: 0 };
+        let changed = false;
+
+        // Tier 2: 预处理 TodoWrite 去重（只保留最后一次）
+        let obsoleteTodoIds = new Set();
+        if (safeTier >= 2) {
+            obsoleteTodoIds = collectObsoleteTodoIds(messages, pStart);
+        }
+
+        for (let i = 0; i < pStart; i++) {
+            const r = compactMessage(messages[i], safeTier, toolMeta, obsoleteTodoIds);
+            if (r.changed) { updated[i] = r.message; changed = true; }
+            for (const [k, v] of Object.entries(r.stats)) stats[k] = (stats[k] || 0) + v;
+        }
+        return { messages: updated, changed, tier: safeTier, stats };
+    }
+
+    // 收集需要删除的旧 TodoWrite 的 tool_use_id
+    function collectObsoleteTodoIds(messages, pStart) {
+        const allTodoIds = [];
+        for (let i = 0; i < pStart; i++) {
+            const msg = messages[i];
+            if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+            for (const block of msg.content) {
+                if (block.type === "tool_use" && block.name === TODO_TOOL) {
+                    allTodoIds.push(block.id);
+                }
+            }
+        }
+        // 保留最后一个，其余标记为 obsolete
+        return new Set(allTodoIds.slice(0, -1));
+    }
+
+    function compactMessage(message, tier, toolMeta, obsoleteTodoIds) {
+        const stats = { read_file: 0, story_source: 0, graph_kept: 0, coord_kept: 0, assistant: 0, noncritical: 0, thinking: 0, write_input: 0, todo_dedup: 0 };
+        const role = message.role || "";
+
+        // Assistant 消息处理
+        if (role === "assistant") {
+            if (!Array.isArray(message.content)) return { message, changed: false, stats };
+
+            let changed = false;
+            const newContent = [];
+
+            for (const block of message.content) {
+                const bType = block.type || "";
+
+                // Tier 2: thinking 块截断
+                if (bType === "thinking" && tier >= 2) {
+                    const text = block.thinking || "";
+                    if (text.length > TRUNCATE_CHARS) {
+                        stats.thinking++;
+                        changed = true;
+                        newContent.push({ ...block, thinking: text.slice(0, TRUNCATE_CHARS) + `... [truncated; original_chars=${text.length}]` });
+                        continue;
+                    }
+                }
+
+                // Tier 2: write_file/edit_file 输入压缩（只保留 path）
+                if (bType === "tool_use" && tier >= 2 && WRITE_TOOLS.has(block.name || "")) {
+                    const origInput = block.input || {};
+                    if (Object.keys(origInput).length > 1 || !("path" in origInput)) {
+                        stats.write_input++;
+                        changed = true;
+                        newContent.push({ ...block, input: { path: origInput.path || "?" } });
+                        continue;
+                    }
+                }
+
+                // Tier 2: 旧 TodoWrite tool_use 删除
+                if (bType === "tool_use" && tier >= 2 && (block.name || "") === TODO_TOOL && obsoleteTodoIds.has(block.id)) {
+                    stats.todo_dedup++;
+                    changed = true;
+                    continue; // 跳过这个 block
+                }
+
+                // Tier 2: 纯文本 assistant（无 tool_use）截断
+                if (bType === "text" && tier >= 2 && !message.content.some(b => b.type === "tool_use")) {
+                    const text = block.text || "";
+                    const t = truncText(text);
+                    if (t !== text) {
+                        stats.assistant++;
+                        changed = true;
+                        newContent.push({ ...block, text: t });
+                        continue;
+                    }
+                }
+
+                newContent.push(block);
+            }
+
+            if (!changed) return { message, changed: false, stats };
+            return { message: { ...message, content: newContent }, changed: true, stats };
+        }
+
+        // User 消息处理（tool_result）
+        if (role !== "user" || !Array.isArray(message.content))
+            return { message, changed: false, stats };
+
+        let changed = false;
+        const parts = [...message.content];
+        for (let i = 0; i < message.content.length; i++) {
+            const p = message.content[i];
+            if ((p.type || "") !== "tool_result") continue;
+            if (p.is_error) continue;
+
+            // Tier 2: 旧 TodoWrite tool_result 删除
+            if (tier >= 2 && obsoleteTodoIds.has(p.tool_use_id)) {
+                stats.todo_dedup++;
+                changed = true;
+                parts[i] = null; // 标记删除
+                continue;
+            }
+
+            const meta = toolMeta[p.tool_use_id] || {};
+            const name = meta.name || "";
+            const input = meta.input || {};
+            const origText = typeof p.content === "string" ? p.content : "";
+
+            if (name === "send_message" && (input.to || "") === "graph_agent") { stats.graph_kept++; continue; }
+            if (COORDINATION_TOOLS.has(name)) { stats.coord_kept++; continue; }
+
+            let newText = null;
+            if (name === READ_FILE_TOOL) { newText = readFilePH(input, origText); stats.read_file++; }
+            else if (STORY_SOURCE_TOOLS.has(name)) { newText = storySourcePH(name, input); stats.story_source++; }
+            else if (tier >= 2) { newText = truncText(origText); if (newText !== origText) stats.noncritical++; else newText = null; }
+
+            if (newText === null || newText === origText) continue;
+            parts[i] = { ...p, content: newText };
+            changed = true;
+        }
+
+        // 过滤掉被标记删除的 null
+        const filtered = changed ? parts.filter(p => p !== null) : parts;
+        if (!changed) return { message, changed: false, stats };
+        return { message: { ...message, content: filtered }, changed: true, stats };
+    }
+
+    // ============ Tier 3 ============
+    async function tier3Compact(messages, apiKey, baseUrl, model) {
+        const ruleResult = ruleCompactMessages(messages, 2);
+        const src = ruleResult.messages;
+        const pStart = findProtectedTailStart(src);
+        const delta = src.slice(0, pStart);
+        const tail = src.slice(pStart);
+        if (!delta.length) return { messages: src, changed: ruleResult.changed, tier: 3, stats: ruleResult.stats };
+
+        const summary = await callLLM(apiKey, baseUrl, model,
+            `You are compacting a novel-agent session.\n\nWrite private reasoning in <analysis>. It will be discarded.\nWrite only durable handoff state in <summary>. The summary will replace old context.\n\nRules:\n- Preserve all non-tool user instructions exactly unless they are extremely long.\n- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n- Do not turn unknown graph evidence into facts.\n- Do not invent node IDs, ledger IDs, chapter IDs, scene IDs, or timeline facts.\n- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, warnings.\n- For outline and character-card facts, include only what affects the current work.\n- Prefer current authoritative story sources over old assistant narration.\n- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n- Treat send_message to graph_agent as expensive graph evidence that should be preserved.\n- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.\n- The protected tail will be appended after this summary, so do not repeat it verbatim.\n\n<old_history>\n${JSON.stringify(delta)}\n</old_history>`
+        );
+
+        return {
+            messages: [{ role: "user", content: `<compressed_context>${summary}</compressed_context>` }, ...tail],
+            changed: true, tier: 3,
+            stats: { ...ruleResult.stats, summary: true },
+        };
+    }
+
+    async function callLLM(apiKey, baseUrl, model, prompt) {
+        const url = baseUrl.replace(/\/+$/, "") + "/v1/messages";
+        const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+            body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: "user", content: prompt }] }),
+        });
+        if (!resp.ok) throw new Error(`API ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+        const data = await resp.json();
+        const raw = (data.content || []).map(b => b.text || "").join("");
+        const m = raw.match(/<summary>([\s\S]*?)<\/summary>/i);
+        return m ? m[1].trim() : raw.trim();
+    }
+
+    // ============ Helpers ============
+    function findProtectedTailStart(msgs) {
+        let c = 0, t = 0, s = msgs.length;
+        while (s > 0 && (c < PROTECTED_TAIL_MESSAGES || t < PROTECTED_TAIL_TOKENS)) {
+            s--; c++; t += Math.max(1, JSON.stringify(msgs[s]).length / 4);
+        }
+        while (s > 0 && isToolResult(msgs[s]) && hasToolUse(msgs[s - 1])) s--;
+        return s;
+    }
+    function collectToolMetadata(msgs) {
+        const m = {};
+        for (const msg of msgs) {
+            if (!hasToolUse(msg)) continue;
+            for (const b of (Array.isArray(msg.content) ? msg.content : []))
+                if (b.type === "tool_use" && b.id) m[b.id] = { name: b.name || "", input: b.input || {} };
+        }
+        return m;
+    }
+    function hasToolUse(msg) { return msg.role === "assistant" && Array.isArray(msg.content) && msg.content.some(b => b.type === "tool_use"); }
+    function isToolResult(msg) { return msg.role === "user" && Array.isArray(msg.content) && msg.content.some(p => p.type === "tool_result"); }
+    function readFilePH(input, c) { return `[read_file compacted: path=${input.path || "?"}, chars=${(c||"").length}; reread if exact text is needed]`; }
+    function storySourcePH(name, input) {
+        if (name === "get_ledger_brief") return `[ledger_brief compacted: ch=${input.current_chapter||"?"}, types=${Array.isArray(input.ledger_types)?input.ledger_types.join(","):"all"}, locked=${input.include_locked!==false}; rerun if needed]`;
+        if (name === "get_character_cards") return `[character_cards compacted: ids=${Array.isArray(input.character_ids)?input.character_ids.join(","):"?"}; rerun if needed]`;
+        return "[story_source compacted; rerun if needed]";
+    }
+    function truncText(s) { s = String(s||""); return s.length <= TRUNCATE_CHARS ? s : s.slice(0, TRUNCATE_CHARS) + `... [truncated; original_chars=${s.length}]`; }
+    function escapeHtml(t) { const d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
+    function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
+    </script>
+</body>
+</html>

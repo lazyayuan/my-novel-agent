@@ -29,6 +29,8 @@ COORDINATION_TOOLS = {
     "plan_approval",
 }
 READ_FILE_TOOL = "read_file"
+WRITE_TOOLS: set[str] = {"write_file", "edit_file"}
+TODO_TOOL = "TodoWrite"
 TRUNCATE_CHARS = 50
 
 
@@ -104,14 +106,23 @@ def rule_compact_messages(
         "coordination_state_preserved": 0,
         "assistant_compacted": 0,
         "noncritical_tool_result_compacted": 0,
+        "thinking_compacted": 0,
+        "write_input_compacted": 0,
+        "todo_dedup_removed": 0,
     }
     changed = False
+
+    # Tier 2: 收集需要删除的旧 TodoWrite IDs
+    obsolete_todo_ids: set[str] = set()
+    if safe_tier >= 2:
+        obsolete_todo_ids = _collect_obsolete_todo_ids(messages, protected_start)
 
     for idx in range(protected_start):
         compacted_message, message_changed, message_stats = _compact_message(
             messages[idx],
             tier=safe_tier,
             tool_meta=tool_meta,
+            obsolete_todo_ids=obsolete_todo_ids,
         )
         if message_changed:
             updated_messages[idx] = compacted_message
@@ -173,7 +184,13 @@ def shrink_summary_delta(messages: list) -> list:
     return reduced
 
 
-def _compact_message(message: dict, *, tier: int, tool_meta: dict) -> tuple[dict, bool, dict]:
+def _compact_message(
+    message: dict,
+    *,
+    tier: int,
+    tool_meta: dict,
+    obsolete_todo_ids: set[str] | None = None,
+) -> tuple[dict, bool, dict]:
     stats = {
         "read_file_compacted": 0,
         "story_source_compacted": 0,
@@ -181,23 +198,68 @@ def _compact_message(message: dict, *, tier: int, tool_meta: dict) -> tuple[dict
         "coordination_state_preserved": 0,
         "assistant_compacted": 0,
         "noncritical_tool_result_compacted": 0,
+        "thinking_compacted": 0,
+        "write_input_compacted": 0,
+        "todo_dedup_removed": 0,
     }
     role = str((message or {}).get("role") or "")
     content = (message or {}).get("content")
 
     if role == "assistant":
-        if _message_has_tool_use(message):
+        if not isinstance(content, list):
+            # 纯文本 assistant（无 tool_use）
+            if tier < 2:
+                return message, False, stats
+            assistant_text = _assistant_text_content(content)
+            if assistant_text is None:
+                return message, False, stats
+            truncated = _truncate_text(assistant_text)
+            if truncated == assistant_text:
+                return message, False, stats
+            stats["assistant_compacted"] = 1
+            return _replace_message_content(message, _assistant_replacement_content(content, truncated)), True, stats
+
+        # assistant 消息含 content list（可能有 thinking、tool_use、text blocks）
+        changed = False
+        new_blocks = []
+        for block in content:
+            block_type = _block_type(block)
+
+            # Tier 2: thinking 块截断
+            if block_type == "thinking" and tier >= 2:
+                thinking_text = str(_block_value(block, "thinking") or "")
+                if len(thinking_text) > TRUNCATE_CHARS:
+                    stats["thinking_compacted"] += 1
+                    changed = True
+                    new_block = dict(block)
+                    new_block["thinking"] = thinking_text[:TRUNCATE_CHARS] + f"... [truncated; original_chars={len(thinking_text)}]"
+                    new_blocks.append(new_block)
+                    continue
+
+            # Tier 2: write_file/edit_file 输入压缩（只保留 path）
+            if block_type == "tool_use" and tier >= 2 and str(_block_value(block, "name") or "") in WRITE_TOOLS:
+                orig_input = dict(_block_value(block, "input") or {})
+                if len(orig_input) > 1 or "path" not in orig_input:
+                    stats["write_input_compacted"] += 1
+                    changed = True
+                    new_block = dict(block)
+                    new_block["input"] = {"path": orig_input.get("path", "?")}
+                    new_blocks.append(new_block)
+                    continue
+
+            # Tier 2: 旧 TodoWrite tool_use 删除
+            if block_type == "tool_use" and tier >= 2 and str(_block_value(block, "name") or "") == TODO_TOOL:
+                block_id = str(_block_value(block, "id") or "")
+                if obsolete_todo_ids and block_id in obsolete_todo_ids:
+                    stats["todo_dedup_removed"] += 1
+                    changed = True
+                    continue  # 跳过此 block
+
+            new_blocks.append(block)
+
+        if not changed:
             return message, False, stats
-        if tier < 2:
-            return message, False, stats
-        assistant_text = _assistant_text_content(content)
-        if assistant_text is None:
-            return message, False, stats
-        truncated = _truncate_text(assistant_text)
-        if truncated == assistant_text:
-            return message, False, stats
-        stats["assistant_compacted"] = 1
-        return _replace_message_content(message, _assistant_replacement_content(content, truncated)), True, stats
+        return _replace_message_content(message, new_blocks), True, stats
 
     if role != "user" or not isinstance(content, list):
         return message, False, stats
@@ -209,7 +271,15 @@ def _compact_message(message: dict, *, tier: int, tool_meta: dict) -> tuple[dict
             continue
         if _part_is_error(part):
             continue
+
+        # Tier 2: 旧 TodoWrite tool_result 删除
         tool_use_id = _part_value(part, "tool_use_id")
+        if tier >= 2 and obsolete_todo_ids and str(tool_use_id or "") in obsolete_todo_ids:
+            stats["todo_dedup_removed"] += 1
+            new_parts[index] = None
+            changed = True
+            continue
+
         tool_name = str((tool_meta.get(tool_use_id) or {}).get("name") or "")
         tool_input = dict((tool_meta.get(tool_use_id) or {}).get("input") or {})
         original_text = str(_part_value(part, "content") or "")
@@ -235,9 +305,11 @@ def _compact_message(message: dict, *, tier: int, tool_meta: dict) -> tuple[dict
         new_parts[index] = _replace_part_content(part, new_text)
         changed = True
 
-    if not changed:
-        return message, False, stats
-    return _replace_message_content(message, new_parts), True, stats
+    # 过滤掉被标记删除的 None
+    if changed:
+        new_parts = [p for p in new_parts if p is not None]
+        return _replace_message_content(message, new_parts), True, stats
+    return message, False, stats
 
 
 def _find_protected_tail_start(messages: list, *, min_count: int, min_tokens: int) -> int:
@@ -271,6 +343,24 @@ def _collect_tool_metadata(messages: list) -> dict:
                 "input": dict(_block_value(block, "input") or {}),
             }
     return tool_meta
+
+
+def _collect_obsolete_todo_ids(messages: list, protected_start: int) -> set[str]:
+    """收集保护区之前所有 TodoWrite 的 tool_use_id，只保留最后一次。"""
+    all_todo_ids: list[str] = []
+    for idx in range(protected_start):
+        message = messages[idx]
+        if str((message or {}).get("role") or "") != "assistant":
+            continue
+        for block in _content_as_list((message or {}).get("content")):
+            if _block_type(block) != "tool_use":
+                continue
+            if str(_block_value(block, "name") or "") == TODO_TOOL:
+                block_id = str(_block_value(block, "id") or "")
+                if block_id:
+                    all_todo_ids.append(block_id)
+    # 保留最后一个，其余标记为 obsolete
+    return set(all_todo_ids[:-1]) if len(all_todo_ids) > 1 else set()
 
 
 def _assistant_text_content(content) -> str | None:
