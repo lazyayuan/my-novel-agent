@@ -154,6 +154,10 @@
             border-left-color: #4caf50;
             background: rgba(76, 175, 80, 0.1);
         }
+        .msg.synthetic-msg {
+            border-left-color: #2196f3;
+            background: rgba(33, 150, 243, 0.1);
+        }
         .msg.highlight-target {
             outline: 2px solid #ff9800;
             outline-offset: -2px;
@@ -176,6 +180,7 @@
         .badge-changed { background: #ff9800; color: #000; }
         .badge-removed { background: #f44336; color: #fff; }
         .badge-added { background: #4caf50; color: #fff; }
+        .badge-synthetic { background: #2196f3; color: #fff; }
         .msg-body {
             font-family: "Fira Code", "Cascadia Code", monospace;
             white-space: pre-wrap;
@@ -287,6 +292,18 @@
                 <label>Model</label>
                 <input type="text" id="modelName" placeholder="从 JSON 自动读取" oninput="saveConfig()">
             </div>
+            <div class="config-field">
+                <label>压缩最大输出 Token</label>
+                <input type="number" id="maxCompactionTokens" value="8192" min="512" step="512" oninput="saveConfig()">
+            </div>
+            <div class="config-field">
+                <label>缓冲区最小 Token</label>
+                <input type="number" id="bufferMinTokens" value="20000" min="1000" step="1000" oninput="saveConfig()">
+            </div>
+            <div class="config-field">
+                <label>缓冲区比例 (0-1)</label>
+                <input type="number" id="bufferRatio" value="0.10" min="0.01" max="0.50" step="0.01" oninput="saveConfig()">
+            </div>
         </div>
     </div>
 
@@ -317,6 +334,10 @@
         <div class="stat-item">
             <span class="stat-label">Tier:</span>
             <span class="stat-value" id="statTier">-</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-label">缓冲区:</span>
+            <span class="stat-value" id="statBuffer" style="font-size:13px;">-</span>
         </div>
     </div>
 
@@ -386,12 +407,18 @@
         if (cfg.apiKey) document.getElementById("apiKey").value = cfg.apiKey;
         if (cfg.baseUrl) document.getElementById("baseUrl").value = cfg.baseUrl;
         if (cfg.modelName) document.getElementById("modelName").value = cfg.modelName;
+        if (cfg.maxCompactionTokens) document.getElementById("maxCompactionTokens").value = cfg.maxCompactionTokens;
+        if (cfg.bufferMinTokens) document.getElementById("bufferMinTokens").value = cfg.bufferMinTokens;
+        if (cfg.bufferRatio) document.getElementById("bufferRatio").value = cfg.bufferRatio;
     }
     function saveConfig() {
         localStorage.setItem("compactTestConfig", JSON.stringify({
             apiKey: document.getElementById("apiKey").value,
             baseUrl: document.getElementById("baseUrl").value,
             modelName: document.getElementById("modelName").value,
+            maxCompactionTokens: document.getElementById("maxCompactionTokens").value,
+            bufferMinTokens: document.getElementById("bufferMinTokens").value,
+            bufferRatio: document.getElementById("bufferRatio").value,
         }));
     }
     function toggleConfig() {
@@ -490,6 +517,20 @@
         document.getElementById("statCompacted").textContent = compactedMessages.length;
         document.getElementById("statRatio").textContent = (compChars / leftChars * 100).toFixed(1) + "%";
         document.getElementById("statTier").textContent = "Tier " + tier;
+
+        // 显示缓冲区信息
+        if (tier === 3) {
+            const bufferMin = parseInt(document.getElementById("bufferMinTokens").value) || 20000;
+            const bufferRatio = parseFloat(document.getElementById("bufferRatio").value) || 0.10;
+            const contextWindow = originalData.context_window || 0;
+            const buffer = contextWindow > 0 ? Math.max(bufferMin, Math.round(contextWindow * bufferRatio)) : bufferMin;
+            const safePct = contextWindow > 0 ? ((1 - buffer / contextWindow) * 100).toFixed(1) + "%" : "N/A";
+            const incremental = result.stats && result.stats.incremental;
+            document.getElementById("statBuffer").textContent =
+                `${buffer >= 1000 ? (buffer/1000).toFixed(0) + "k" : buffer} tokens (阈值 ${safePct})${incremental ? " [增量]" : ""}`;
+        } else {
+            document.getElementById("statBuffer").textContent = "-";
+        }
         document.getElementById("rawJsonBtn").disabled = false;
 
         renderSplitView(leftMessages, compactedMessages, leftLabel, `Tier ${tier} 结果`);
@@ -501,12 +542,14 @@
         if (original.length === compacted.length) {
             indexMapping = compacted.map((_, i) => i);
         } else {
-            // Tier 3: first item is summary, rest are protected tail
-            const tailCount = compacted.length - 1;
+            // Tier 3: [summary, ...tail, synthetic]
+            // 找到 summary 和 synthetic（都是 new），tail 在中间
+            const tailCount = compacted.length - 2; // 减去 summary 和 synthetic
             indexMapping.push(-1); // summary
-            for (let i = 1; i < compacted.length; i++) {
+            for (let i = 1; i < compacted.length - 1; i++) {
                 indexMapping.push(original.length - tailCount + (i - 1));
             }
+            indexMapping.push(-1); // synthetic
         }
     }
 
@@ -542,8 +585,9 @@
         for (let i = 0; i < compacted.length; i++) {
             const origIdx = indexMapping[i];
             const isNew = origIdx === -1;
+            const isSynthetic = isNew && i === compacted.length - 1 && compacted.length > 1;
             const isChanged = !isNew && JSON.stringify(compacted[i]) !== JSON.stringify(original[origIdx]);
-            rightHtml += renderMsg(compacted[i], i, isChanged, false, isNew, "right");
+            rightHtml += renderMsg(compacted[i], i, isChanged, false, isNew, "right", isSynthetic);
         }
 
         leftPanel.innerHTML = leftHtml;
@@ -551,15 +595,17 @@
         syncScroll(leftPanel, rightPanel);
     }
 
-    function renderMsg(msg, idx, isChanged, isRemoved, isNew, side) {
+    function renderMsg(msg, idx, isChanged, isRemoved, isNew, side, isSynthetic) {
         const role = msg.role || "?";
         let cls = `msg role-${role}`;
         if (isRemoved) cls += " removed-msg";
+        else if (isSynthetic) cls += " synthetic-msg";
         else if (isNew) cls += " new-msg";
         else if (isChanged) cls += " compacted";
 
         let badges = "";
         if (isRemoved) badges = '<span class="badge badge-removed">移除</span>';
+        else if (isSynthetic) badges = '<span class="badge badge-synthetic">synthetic</span>';
         else if (isNew) badges = '<span class="badge badge-added">新增</span>';
         else if (isChanged) badges = '<span class="badge badge-changed">变化</span>';
 
@@ -777,6 +823,19 @@
     }
 
     // ============ Tier 3 ============
+
+    // 从消息列表中提取旧摘要（最后一个 <compressed_context>）
+    function extractPreviousSummary(messages) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const msg = messages[i];
+            if (msg.role !== "user" || Array.isArray(msg.content)) continue;
+            const text = String(msg.content || "");
+            const m = text.match(/<compressed_context>([\s\S]*?)<\/compressed_context>/i);
+            if (m) return { text: m[1].trim(), index: i };
+        }
+        return null;
+    }
+
     async function tier3Compact(messages, apiKey, baseUrl, model) {
         const ruleResult = ruleCompactMessages(messages, 2);
         const src = ruleResult.messages;
@@ -785,23 +844,51 @@
         const tail = src.slice(pStart);
         if (!delta.length) return { messages: src, changed: ruleResult.changed, tier: 3, stats: ruleResult.stats };
 
-        const summary = await callLLM(apiKey, baseUrl, model,
-            `You are compacting a novel-agent session.\n\nWrite private reasoning in <analysis>. It will be discarded.\nWrite only durable handoff state in <summary>. The summary will replace old context.\n\nRules:\n- Preserve all non-tool user instructions exactly unless they are extremely long.\n- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n- Do not turn unknown graph evidence into facts.\n- Do not invent node IDs, ledger IDs, chapter IDs, scene IDs, or timeline facts.\n- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, warnings.\n- For outline and character-card facts, include only what affects the current work.\n- Prefer current authoritative story sources over old assistant narration.\n- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n- Treat send_message to graph_agent as expensive graph evidence that should be preserved.\n- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.\n- The protected tail will be appended after this summary, so do not repeat it verbatim.\n\n<old_history>\n${JSON.stringify(delta)}\n</old_history>`
-        );
+        // 增量更新：提取旧摘要
+        const prevSummary = extractPreviousSummary(delta);
+        let summaryDelta = delta;
+        if (prevSummary) {
+            // 排除旧摘要消息，剩余为增量
+            summaryDelta = delta.filter((_, i) => i !== prevSummary.index);
+            // 若增量为空，跳过压缩
+            if (!summaryDelta.length) {
+                return { messages: src, changed: false, tier: 3, stats: ruleResult.stats };
+            }
+        }
+
+        // 构造 prompt
+        const rules = `Rules:\n- Preserve all non-tool user instructions exactly unless they are extremely long.\n- Preserve graph evidence with labels: graph-confirmed, source-text-only, unknown.\n- Do not turn unknown graph evidence into facts.\n- Do not invent node IDs, ledger IDs, chapter IDs, scene IDs, or timeline facts.\n- For ledger facts, keep concrete IDs and fields when present: use, taboo, linked, warnings.\n- For outline and character-card facts, include only what affects the current work.\n- Prefer current authoritative story sources over old assistant narration.\n- Treat read_file, outline, ledger, and character card tool outputs as rereadable sources.\n- Treat send_message to graph_agent as expensive graph evidence that should be preserved.\n- Treat TodoWrite, task, inbox, and team coordination results as stateful handoff data; do not assume they can be reread.\n- The protected tail will be appended after this summary, so do not repeat it verbatim.`;
+
+        let prompt;
+        if (prevSummary) {
+            prompt = `You are compacting a novel-agent session.\n\nWrite private reasoning in <analysis>. It will be discarded.\nWrite only durable handoff state in <summary>. The summary will replace old context.\n\n${rules}\n\n<previous-summary>\n${prevSummary.text}\n</previous-summary>\n\n<old_history>\n${JSON.stringify(summaryDelta)}\n</old_history>\n\nMerge the previous summary with the new history.\nPreserve still-true facts, remove stale ones, merge new developments.`;
+        } else {
+            prompt = `You are compacting a novel-agent session.\n\nWrite private reasoning in <analysis>. It will be discarded.\nWrite only durable handoff state in <summary>. The summary will replace old context.\n\n${rules}\n\n<old_history>\n${JSON.stringify(summaryDelta)}\n</old_history>\n\nCreate a new anchored summary from the conversation history.`;
+        }
+
+        const maxTokens = Math.min(8192, parseInt(document.getElementById("maxCompactionTokens").value) || 8192);
+        const summary = await callLLM(apiKey, baseUrl, model, prompt, maxTokens);
+
+        // synthetic message 放在最后（保护区之后）
+        const syntheticMsg = { role: "user", content: "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed." };
 
         return {
-            messages: [{ role: "user", content: `<compressed_context>${summary}</compressed_context>` }, ...tail],
+            messages: [
+                { role: "user", content: `<compressed_context>${summary}</compressed_context>` },
+                ...tail,
+                syntheticMsg,
+            ],
             changed: true, tier: 3,
-            stats: { ...ruleResult.stats, summary: true },
+            stats: { ...ruleResult.stats, summary: true, incremental: !!prevSummary },
         };
     }
 
-    async function callLLM(apiKey, baseUrl, model, prompt) {
+    async function callLLM(apiKey, baseUrl, model, prompt, maxTokens) {
         const url = baseUrl.replace(/\/+$/, "") + "/v1/messages";
         const resp = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-            body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: "user", content: prompt }] }),
+            body: JSON.stringify({ model, max_tokens: maxTokens || 8192, messages: [{ role: "user", content: prompt }] }),
         });
         if (!resp.ok) throw new Error(`API ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
         const data = await resp.json();
