@@ -4032,6 +4032,7 @@ PROMPTS = PromptRuntime(
     tools_provider=tools_for_prompt,
     skills_provider=SKILLS.metadata,
     model_provider=current_model_id,
+    permissions_config=PERMISSIONS_CONFIG,
 )
 HOOKS = HookManager(workdir=WORKDIR)
 
@@ -5514,31 +5515,41 @@ def main():
                 print()
                 # Auto-process inbox: if teammates sent messages during
                 # agent_loop, process them immediately without waiting for
-                # user input.
+                # user input.  Also wait for active teammates to finish
+                # before returning to the REPL prompt.
+                _drain_max_wait = 300  # 最长等待秒数
+                _drain_waited = 0
                 while True:
                     pending = BUS.peek_inbox("lead_agent")
-                    if not pending:
-                        break
-                    log_event("auto_inbox_drain", "repl", {"count": len(pending)})
-                    if lead_poller:
-                        lead_poller.inbox_event.clear()
-                    if lead_poller:
-                        lead_poller.pause()
-                    try:
-                        agent_loop(history, turn_query=None)
-                    finally:
+                    if pending:
+                        _drain_waited = 0  # 有消息就重置等待计时
+                        log_event("auto_inbox_drain", "repl", {"count": len(pending)})
                         if lead_poller:
-                            lead_poller.resume()
-                    response_content = history[-1]["content"]
-                    assistant_text = flatten_text_content(response_content).strip()
-                    if assistant_text:
-                        _sync_openviking_message("assistant", assistant_text)
-                    new_msgs = history[history_len_before:]
-                    if new_msgs:
-                        SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
-                        history_len_before = len(history)
-                    log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
-                    print()
+                            lead_poller.inbox_event.clear()
+                        if lead_poller:
+                            lead_poller.pause()
+                        try:
+                            agent_loop(history, turn_query=None)
+                        finally:
+                            if lead_poller:
+                                lead_poller.resume()
+                        response_content = history[-1]["content"]
+                        assistant_text = flatten_text_content(response_content).strip()
+                        if assistant_text:
+                            _sync_openviking_message("assistant", assistant_text)
+                        new_msgs = history[history_len_before:]
+                        if new_msgs:
+                            SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
+                            history_len_before = len(history)
+                        log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
+                        print()
+                        continue
+                    # 无待处理消息：如果有活跃 teammate，等待其完成
+                    if TEAM._has_active_teammates() and _drain_waited < _drain_max_wait:
+                        time.sleep(POLL_INTERVAL)
+                        _drain_waited += POLL_INTERVAL
+                        continue
+                    break
                 # Eval-mode fallback: LeadInboxPoller 不可用时，等待活跃 teammate
                 # 完成后再回到 input()，避免 teammate 消息被永久阻塞在 inbox。
                 if not lead_poller:

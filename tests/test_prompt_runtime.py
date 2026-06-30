@@ -50,8 +50,8 @@ BODY {{agent_name}} {{agent_role}}
         runtime = self.make_runtime()
 
         prompt = runtime.build("lead", agent_name="lead", agent_role="planner", team_name="alpha")
+        self.assertLess(prompt.index("BODY"), prompt.index("CORE"))
         self.assertLess(prompt.index("CORE"), prompt.index("RULES"))
-        self.assertLess(prompt.index("RULES"), prompt.index("BODY"))
         self.assertIn(DYNAMIC_BOUNDARY, prompt)
         self.assertIn("Role: planner", prompt)
 
@@ -137,6 +137,199 @@ BODY
         state["model"] = "model-b"
         second = runtime.build("lead", agent_name="lead")
         self.assertIn("Model: model-b", second)
+
+    def test_permissions_section_rendered_when_config_provided(self):
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "lead",
+            """---
+name: lead
+sections: [core]
+dynamic: [permissions]
+---
+BODY
+""",
+        )
+        (self.root / "config").mkdir(parents=True, exist_ok=True)
+        (self.root / "config" / "permissions.json").write_text(
+            json.dumps({
+                "global": {
+                    "read_allow": [{"pattern": "chapters/*.md"}],
+                    "read_deny": [],
+                    "write_allow": [],
+                    "write_deny": [],
+                },
+                "roles": {"lead": {"read_allow": [], "read_deny": [], "write_allow": [], "write_deny": []}},
+            }),
+            encoding="utf-8",
+        )
+        perms = load_permissions(self.root)
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+            permissions_config=perms,
+        )
+
+        prompt = runtime.build("lead", agent_name="lead")
+        self.assertIn("Permissions for lead", prompt)
+        # 应显示生效结果，不显示原始 allow/deny 分类
+        self.assertNotIn("read_allow", prompt)
+        self.assertNotIn("read_deny", prompt)
+        # 应显示实际可读
+        self.assertIn("可读", prompt)
+        self.assertIn("chapters/*.md", prompt)
+
+    def test_permissions_deny_overrides_allow_in_prompt(self):
+        """deny 规则应覆盖 allow，在提示词中不显示为可读。"""
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "lead",
+            """---
+name: lead
+sections: [core]
+dynamic: [permissions]
+---
+BODY
+""",
+        )
+        (self.root / "config").mkdir(parents=True, exist_ok=True)
+        (self.root / "config" / "permissions.json").write_text(
+            json.dumps({
+                "global": {
+                    "read_allow": [
+                        {"pattern": "chapters/*.md"},
+                        {"pattern": "planning/outlines/global.md"},
+                    ],
+                    "read_deny": [
+                        {"pattern": "planning/outlines/global.md", "reason": "已在系统提示中"},
+                    ],
+                    "write_allow": [],
+                    "write_deny": [],
+                },
+                "roles": {"lead": {"read_allow": [], "read_deny": [], "write_allow": [], "write_deny": []}},
+            }),
+            encoding="utf-8",
+        )
+        perms = load_permissions(self.root)
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+            permissions_config=perms,
+        )
+
+        prompt = runtime.build("lead", agent_name="lead")
+        # global.md 在 allow 和 deny 中都出现，deny 胜出，不应出现在可读列表
+        self.assertIn("chapters/*.md", prompt)
+        # 不再渲染"不可读"section，deny 的 pattern 不应出现在提示词中
+        self.assertNotIn("不可读", prompt)
+        self.assertNotIn("planning/outlines/global.md", prompt)
+
+    def test_permissions_dot_pattern_renders_as_all_paths(self):
+        """write_allow: "." 应渲染为"全部路径"而非一个点。"""
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "plan_agent",
+            """---
+name: plan_agent
+sections: [core]
+dynamic: [permissions]
+---
+BODY
+""",
+        )
+        (self.root / "config").mkdir(parents=True, exist_ok=True)
+        (self.root / "config" / "permissions.json").write_text(
+            json.dumps({
+                "global": {"read_allow": [], "read_deny": [], "write_allow": [], "write_deny": []},
+                "roles": {"plan_agent": {"write_allow": [{"pattern": "."}]}},
+            }),
+            encoding="utf-8",
+        )
+        perms = load_permissions(self.root)
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+            permissions_config=perms,
+        )
+
+        prompt = runtime.build("plan_agent", agent_name="plan_agent")
+        self.assertIn("（全部路径）", prompt)
+        self.assertNotIn("\n- .\n", prompt)  # 不应出现裸 "."
+
+    def test_permissions_dot_with_deny_renders_exclusion(self):
+        """write_allow: "." + write_deny 有内容 → 应渲染为"除...之外"。"""
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "plan_agent",
+            """---
+name: plan_agent
+sections: [core]
+dynamic: [permissions]
+---
+BODY
+""",
+        )
+        (self.root / "config").mkdir(parents=True, exist_ok=True)
+        (self.root / "config" / "permissions.json").write_text(
+            json.dumps({
+                "global": {"read_allow": [], "read_deny": [], "write_allow": [], "write_deny": []},
+                "roles": {
+                    "plan_agent": {
+                        "write_allow": [{"pattern": "."}],
+                        "write_deny": [
+                            {"pattern": "config/", "reason": "配置文件禁止修改"},
+                            {"pattern": ".env"},
+                        ],
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        perms = load_permissions(self.root)
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+            permissions_config=perms,
+        )
+
+        prompt = runtime.build("plan_agent", agent_name="plan_agent")
+        # 应显示"除...之外"的形式
+        self.assertIn("除", prompt)
+        self.assertIn("config/", prompt)
+        self.assertIn(".env", prompt)
+        # deny 部分仍应显示原因
+        self.assertIn("配置文件禁止修改", prompt)
+
+    def test_permissions_section_empty_when_config_missing(self):
+        self.write_section("core", "CORE")
+        self.write_agent(
+            "lead",
+            """---
+name: lead
+sections: [core]
+dynamic: [permissions]
+---
+BODY
+""",
+        )
+        runtime = PromptRuntime(
+            workdir=self.root,
+            model="test-model",
+            tools_provider=lambda: [],
+            skills_provider=lambda: [],
+            # no permissions_config
+        )
+
+        prompt = runtime.build("lead", agent_name="lead")
+        self.assertNotIn("Permissions for lead", prompt)
 
     def test_lead_prompt_tools_can_use_narrowed_allowlist(self):
         self.write_section("core", "CORE")

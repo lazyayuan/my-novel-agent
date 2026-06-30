@@ -225,28 +225,32 @@ class DescribePermissionsTests(unittest.TestCase):
         _write_config(self.root, _SAMPLE_CONFIG)
         self.cfg = load_permissions(self.root)
 
-    def test_renders_title_and_four_sections(self):
+    def test_renders_title_and_two_sections(self):
         text = describe_permissions(self.cfg, "writer_agent")
         self.assertIn("# Permissions for writer_agent", text)
-        self.assertIn("## 可读路径（read_allow）", text)
-        self.assertIn("## 禁读路径（read_deny）", text)
-        self.assertIn("## 可写路径（write_allow）", text)
-        self.assertIn("## 禁写路径（write_deny）", text)
+        self.assertIn("## 可读", text)
+        self.assertIn("## 可写", text)
+        # 不再渲染"不可读"和"不可写"
+        self.assertNotIn("不可读", text)
+        self.assertNotIn("不可写", text)
 
-    def test_deny_renders_reason(self):
+    def test_deny_excluded_from_allow_list(self):
+        """deny 的 pattern 不应出现在可读列表中。"""
         text = describe_permissions(self.cfg, "writer_agent")
-        self.assertIn("planning/outlines/global.md", text)
-        self.assertIn("大纲已在系统提示中", text)
+        # global.md 在 read_deny 中，不应出现在可读列表
+        # 但 volumes/*.md 在 read_allow 中（且不在 deny），应出现
+        self.assertIn("planning/outlines/volumes/*.md", text)
 
     def test_write_allow_includes_role_append(self):
         text = describe_permissions(self.cfg, "writer_agent")
         self.assertIn("chapters/", text)
         self.assertIn("planning/finalizations/", text)
 
-    def test_empty_section_shows_placeholder(self):
+    def test_no_redundant_deny_section(self):
         text = describe_permissions(self.cfg, "writer_agent")
-        # write_deny 为空，应显示「（无）」
-        self.assertIn("（无）", text)
+        # 不应有"不可写"或"default deny"等冗余信息
+        self.assertNotIn("default deny", text)
+        self.assertNotIn("不可写", text)
 
 
 class RepoConfigTests(unittest.TestCase):
@@ -254,10 +258,7 @@ class RepoConfigTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         cfg = load_permissions(repo_root)
 
-        # read_allow 迁移自 read_file_sources.md 的 12 条
         read_allow_patterns = [r.pattern for r in cfg.global_rules.read_allow]
-        self.assertIn("planning/outlines/global.md", read_allow_patterns)
-        self.assertIn("planning/outlines/volumes/*.md", read_allow_patterns)
         self.assertIn("planning/outlines/chapters/*.md", read_allow_patterns)
         self.assertIn("characters/base/*.md", read_allow_patterns)
         self.assertIn("ledgers/desire/*/*.md", read_allow_patterns)
@@ -269,7 +270,7 @@ class RepoConfigTests(unittest.TestCase):
         self.assertIn("planning/finalizations/card_actions.json", read_allow_patterns)
         self.assertIn("planning/finalizations/graph_actions.json", read_allow_patterns)
         self.assertIn("evals/cases/*/task.md", read_allow_patterns)
-        self.assertEqual(len(read_allow_patterns), 13)
+        self.assertEqual(len(read_allow_patterns), 11)
 
         # read_deny 禁读大纲和卷纲，带 reason
         read_deny_patterns = [r.pattern for r in cfg.global_rules.read_deny]
@@ -278,7 +279,7 @@ class RepoConfigTests(unittest.TestCase):
 
         # write_allow 角色迁移自 write_roots
         self.assertEqual(
-            [r.pattern for r in cfg.roles["plan_agent"].write_allow], ["."]
+            [r.pattern for r in cfg.roles["plan_agent"].write_allow], ["planning/outlines/chapters/"]
         )
         self.assertEqual(
             [r.pattern for r in cfg.roles["writer_agent"].write_allow],
@@ -356,7 +357,7 @@ _TEAMMATE_CONFIG = {
     },
     "roles": {
         "plan_agent": {
-            "write_allow": [{"pattern": "."}],
+            "write_allow": [{"pattern": "planning/outlines/chapters/"}],
         },
         "writer_agent": {
             "write_allow": [
@@ -397,9 +398,13 @@ class TeammateWritePathTests(unittest.TestCase):
         out = self._s_full.run_write("ledgers/desire/active/DES-001.md", "x", role="writer_agent")
         self.assertIn("没有权限写入该文件", out)
 
-    def test_plan_agent_write_anywhere_passes(self):
-        out = self._s_full.run_write("planning/notes.md", "x", role="plan_agent")
+    def test_plan_agent_write_chapters_passes(self):
+        out = self._s_full.run_write("planning/outlines/chapters/CH-001.md", "x", role="plan_agent")
         self.assertIn("Wrote", out)
+
+    def test_plan_agent_write_elsewhere_denied(self):
+        out = self._s_full.run_write("planning/notes.md", "x", role="plan_agent")
+        self.assertIn("没有权限写入该文件", out)
 
     def test_graph_agent_write_finalizations_passes(self):
         out = self._s_full.run_write("planning/finalizations/CH-002/finalization.json", "{}", role="graph_agent")

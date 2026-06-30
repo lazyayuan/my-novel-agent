@@ -1,8 +1,6 @@
 {
   "global": {
     "read_allow": [
-      {"pattern": "planning/outlines/global.md"},
-      {"pattern": "planning/outlines/volumes/*.md"},
       {"pattern": "planning/outlines/chapters/*.md"},
       {"pattern": "characters/base/*.md"},
       {"pattern": "ledgers/desire/*/*.md"},
@@ -30,7 +28,7 @@
       "write_deny": []
     },
     "plan_agent": {
-      "write_allow": [{"pattern": "."}]
+      "write_allow": [{"pattern": "planning/outlines/chapters/"}]
     },
     "writer_agent": {
       "write_allow": [

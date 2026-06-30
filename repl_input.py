@@ -115,10 +115,27 @@ def read_repl_input(session, prompt_text, inbox_event=None):
                     _fd2_status = f"fd={_fd2} INVALID"
             print(f"[eval-diag] read_repl_input: EOFError, stdin.closed={sys.stdin.closed}, {_fd2_status}", flush=True)
             raise
+
+    # 当 inbox_event 可用时，注册 inputhook 让 prompt_toolkit 事件循环
+    # 在空闲时检测 inbox 信号并主动退出，避免依赖后台线程调 app.exit()。
+    _inputhook = None
+    if inbox_event is not None:
+        import time as _time
+
+        def _inbox_check_hook(context):
+            """prompt_toolkit inputhook：每轮事件循环空闲时检查 inbox。"""
+            if inbox_event.is_set():
+                context.app.exit(result=None)
+                return
+            # 短暂 sleep 避免 busy loop，同时保持响应性
+            _time.sleep(0.1)
+
+        _inputhook = _inbox_check_hook
+
     try:
         if ANSI is not None:
-            return session.prompt(ANSI(prompt_text))
-        return session.prompt(prompt_text)
+            return session.prompt(ANSI(prompt_text), inputhook=_inputhook)
+        return session.prompt(prompt_text, inputhook=_inputhook)
     except EOFError:
         if inbox_event is not None and inbox_event.is_set():
             return None  # Inbox wakeup, not real EOF

@@ -93,15 +93,15 @@ class PromptRuntime:
                 context[str(key)] = value
 
         parts = []
+        rendered_body = self._render_placeholders(body, context).strip()
+        if rendered_body:
+            parts.append(rendered_body)
+
         for section_name in sections:
             section_text = self._load_section(section_name)
             rendered = self._render_placeholders(section_text, context)
             if rendered.strip():
                 parts.append(rendered.strip())
-
-        rendered_body = self._render_placeholders(body, context).strip()
-        if rendered_body:
-            parts.append(rendered_body)
 
         parts.append(DYNAMIC_BOUNDARY)
         for dynamic_name in dynamic_sections:

@@ -81,7 +81,6 @@ class WriterTrialTriggerTests(unittest.TestCase):
             "last_touched_chapter: CH-001\n"
             "linked:\n"
             "  characters: []\n"
-            "  events: []\n"
             "exposure_policy:\n"
             "  can_use: true\n"
             "  can_reveal: false\n"
@@ -127,7 +126,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
                     "old": {
                         "created_chapter": "CH-001",
                         "last_touched_chapter": "CH-001",
-                        "linked": {"characters": [], "events": []},
+                        "linked": {"characters": []},
                         "exposure_policy": {
                             "can_use": True, "can_reveal": False,
                             "can_intensify": True, "can_transform": True,
@@ -247,7 +246,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
             "schema_version": 1, "domain": "ledger", "chapter_id": "CH-005",
             "actions": [{
                 "op": "update", "id": "DES-001",
-                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": [], "events": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
+                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
                 "new": {"last_touched_chapter": "CH-005"},
             }],
         }, ensure_ascii=False)
@@ -277,7 +276,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
             "schema_version": 1, "domain": "ledger", "chapter_id": "CH-005",
             "actions": [{
                 "op": "update", "id": "DES-001",
-                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": [], "events": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
+                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
                 "new": {"last_touched_chapter": "CH-005"},
             }],
         }, ensure_ascii=False)
@@ -315,7 +314,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
             "schema_version": 1, "domain": "ledger", "chapter_id": "CH-005",
             "actions": [{
                 "op": "update", "id": "DES-001",
-                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": [], "events": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
+                "old": {"created_chapter": "CH-001", "last_touched_chapter": "CH-001", "linked": {"characters": []}, "exposure_policy": {"can_use": True, "can_reveal": False, "can_intensify": True, "can_transform": True}},
                 "new": {"last_touched_chapter": "CH-005"},
             }],
         }, ensure_ascii=False)

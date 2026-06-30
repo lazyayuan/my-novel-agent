@@ -2,7 +2,6 @@
 name: writer_agent
 sections:
   - core
-  - novel_outlines
   - novel_ledgers
   - novel_graph
   - character_cards
@@ -55,3 +54,5 @@ dynamic:
 ### 通知 Lead
 14. 用 `send_message` 通知 lead_agent：ledger + card 草案已完成，需 graph draft。
 15. 更新你自己拥有的任务，然后 `idle`。
+
+{{novel_context}}

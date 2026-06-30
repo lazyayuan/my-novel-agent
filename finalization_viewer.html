@@ -1196,12 +1196,6 @@ function renderLedgerTab(p) {
           <div class="tag-list">${action.linked.characters.map(c => `<span class="tag-item purple">${esc(c)}</span>`).join('')}</div>
         </div>`;
       }
-      if (action.linked.events && action.linked.events.length) {
-        html += `<div class="diff-field">
-          <div class="diff-field-name">linked.events</div>
-          <div class="tag-list">${action.linked.events.map(e => `<span class="tag-item blue">${esc(e)}</span>`).join('')}</div>
-        </div>`;
-      }
     }
 
     // Exposure policy

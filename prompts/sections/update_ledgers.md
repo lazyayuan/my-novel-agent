@@ -34,7 +34,7 @@
   "ledger": "desire",
   "title": "读者想知道苏晚晴为何回避旧事",
   "note": "CH-002：她主动截断旧事话题，把情绪压回体面，形成新的追问。",
-  "linked": {"characters": ["char_su_wanqing"], "events": ["EVT-002-03"]},
+  "linked": {"characters": ["char_su_wanqing"]},
   "exposure_policy": {
     "can_use": true,
     "can_reveal": false,
@@ -123,7 +123,7 @@
     “ledger”: “cost”,
     “title”: “主动靠近苏晚晴导致工作机会受损”,
     “note”: “CH-002：他推掉客户会面换取再次见面的可能，形成现实层面的代价。”,
-    “linked”: {“characters”: [“char_lin_muchen”], “events”: [“EVT-002-05”]},
+    “linked”: {“characters”: [“char_lin_muchen”]},
     “usage”: [“后续可让主管追责，迫使他在事业和旧情之间选择。”],
     “taboo”: [“不要让客户损失在下一章无代价消失。”]
   }
@@ -149,7 +149,7 @@
     "ledger": "info_gap",
     "title": "沈听雨回到这座城市的真实目的",
     "note": "CH-002：身份揭示后，新的悬念转向她为何回来以及是否主动接近林暮晨。",
-    "linked": {"characters": ["char_shen_tingyu"], "events": ["EVT-002-06"]},
+    "linked": {"characters": ["char_shen_tingyu"]},
     "exposure_policy": {
       "can_use": true,
       "can_reveal": false,

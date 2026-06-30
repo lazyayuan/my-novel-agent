@@ -139,23 +139,65 @@ def check_permission(
     return PermissionResult(allowed=False, reason=None)
 
 
-def _render_dimension(title: str, rules: tuple[PermissionRule, ...]) -> str:
+def _effective_patterns(config: PermissionsConfig, role: str, allow_key: str, deny_key: str) -> tuple[tuple[PermissionRule, ...], tuple[PermissionRule, ...]]:
+    """返回 (生效的 allow 规则, 生效的 deny 规则)。deny 同时出现在 allow 中时从 allow 移除。"""
+    allow_rules = list(_effective_rules(config, role, allow_key))
+    deny_rules = list(_effective_rules(config, role, deny_key))
+    deny_patterns = {r.pattern for r in deny_rules}
+    effective_allow = [r for r in allow_rules if r.pattern not in deny_patterns]
+    return tuple(effective_allow), tuple(deny_rules)
+
+
+def _display_pattern(pattern: str) -> str:
+    """将内部 pattern 转为人类可读的显示文本。"""
+    if pattern == ".":
+        return "（全部路径）"
+    return pattern
+
+
+def _render_effective(title: str, allow_rules: tuple[PermissionRule, ...], deny_rules: tuple[PermissionRule, ...]) -> str:
     lines = [f"## {title}"]
-    if not rules:
-        lines.append("- （无）")
-    else:
-        for rule in rules:
+
+    # 特殊处理：allow 包含 "." 且有 deny 时，合并为"除...之外"
+    has_dot = any(r.pattern == "." for r in allow_rules)
+    non_dot_rules = [r for r in allow_rules if r.pattern != "."]
+
+    if has_dot and deny_rules:
+        excluded = "、".join(_display_pattern(r.pattern) for r in deny_rules)
+        lines.append(f"- （除 {excluded} 之外的全部路径）")
+        for rule in non_dot_rules:
+            lines.append(f"- {_display_pattern(rule.pattern)}")
+        for rule in deny_rules:
             if rule.reason:
-                lines.append(f"- {rule.pattern}  — {rule.reason}")
+                lines.append(f"- {_display_pattern(rule.pattern)}  — {rule.reason}")
+    else:
+        for rule in allow_rules:
+            lines.append(f"- {_display_pattern(rule.pattern)}")
+        for rule in deny_rules:
+            if rule.reason:
+                lines.append(f"- {_display_pattern(rule.pattern)}  — {rule.reason}")
             else:
-                lines.append(f"- {rule.pattern}")
+                lines.append(f"- {_display_pattern(rule.pattern)}")
+
+    if not allow_rules and not deny_rules:
+        lines.append("- 全部禁止（default deny）")
     return "\n".join(lines)
 
 
 def describe_permissions(config: PermissionsConfig, role: str) -> str:
     parts = [f"# Permissions for {role}", ""]
-    parts.append(_render_dimension("可读路径（read_allow）", _effective_rules(config, role, "read_allow")))
-    parts.append(_render_dimension("禁读路径（read_deny）", _effective_rules(config, role, "read_deny")))
-    parts.append(_render_dimension("可写路径（write_allow）", _effective_rules(config, role, "write_allow")))
-    parts.append(_render_dimension("禁写路径（write_deny）", _effective_rules(config, role, "write_deny")))
+
+    read_allow, _ = _effective_patterns(config, role, "read_allow", "read_deny")
+    write_allow, write_deny = _effective_patterns(config, role, "write_allow", "write_deny")
+
+    # 只渲染可读/可写，不可读/不可写是冗余的
+    parts.append(_render_effective("可读", read_allow, ()))
+
+    # write_allow 包含 "." 且有 deny 时，渲染"除...之外"
+    has_dot_write = any(r.pattern == "." for r in write_allow)
+    if has_dot_write and write_deny:
+        parts.append(_render_effective("可写", write_allow, write_deny))
+    else:
+        parts.append(_render_effective("可写", write_allow, ()))
+
     return "\n\n".join(parts)

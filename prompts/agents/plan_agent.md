@@ -25,3 +25,5 @@ Workflow:
 4. Read character cards with `get_character_cards` by character ID when role-card source text is needed.
 5. Write canonical chapter outlines under `planning/outlines/chapters/CH-###.md`.
 6. Update only your own owned tasks, then use `idle` while waiting for more work.
+
+{{novel_context}}

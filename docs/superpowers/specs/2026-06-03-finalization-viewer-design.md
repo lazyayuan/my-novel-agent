@@ -129,7 +129,7 @@ planning/finalizations/
   - 没有 old 数据时标注 "old 数据不可用"
 - **特殊字段**：
   - `graph_refs`：蓝色标签列表
-  - `linked.characters` / `linked.events`：紫色标签列表
+  - `linked.characters`：紫色标签列表
   - `exposure_policy`：用 ✓/✗ 展示四个布尔值
   - `usage` / `taboo`：列表展示
 - **note diff**：核心审阅内容，逐行 diff 高亮
