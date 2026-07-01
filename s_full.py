@@ -113,6 +113,28 @@ _ctx_request_count = 0
 _CTX_PRINT_INTERVAL = 5
 POLL_INTERVAL = 5
 IDLE_TIMEOUT = 60
+_TOOL_TIMEOUT_SEC = 120
+
+
+def run_with_timeout(fn, *, timeout=_TOOL_TIMEOUT_SEC, **kwargs):
+    """在线程中执行工具函数，超时返回错误信息。"""
+    result_box = [None]
+    error_box = [None]
+
+    def _target():
+        try:
+            result_box[0] = fn(**kwargs)
+        except Exception as exc:
+            error_box[0] = exc
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    if t.is_alive():
+        return f"Error: Tool timed out ({timeout}s)"
+    if error_box[0] is not None:
+        raise error_box[0]
+    return result_box[0]
 
 
 VALID_MSG_TYPES = {"message", "reply", "broadcast", "shutdown_request",
@@ -1849,7 +1871,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                         output = str(MCP_RUNTIME.call_tool(b.name, tool_input, agent_name=agent_name))
                     else:
                         h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
-                        output = str(h(**tool_input))
+                        output = str(run_with_timeout(h, **tool_input))
                 except Exception as exc:
                     status = "error"
                     tool_error_count += 1
@@ -3437,7 +3459,7 @@ class TeammateManager:
                                 output = "Entering idle phase."
                             else:
                                 try:
-                                    output = self._dispatch_tool(name, block.name, tool_input)
+                                    output = run_with_timeout(self._dispatch_tool, name=name, tool_name=block.name, tool_input=tool_input)
                                     if block.name == "send_message":
                                         self.bus.mark_replied_from_send(name, tool_input.get("to", ""))
                                 except Exception as exc:
@@ -5052,7 +5074,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                     if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(block.name):
                         output = MCP_RUNTIME.call_tool(block.name, hook_context["tool_input"], agent_name="lead")
                     else:
-                        output = handler(**hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
+                        output = run_with_timeout(handler, **hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
                 except Exception as e:
                     tool_status = "error"
                     tool_error_count += 1
