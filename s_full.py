@@ -48,6 +48,7 @@ from model_runtime import ModelConfigError
 from model_runtime import ModelRuntime
 from mcp_runtime import MCPRuntime
 from openviking_memory import flatten_text_content
+from edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
 from openviking_memory import OpenVikingMemoryRuntime
 from prompt_runtime import PromptRuntime
 from repl_commands import render_repl_command_help
@@ -1006,31 +1007,186 @@ def run_bash(command: str) -> str:
     except subprocess.TimeoutExpired:
         return "Error: Timeout (120s)"
 
-def run_read(path: str, limit: int = None, start_line: int = None, end_line: int = None, role: str = "lead") -> str:
+_READ_DEFAULT_LIMIT = 2000
+_READ_MAX_LINE_LEN = 2000
+_READ_MAX_LINE_SUFFIX = f"... (line truncated to {_READ_MAX_LINE_LEN} chars)"
+_READ_MAX_BYTES = 50 * 1024  # 50 KB
+_READ_MAX_BYTES_LABEL = f"{_READ_MAX_BYTES // 1024} KB"
+_READ_SAMPLE_BYTES = 4096
+_READ_BINARY_EXTS = frozenset({
+    ".zip", ".tar", ".gz", ".exe", ".dll", ".so", ".class", ".jar", ".war",
+    ".7z", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods",
+    ".odp", ".bin", ".dat", ".obj", ".o", ".a", ".lib", ".wasm", ".pyc", ".pyo",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".mp3",
+    ".mp4", ".wav", ".avi", ".mkv", ".mov", ".flv", ".ttf", ".otf", ".woff",
+    ".woff2", ".eot", ".pdf",
+})
+
+
+def _is_binary(filepath: Path, sample: bytes) -> bool:
+    """Detect binary files by extension and content sampling."""
+    ext = filepath.suffix.lower()
+    if ext in _READ_BINARY_EXTS:
+        return True
+    if not sample:
+        return False
+    non_printable = sum(1 for b in sample if b == 0 or (b < 9 or (13 < b < 32)))
+    return non_printable / len(sample) > 0.3
+
+
+def _suggest_similar(filepath: Path) -> list[str]:
+    """Find files with similar names in the same directory."""
+    try:
+        parent = filepath.parent
+        if not parent.is_dir():
+            return []
+        base = filepath.name.lower()
+        matches = [
+            str(parent / f)
+            for f in os.listdir(parent)
+            if base in f.lower() or f.lower() in base
+        ]
+        return matches[:3]
+    except Exception:
+        return []
+
+
+def run_read(path: str, limit: int = None, start_line: int = None,
+             role: str = "lead") -> str:
+    """Read a file or directory with opencode-style structured output.
+
+    Design inspired by opencode's read tool:
+    - Line number prefix on every line
+    - XML-structured output (<path>, <type>, <content>)
+    - Directory listing support
+    - Multi-layer truncation: line count → line width → total bytes
+    - Binary file detection
+    - "Did you mean?" suggestions for missing files
+
+    Parameters:
+        path: workspace-relative or absolute file path
+        limit: max lines to read (default 2000)
+        start_line: 1-based line number to start from (default 1)
+        role: caller role for permission check
+    """
+    # --- resolve path ---
     try:
         target = safe_path(path)
     except ValueError as exc:
         return f"Error: {exc}"
+
+    # --- permission check ---
     result = check_permission(PERMISSIONS_CONFIG, role, "read", target, WORKDIR)
     if not result.allowed:
         return f"Error: {result.reason or _READ_DENY_DEFAULT}"
+
+    # --- file not found with suggestions ---
+    if not target.exists():
+        suggestions = _suggest_similar(target)
+        if suggestions:
+            return f"Error: File not found: {target}\n\nDid you mean one of these?\n" + "\n".join(suggestions)
+        return f"Error: File not found: {target}"
+
+    # --- directory listing ---
+    if target.is_dir():
+        try:
+            entries = sorted(os.listdir(target))
+            formatted = []
+            for name in entries:
+                child = target / name
+                if child.is_dir():
+                    formatted.append(name + "/")
+                else:
+                    formatted.append(name)
+            total = len(formatted)
+            read_limit = limit or _READ_DEFAULT_LIMIT
+            offset = max(1, start_line or 1) - 1
+            sliced = formatted[offset:offset + read_limit]
+            truncated = offset + len(sliced) < total
+            entries_text = "\n".join(sliced)
+            if truncated:
+                next_entry = offset + len(sliced) + 1
+                entries_text += f"\n\n(Showing {len(sliced)} of {total} entries. Use start_line={next_entry} to read beyond.)"
+            else:
+                entries_text += f"\n\n({total} entries)"
+            return "\n".join([
+                f"<path>{target}</path>",
+                "<type>directory</type>",
+                "<entries>",
+                entries_text,
+                "</entries>",
+            ])
+        except Exception as e:
+            return f"Error: {e}"
+
+    # --- read file ---
     try:
-        fp = target
-        lines = fp.read_text(encoding="utf-8").splitlines()
-        total = len(lines)
-        # start_line / end_line: 1-based, inclusive
-        if start_line or end_line:
-            s = max(1, start_line or 1) - 1  # convert to 0-based
-            e = min(total, end_line or total)  # end_line is inclusive, slice is exclusive
-            if s >= total:
-                return f"Error: start_line ({start_line}) exceeds total lines ({total})"
-            if e < s:
-                return f"Error: end_line ({end_line}) < start_line ({start_line})"
-            selected = lines[s:e]
-            return "\n".join(selected)[:50000]
-        if limit and limit < len(lines):
-            lines = lines[:limit] + [f"... ({len(lines) - limit} more lines; use start_line/end_line to read a specific range)"]
-        return "\n".join(lines)[:50000]
+        # sample for binary detection
+        with open(target, "rb") as f:
+            sample = f.read(_READ_SAMPLE_BYTES)
+
+        if _is_binary(target, sample):
+            return f"Error: Cannot read binary file: {target}"
+
+        # read all lines
+        text = target.read_text(encoding="utf-8")
+        all_lines = text.splitlines()
+        total = len(all_lines)
+
+        # determine range: offset-based like opencode
+        read_limit = limit or _READ_DEFAULT_LIMIT
+        offset = max(1, start_line or 1) - 1  # 0-based
+        if offset >= total and total > 0:
+            return f"Error: start_line ({start_line}) exceeds total lines ({total})"
+        selected_lines = all_lines[offset:offset + read_limit]
+        line_offset = offset + 1  # 1-based for display
+
+        # --- multi-layer truncation ---
+        byte_count = 0
+        raw = []
+        cut = False
+        more = False
+
+        for line in selected_lines:
+            # layer 1: line width truncation
+            if len(line) > _READ_MAX_LINE_LEN:
+                line = line[:_READ_MAX_LINE_LEN] + _READ_MAX_LINE_SUFFIX
+            # layer 2: total byte cap
+            line_bytes = len(line.encode("utf-8")) + (1 if raw else 0)
+            if byte_count + line_bytes > _READ_MAX_BYTES:
+                cut = True
+                break
+            raw.append(line)
+            byte_count += line_bytes
+
+        # check if there are more lines beyond what we read
+        if not cut:
+            end_of_read = offset + len(selected_lines)
+            if end_of_read < total and len(raw) == len(selected_lines):
+                more = True
+
+        # --- build output with line numbers ---
+        last_line = line_offset + len(raw) - 1
+        next_line = last_line + 1
+
+        content_lines = [f"{line_offset + i}: {line}" for i, line in enumerate(raw)]
+        content_text = "\n".join(content_lines)
+
+        if cut:
+            content_text += f"\n\n(Output capped at {_READ_MAX_BYTES_LABEL}. Showing lines {line_offset}-{last_line}. Use start_line={next_line} to continue.)"
+        elif more:
+            content_text += f"\n\n(Showing lines {line_offset}-{last_line} of {total}. Use start_line={next_line} to continue.)"
+        else:
+            content_text += f"\n\n(End of file - total {total} lines)"
+
+        return "\n".join([
+            f"<path>{target}</path>",
+            "<type>file</type>",
+            "<content>",
+            content_text,
+            "</content>",
+        ])
+
     except Exception as e:
         return f"Error: {e}"
 
@@ -1088,24 +1244,15 @@ def run_edit(path: str, old_string: str, new_string: str,
     result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
     if not result.allowed:
         return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
-    try:
-        fp = target
-        if not fp.exists():
-            return f"Error: File not found: {path}"
-        c = fp.read_text(encoding="utf-8")
-        count = c.count(old_string)
-        if count == 0:
-            return f"Error: old_string not found in {path}"
-        if not replace_all and count > 1:
-            return (f"Error: old_string found {count} times in {path}. "
-                    "It must be unique. Use replace_all=true to replace all, "
-                    "or provide a longer/more unique old_string.")
-        new_content = c.replace(old_string, new_string, -1 if replace_all else 1)
-        fp.write_text(new_content, encoding="utf-8")
-        n = count if replace_all else 1
-        return f"Edited {path} ({n} replacement{'s' if n > 1 else ''}){path_note}"
-    except Exception as e:
-        return f"Error: {e}"
+    # 使用支持模糊匹配的 edit_file（参照 opencode 实现）
+    edit_result = _edit_file_fuzzy(
+        path=str(target),
+        old_string=old_string,
+        new_string=new_string,
+        replace_all=replace_all,
+        workdir=str(WORKDIR),
+    )
+    return edit_result + path_note
 
 
 def run_get_ledger_brief(current_chapter: str, ledger_types: list = None,
@@ -1303,14 +1450,13 @@ def _subagent_tool_schema(name: str) -> dict:
     if name == "read_file":
         return {
             "name": "read_file",
-            "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。",
+            "description": "读取文件或目录内容。每行带行号前缀。默认读 2000 行，用 start_line + limit 分段读取。",
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "limit": {"type": "integer", "description": "最大返回行数（从头截断）。建议改用 start_line/end_line。"},
-                    "start_line": {"type": "integer", "description": "起始行号（1-based，含）。"},
-                    "end_line": {"type": "integer", "description": "终止行号（1-based，含）。"},
+                    "start_line": {"type": "integer", "description": "起始行号（1-based，默认 1）。"},
+                    "limit": {"type": "integer", "description": "从 start_line 起最多读取的行数（默认 2000）。"},
                 },
                 "required": ["path"],
             },
@@ -1326,20 +1472,7 @@ def _subagent_tool_schema(name: str) -> dict:
             },
         }
     if name == "edit_file":
-        return {
-            "name": "edit_file",
-            "description": "精确替换文件中的文本片段。old_string 必须唯一，除非 replace_all=true。",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "old_string": {"type": "string"},
-                    "new_string": {"type": "string"},
-                    "replace_all": {"type": "boolean", "default": False},
-                },
-                "required": ["path", "old_string", "new_string"],
-            },
-        }
+        return EDIT_FILE_TOOL_DEF
     if name == "graph_read_cypher":
         return {
             "name": "graph_read_cypher",
@@ -1478,16 +1611,16 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                 return str(edit_gate(caller, path, old_string, new_string, replace_all))
         return run_edit(path, old_string, new_string, replace_all)
 
-    def _delegated_read(path: str, limit=None, start_line=None, end_line=None) -> str:
+    def _delegated_read(path: str, limit=None, start_line=None) -> str:
         if caller_is_fixed:
             read_gate = getattr(globals().get("TEAM"), "_read_file_for_member", None)
             if callable(read_gate):
-                return str(read_gate(caller, path, limit, start_line, end_line))
-        return run_read(path, limit, start_line, end_line)
+                return str(read_gate(caller, path, limit, start_line))
+        return run_read(path, limit, start_line)
 
     sub_handlers = {
         "bash": lambda **kw: run_bash(kw["command"]),
-        "read_file": lambda **kw: _delegated_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line")),
+        "read_file": lambda **kw: _delegated_read(kw["path"], kw.get("limit"), kw.get("start_line")),
         "write_file": lambda **kw: _delegated_write(kw["path"], kw["content"]),
         "edit_file": lambda **kw: _delegated_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False)),
         "graph_read_cypher": lambda **kw: run_graph_read_cypher(kw["cypher"], kw.get("params"), kw.get("limit")),
@@ -2643,8 +2776,8 @@ class TeammateManager:
         return base
 
     def _read_file_for_member(self, name: str, path: str, limit: int = None,
-                               start_line: int = None, end_line: int = None) -> str:
-        return run_read(path, limit, start_line, end_line, role=name)
+                               start_line: int = None) -> str:
+        return run_read(path, limit, start_line, role=name)
 
     def _edit_file_for_member(self, name: str, path: str, old_string: str,
                               new_string: str, replace_all: bool = False) -> str:
@@ -2707,7 +2840,6 @@ class TeammateManager:
                 tool_input["path"],
                 tool_input.get("limit"),
                 tool_input.get("start_line"),
-                tool_input.get("end_line"),
             )
         if tool_name == "task":
             return run_subagent(
@@ -3286,7 +3418,7 @@ class TeammateManager:
                             close_usage_scope()
                             return
                         messages.append({"role": "assistant", "content": response.content})
-                        # -- 退出守卫：end_turn 和 idle 工具都检查 --
+                        # -- 退出守卫：end_turn 工具都检查 --
                         if response.stop_reason != "tool_use":
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
@@ -3702,7 +3834,7 @@ def _task_create_with_guard(**kw):
 
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
-    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), kw.get("end_line"), role="lead"),
+    "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit"), kw.get("start_line"), role="lead"),
     "write_file":       lambda **kw: run_write(kw["path"], kw["content"], role="lead"),
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_string"], kw["new_string"], kw.get("replace_all", False), role="lead"),
     "get_ledger_brief": lambda **kw: run_get_ledger_brief(kw["current_chapter"], kw.get("ledger_types"), kw.get("include_locked", True)),
@@ -3758,25 +3890,26 @@ _PLATFORM_HINT = "当前操作系统: Windows。请使用 Windows 命令（dir�
 TOOLS = [
     {"name": "bash", "description": f"执行 shell 命令。{_PLATFORM_HINT}",
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-    {"name": "read_file", "description": "读取文件内容。优先使用 start_line/end_line 读取所需行范围，避免全量读取大文件浪费上下文。",
+    {"name": "read_file", "description": (
+         "读取文件或目录内容。"
+         "每行带行号前缀（如 `42: content`）方便引用。"
+         "目录返回条目列表（子目录带 / 后缀）。"
+         "输出上限 50KB，超长行截断至 2000 字符。"
+         "默认从头读 2000 行；用 start_line 跳到指定行，用 limit 控制读取行数。"
+         "大文件用 start_line 分段读取，避免浪费上下文。"
+         "不确定路径时先用 bash 的 dir 或 ls 查找。"
+     ),
      "input_schema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
-         "limit": {"type": "integer", "description": "最大返回行数（从头截断），省略则读取全文。建议改用 start_line/end_line 精确指定范围。", "minimum": 1},
-         "start_line": {"type": "integer", "description": "起始行号（1-based，含）。配合 end_line 使用可只读取文件的指定区间。", "minimum": 1},
-         "end_line": {"type": "integer", "description": "终止行号（1-based，含）。配合 start_line 使用。", "minimum": 1},
+         "start_line": {"type": "integer", "description": "起始行号（1-based，默认 1）。用于跳转到文件指定位置。", "minimum": 1},
+         "limit": {"type": "integer", "description": "从 start_line 起最多读取的行数（默认 2000）。", "minimum": 1},
      }, "required": ["path"]}},
     {"name": "write_file", "description": "写入文件内容（覆盖）。",
      "input_schema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "工作区相对或绝对文件路径。"},
          "content": {"type": "string", "description": "写入文件的完整文本内容。"}
      }, "required": ["path", "content"]}},
-    {"name": "edit_file", "description": "精确替换文件中的文本片段。old_string 必须在文件中唯一出现，除非 replace_all=true。",
-     "input_schema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "文件路径。"},
-         "old_string": {"type": "string", "description": "要替换的原始文本，必须与文件内容完全匹配（含缩进和换行）。"},
-         "new_string": {"type": "string", "description": "替换后的文本。"},
-         "replace_all": {"type": "boolean", "description": "是否替换所有匹配项，默认 false（要求唯一匹配）。", "default": False}
-     }, "required": ["path", "old_string", "new_string"]}},
+    EDIT_FILE_TOOL_DEF,
     {"name": "get_ledger_brief", "description": "获取当前活跃和锁定的小说账本摘要，用于规划参考。",
      "input_schema": {"type": "object", "properties": {
          "current_chapter": {"type": "string", "description": "当前章节 ID，CH-### 格式，如 CH-002。"},
@@ -3899,10 +4032,21 @@ TOOL_META = {
     "read_file": {
         "formatter": lambda kwargs: (
             f"读取 {kwargs.get('path', '')}"
-            + (f" (lines {kwargs.get('start_line', '')}-{kwargs.get('end_line', '')})"
-                if kwargs.get("start_line") or kwargs.get("end_line")
-                else f" (limit {kwargs['limit']} lines)" if kwargs.get("limit") else "")
+            + (
+                f" (lines {s}-{s + l - 1})"
+                if (s := kwargs.get("start_line")) and (l := kwargs.get("limit"))
+                else f" (lines {s}+)"
+                if (s := kwargs.get("start_line"))
+                else f" (first {kwargs['limit']} lines)"
+                if kwargs.get("limit")
+                else ""
+            )
         ),
+        "display": lambda result: (
+            (m.group(1) if (m := re.search(r"<type>(.*?)</type>", result)) else "")
+            + " "
+            + (m.group(1) if (m := re.search(r"<path>(.*?)</path>", result)) else "")
+        ).strip() if "<path>" in (result or "") else None,
     },
     "write_file": {
         "formatter": lambda kwargs: f"写入 {os.path.basename(kwargs.get('path', ''))}",
