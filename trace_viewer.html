@@ -295,6 +295,10 @@
         #chartContainer h3 {
             margin-bottom: 12px;
         }
+
+        #cacheChart {
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
@@ -399,6 +403,9 @@
             currentDateDir: '',    // 当前选中的日期目录名
         };
 
+        // 图表数据点坐标（用于点击跳转）
+        let chartDataPoints = [];
+
         // DOM 元素
         const elements = {
             dirInput: document.getElementById('dirInput'),
@@ -429,6 +436,9 @@
 
             // Canvas 响应式
             window.addEventListener('resize', resizeCanvas);
+
+            // Canvas 点击跳转
+            document.getElementById('cacheChart').addEventListener('click', handleChartClick);
 
             // 恢复过滤器状态
             restoreFilterState();
@@ -1052,32 +1062,35 @@
             if (data.length > 0) {
                 const xStep = chartWidth / (data.length - 1 || 1);
 
+                // 清空并保存数据点坐标
+                chartDataPoints = data.map((d, idx) => ({
+                    x: padding.left + idx * xStep,
+                    y: padding.top + chartHeight * (1 - d.rate / 100),
+                    index: idx,
+                    rate: d.rate,
+                    agent: d.agent,
+                }));
+
                 // 绘制连线
                 ctx.beginPath();
                 ctx.strokeStyle = '#e94560';
                 ctx.lineWidth = 2;
 
-                data.forEach((d, idx) => {
-                    const x = padding.left + idx * xStep;
-                    const y = padding.top + chartHeight * (1 - d.rate / 100);
-
+                chartDataPoints.forEach((p, idx) => {
                     if (idx === 0) {
-                        ctx.moveTo(x, y);
+                        ctx.moveTo(p.x, p.y);
                     } else {
-                        ctx.lineTo(x, y);
+                        ctx.lineTo(p.x, p.y);
                     }
                 });
 
                 ctx.stroke();
 
-                // 绘制数据点
-                data.forEach((d, idx) => {
-                    const x = padding.left + idx * xStep;
-                    const y = padding.top + chartHeight * (1 - d.rate / 100);
-
+                // 绘制数据点（可点击）
+                chartDataPoints.forEach((p) => {
                     ctx.beginPath();
-                    ctx.arc(x, y, 4, 0, Math.PI * 2);
-                    ctx.fillStyle = d.rate > 50 ? '#4caf50' : '#f44336';
+                    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+                    ctx.fillStyle = p.rate > 50 ? '#4caf50' : '#f44336';
                     ctx.fill();
                     ctx.strokeStyle = '#16213e';
                     ctx.lineWidth = 2;
@@ -1104,6 +1117,53 @@
             const container = canvas.parentElement;
             canvas.width = container.clientWidth - 32; // 减去 padding
             renderCacheChart(getFilteredTraces());
+        }
+
+        // 处理图表点击，跳转到对应表格行
+        function handleChartClick(event) {
+            const canvas = document.getElementById('cacheChart');
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            const clickX = (event.clientX - rect.left) * scaleX;
+            const clickY = (event.clientY - rect.top) * scaleY;
+
+            // 找最近的数据点（半径 15px 内）
+            let closest = null;
+            let minDist = 15;
+            for (const p of chartDataPoints) {
+                const dist = Math.sqrt((clickX - p.x) ** 2 + (clickY - p.y) ** 2);
+                if (dist < minDist) {
+                    minDist = dist;
+                    closest = p;
+                }
+            }
+
+            if (closest) {
+                scrollToRow(closest.index);
+            }
+        }
+
+        // 滚动到表格中对应的行并高亮
+        function scrollToRow(dataIndex) {
+            const table = elements.requestTable.querySelector('table');
+            if (!table) return;
+
+            const rows = table.querySelectorAll('tbody tr, tr');
+            // 跳过表头（第一行）
+            const targetRow = rows[dataIndex + 1];
+            if (!targetRow) return;
+
+            // 滚动到该行
+            targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+            // 高亮动画
+            targetRow.style.transition = 'background 0.2s';
+            targetRow.style.background = 'rgba(233, 69, 96, 0.35)';
+            setTimeout(() => {
+                targetRow.style.background = '';
+                targetRow.style.transition = 'background 0.8s';
+            }, 1200);
         }
 
         // 渲染请求表格
@@ -1158,9 +1218,9 @@
                     ? Math.round(cacheRead / totalInput * 100)
                     : 0;
 
-                // 判断缓存未命中和新增输入的差距是否超过20%
+                // 判断缓存未命中和新增输入的差距是否超过20%，且新增输入 >= 500
                 const diff = Math.abs(inputTokens - newInput);
-                const isSignificantDiff = inputTokens > 0 && (diff / inputTokens) > 0.2;
+                const isSignificantDiff = newInput >= 500 && inputTokens > 0 && (diff / inputTokens) > 0.2;
 
                 const time = new Date(req.epoch_ms).toLocaleTimeString();
 

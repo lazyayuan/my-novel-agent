@@ -70,10 +70,36 @@ def _load_agent_loop_func(globals_dict: dict):
     return namespace["agent_loop"]
 
 
+def _prepare_memory_block_impl(memory_runtime, turn_query_text: str) -> str:
+    if memory_runtime is None or not turn_query_text:
+        return ""
+    memory_result = memory_runtime.prepare_turn(turn_query_text)
+    if memory_result.get("ok"):
+        search_result = dict(memory_result.get("result") or {})
+        memory_block = str(memory_result.get("memory_block") or "")
+        injected_contexts = list(search_result.get("memories") or memory_result.get("used_contexts") or [])
+        if injected_contexts and hasattr(memory_runtime, "record_used"):
+            memory_runtime.record_used(injected_contexts)
+        return memory_block
+    return ""
+
+
 class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
     def _base_globals(self, client_obj, memory_runtime):
         return {
-            "microcompact": lambda _messages: None,
+            "_callable_or_default": lambda c, d: c if callable(c) else d,
+            "_resolve_turn_query_text": lambda msgs, q: str(q or "").strip() or next(
+                (str(m.get("content", "")).strip() for m in reversed(msgs) if m.get("role") == "user" and isinstance(m.get("content"), str) and m.get("content", "").strip()), ""
+            ),
+            "_prepare_turn_memory_block": lambda rt, qt: _prepare_memory_block_impl(rt, qt),
+            "_resolve_stream_enabled": lambda _agent: False,
+            "max_output_tokens_for_model": lambda _model: 4096,
+            "_get_novel_context": lambda: "",
+            "_render_todo_progress": lambda output: str(output),
+            "safe_print_text": lambda text: None,
+            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
+            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
+            "uuid": __import__("uuid"),
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
             "auto_compact": lambda messages: list(messages),
@@ -89,6 +115,7 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": {"noop": lambda **_kw: "done"},
             "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TRACE": None,
             "time": __import__("time"),
             "begin_usage_scope": lambda _agent: {"agent": "lead"},
             "end_usage_scope": lambda _scope: None,

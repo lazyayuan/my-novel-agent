@@ -83,7 +83,6 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
             "_render_todo_progress": lambda output: str(output),
             "safe_print_text": lambda text: None,
             "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
-            "microcompact": lambda _messages: None,
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
             "auto_compact": lambda messages: list(messages),

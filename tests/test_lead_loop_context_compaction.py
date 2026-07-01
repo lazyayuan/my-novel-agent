@@ -64,7 +64,17 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
         client_obj = _FakeClient(responses)
 
         globals_dict = {
-            "microcompact": lambda _messages: None,
+            "_callable_or_default": lambda c, d: c if callable(c) else d,
+            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
+            "_prepare_turn_memory_block": lambda _rt, _qt: "",
+            "_resolve_stream_enabled": lambda _agent: False,
+            "max_output_tokens_for_model": lambda _model: 4096,
+            "_get_novel_context": lambda: "",
+            "_render_todo_progress": lambda output: str(output),
+            "safe_print_text": lambda text: None,
+            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
+            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
+            "uuid": __import__("uuid"),
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
             "auto_compact": lambda messages: list(messages),
@@ -80,6 +90,7 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": {},
             "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TRACE": None,
             "time": __import__("time"),
             "begin_usage_scope": lambda _agent: {"agent": "lead"},
             "end_usage_scope": lambda _scope: None,
@@ -135,7 +146,17 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
         client_obj = _FakeClient(responses)
 
         globals_dict = {
-            "microcompact": lambda _messages: None,
+            "_callable_or_default": lambda c, d: c if callable(c) else d,
+            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
+            "_prepare_turn_memory_block": lambda _rt, _qt: "",
+            "_resolve_stream_enabled": lambda _agent: False,
+            "max_output_tokens_for_model": lambda _model: 4096,
+            "_get_novel_context": lambda: "",
+            "_render_todo_progress": lambda output: str(output),
+            "safe_print_text": lambda text: None,
+            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
+            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
+            "uuid": __import__("uuid"),
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
             "auto_compact": lambda messages, **_kwargs: [{"role": "user", "content": "<compressed_context>handoff</compressed_context>"}],
@@ -151,6 +172,7 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": {},
             "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TRACE": None,
             "time": __import__("time"),
             "begin_usage_scope": lambda _agent: {"agent": "lead"},
             "end_usage_scope": lambda _scope: None,
@@ -188,7 +210,7 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
         self.assertEqual(3, compaction_events[0]["tier"])
         self.assertTrue(compaction_events[0]["summary_called"])
         self.assertTrue(
-            any(args[1] == "上下文整理" and "Tier 3" in args[2] for args, _kwargs in progress_calls),
+            any(args[1] == "上下文压缩" and "Tier3" in args[2] for args, _kwargs in progress_calls),
             progress_calls,
         )
 
@@ -208,7 +230,17 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
             raise RuntimeError("summary failed")
 
         globals_dict = {
-            "microcompact": lambda _messages: None,
+            "_callable_or_default": lambda c, d: c if callable(c) else d,
+            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
+            "_prepare_turn_memory_block": lambda _rt, _qt: "",
+            "_resolve_stream_enabled": lambda _agent: False,
+            "max_output_tokens_for_model": lambda _model: 4096,
+            "_get_novel_context": lambda: "",
+            "_render_todo_progress": lambda output: str(output),
+            "safe_print_text": lambda text: None,
+            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
+            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
+            "uuid": __import__("uuid"),
             "estimate_tokens": lambda _messages: 0,
             "TOKEN_THRESHOLD": 100000,
             "auto_compact": failing_auto_compact,
@@ -224,6 +256,7 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": {},
             "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TRACE": None,
             "time": __import__("time"),
             "begin_usage_scope": lambda _agent: {"agent": "lead"},
             "end_usage_scope": lambda _scope: None,
