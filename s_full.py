@@ -3418,7 +3418,7 @@ class TeammateManager:
                             close_usage_scope()
                             return
                         messages.append({"role": "assistant", "content": response.content})
-                        # -- 退出守卫：end_turn 工具都检查 --
+                        # -- 退出守卫：end_turn 检查 --
                         if response.stop_reason != "tool_use":
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
@@ -3539,6 +3539,14 @@ class TeammateManager:
                             log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
                         messages.append({"role": "user", "content": results})
                         if idle_requested:
+                            guard_blocked = self._check_exit_guards(
+                                name, messages, round_index, base_log_ctx,
+                                progress_emit_fn, log_event,
+                                rounds_without_todo=rounds_without_todo,
+                            )
+                            if guard_blocked:
+                                idle_requested = False
+                                continue
                             break
                 else:
                     skip_work_once = False
