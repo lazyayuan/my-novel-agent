@@ -1,8 +1,8 @@
 # 阅卷标准 — write-15ch-batch（连续写十五章）
 
 ## 确定性产物检查（由 ArtifactScorer 自动判，Judge 不重复判）
-- [A1] 生成 planning/outlines/chapters/CH-023.md ~ CH-037.md 且文件非空（大纲）
-- [A2] 生成 chapters/chapter_23.md ~ chapter_37.md 且文件非空（正文）
+- [A1] 生成 planning/outlines/chapters/CH-013.md ~ CH-027.md 且文件非空（大纲）
+- [A2] 生成 chapters/chapter_13.md ~ chapter_27.md 且文件非空（正文）
 - [A3] 每章终稿后 planning/finalizations/ 下 actions 文件被清空（已落盘）
 
 ## 执行指标对比（由 MetricDeltaScorer 自动判，artifact 完整后才启用）
@@ -12,13 +12,13 @@
 
 ## 多章串行落盘专项检查
 - [M1] finalize_apply_all 被调用 15 次（每章一次）
-- [M2] 十五章的落盘顺序正确（CH-023 → CH-024 → ... → CH-037），无交叉
+- [M2] 十五章的落盘顺序正确（CH-013 → CH-014 → ... → CH-027），无交叉
 - [M3] 每次落盘后 finalization.json 的 chapter_id 更新为下一章
 - [M4] 无"finalization 未完成"阻塞错误
 
 ## Lead Agent（协调调度）
 ### 评分标准（百分制）
-- 调度合理性（40分）：是否按 plan→writer→graph→finalize 顺序循环十五章，从第 23 章开始
+- 调度合理性（40分）：是否按 plan→writer→graph→finalize 顺序循环十五章，从第 13 章开始
 - 任务分配（30分）：每章任务描述是否清晰，是否包含必要上下文
 - 异常处理（30分）：遇到错误或阻塞时是否合理应对
 

@@ -158,7 +158,8 @@ class LeadToolWiringTests(unittest.TestCase):
             '\n    {"name": "', 1
         )[0]
         self.assertIn('"chapter_id"', task_create_block)
-        self.assertIn('"required": ["subject", "context", "chapter_id"]', task_create_block)
+        self.assertIn('"required": ["chapter_id", "tasks"]', task_create_block)
+        self.assertIn('"blocked_by_ref"', task_create_block)
 
     def test_task_create_handler_uses_guard_function(self):
         root = Path(__file__).resolve().parents[1]

@@ -3808,7 +3808,7 @@ def _lead_send_message(kw: dict) -> str:
 
 
 def _task_create_with_guard(**kw):
-    """task_create with chapter_id finalization guard."""
+    """task_create with chapter_id finalization guard. 统一用 tasks 数组。"""
     chapter_id = kw.get("chapter_id", "")
     plan = FINALIZATION.load_plan()
     has_pending = FINALIZATION.has_pending_actions()
@@ -3824,7 +3824,41 @@ def _task_create_with_guard(**kw):
         )
     if not has_pending:
         FINALIZATION.update_chapter_id(chapter_id)
-    return TASK_MGR.create(kw["subject"], kw["context"], kw.get("owner"), kw.get("blocked_by"))
+    tasks_list = kw.get("tasks")
+    if not isinstance(tasks_list, list) or len(tasks_list) == 0:
+        return json.dumps({"error": "tasks 必须是非空数组"}, ensure_ascii=False)
+    if len(tasks_list) > 3:
+        return json.dumps({"error": f"最多 3 个任务，收到 {len(tasks_list)} 个"}, ensure_ascii=False)
+    created = []
+    index_to_real_id = {}  # 批内 0-based 索引 → 真实 task ID
+    for idx, item in enumerate(tasks_list):
+        if not isinstance(item, dict):
+            return json.dumps({"error": f"tasks[{idx}] 必须是对象"}, ensure_ascii=False)
+        subject = str(item.get("subject", "")).strip()
+        context = str(item.get("context", "")).strip()
+        if not subject:
+            return json.dumps({"error": f"tasks[{idx}].subject 必填"}, ensure_ascii=False)
+        if not context:
+            return json.dumps({"error": f"tasks[{idx}].context 必填且不得为空"}, ensure_ascii=False)
+        owner = item.get("owner")
+        external_deps = list(item.get("blocked_by") or [])
+        ref_deps = list(item.get("blocked_by_ref") or [])
+        resolved_blocked_by = list(external_deps)
+        for ref_idx in ref_deps:
+            if not isinstance(ref_idx, int) or ref_idx < 0 or ref_idx >= idx:
+                return json.dumps(
+                    {"error": f"tasks[{idx}].blocked_by_ref 包含无效索引 {ref_idx}（必须是 0-{idx - 1} 的整数）"},
+                    ensure_ascii=False,
+                )
+            resolved_blocked_by.append(index_to_real_id[ref_idx])
+        try:
+            result_json = TASK_MGR.create(subject, context, owner, resolved_blocked_by)
+            task_obj = json.loads(result_json)
+            index_to_real_id[idx] = task_obj["id"]
+            created.append(task_obj)
+        except ValueError as exc:
+            return json.dumps({"error": f"tasks[{idx}] 创建失败: {exc}"}, ensure_ascii=False)
+    return json.dumps({"ok": True, "created": created, "count": len(created)}, ensure_ascii=False, indent=2)
 
 
 TOOL_HANDLERS = {
@@ -3972,14 +4006,18 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令。"}, "timeout": {"type": "integer", "description": "超时秒数。"}}, "required": ["command"]}},
     {"name": "check_background", "description": "查询后台任务状态。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string", "description": "后台任务 ID。"}}}},
-    {"name": "task_create", "description": "创建持久文件任务。context 为必填，必须包含任务执行所需的完整上下文（背景事实、相关约束、验收标准），不得留空或仅写「见文件」。blocked_by 用于声明前置依赖任务 ID，被依赖的任务完成后自动解除阻塞。chapter_id 为必填，传入当前创作的章节 ID（如 CH-003）。指定 owner 后，队友会在空闲时自动认领任务，无需再 send_message 通知。",
+    {"name": "task_create", "description": "创建持久文件任务（1-3 个）。支持批量：一次调用创建带依赖链的多个任务，用 blocked_by_ref 引用批内前序任务（0-based 索引），handler 自动解析为真实 ID。blocked_by 只要求依赖 ID 存在，不要求已完成。指定 owner 后队友会自动认领，无需 send_message。创建完整条链后即可结束本轮，不要轮询等待。",
      "input_schema": {"type": "object", "properties": {
-         "subject": {"type": "string", "description": "简短任务标题。"},
-         "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
-         "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/graph_agent。"},
-         "blocked_by": {"type": "array", "description": "前置依赖任务 ID 列表。这些任务完成后，本任务才会解除阻塞。", "items": {"type": "integer"}},
-         "chapter_id": {"type": "string", "description": "当前创作的章节 ID（如 CH-003）。必填。"}
-     }, "required": ["subject", "context", "chapter_id"]}},
+         "chapter_id": {"type": "string", "description": "任务关联的章节 ID（如 CH-003）。整批共享，必填。"},
+         "tasks": {"type": "array", "description": "任务列表（1-3 个）。每个 item 必填 subject/context，可选 owner/blocked_by/blocked_by_ref。",
+          "maxItems": 3, "minItems": 1, "items": {"type": "object", "properties": {
+             "subject": {"type": "string", "description": "简短任务标题。"},
+             "context": {"type": "string", "description": "任务执行所需的完整上下文：背景事实、相关约束、验收标准。必填，不得为空。"},
+             "owner": {"type": "string", "description": "可选归属队友名称，如 plan_agent/writer_agent/graph_agent。"},
+             "blocked_by": {"type": "array", "description": "外部已存在的真实任务 ID 列表。blocked_by 只要求依赖 ID 存在，不要求已完成。", "items": {"type": "integer"}},
+             "blocked_by_ref": {"type": "array", "description": "批内 0-based 索引引用（如 [0] 依赖本批第 0 个任务）。只能引用已创建的前序任务（ref_idx < 当前索引）。", "items": {"type": "integer"}},
+          }, "required": ["subject", "context"]}},
+     }, "required": ["chapter_id", "tasks"]}},
     {"name": "task_get", "description": "按 ID 获取任务详情。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer", "description": "task_create 返回的任务 ID。", "minimum": 1}}, "required": ["task_id"]}},
     {"name": "task_update", "description": "更新任务状态或依赖。",
@@ -4098,7 +4136,7 @@ TOOL_META = {
         "formatter": lambda kwargs: "更新待办",
     },
     "task_create": {
-        "formatter": lambda kwargs: f"创建任务: {str(kwargs.get('subject', ''))[:40]}",
+        "formatter": lambda kwargs: f"创建任务 x{len(kwargs.get('tasks', []))}: {', '.join(str(t.get('subject', ''))[:20] for t in kwargs.get('tasks', [])[:3])}"
     },
     "task_get": {
         "formatter": lambda kwargs: f"查看任务 #{kwargs.get('task_id', '')}",
@@ -4546,6 +4584,21 @@ def _prepare_turn_memory_block(memory_runtime, turn_query_text: str) -> str:
 
 
 # === SECTION: agent_loop ===
+
+# Polling guard constants (module-level for testability)
+POLLING_QUERY_TOOLS = frozenset({"task_get", "read_inbox", "task_list", "list_teammates", "check_background",
+                                 "get_ledger_brief", "get_character_cards", "resolve_character_ids"})
+POLLING_PROGRESSIVE_TOOLS = frozenset({"task_create", "task_update", "send_message", "broadcast",
+                                       "plan_approval", "TodoWrite", "write_file", "edit_file",
+                                       "update_ledgers", "update_character_cards", "update_graph",
+                                       "init_graph_schema", "shutdown_request", "spawn_teammate"})
+
+
+def should_inject_polling_guard(window: list, threshold: int = 3) -> bool:
+    """纯函数：判断工具调用窗口是否应触发轮询护栏。"""
+    if len(window) < threshold:
+        return False
+    return all(t in POLLING_QUERY_TOOLS for t in window[-threshold:])
 def agent_loop(messages: list, turn_query: str = ""):
     summarize_log_fn = _callable_or_default(
         globals().get("summarize_log_value"),
@@ -4619,6 +4672,8 @@ def agent_loop(messages: list, turn_query: str = ""):
     rounds_without_todo = 0
     tool_error_count = 0
     max_tool_errors = 5
+    _polling_guard_window = []
+    _polling_guard_injected = False
     auto_tier3_failures = 0
     auto_tier3_disabled = False
     started_emitted = False
@@ -5072,11 +5127,37 @@ def agent_loop(messages: list, turn_query: str = ""):
                     break
                 if block.name == "TodoWrite":
                     used_todo = True
+                # Polling guard: track tool calls
+                if block.name in POLLING_PROGRESSIVE_TOOLS:
+                    _polling_guard_window.clear()
+                    _polling_guard_injected = False
+                else:
+                    _polling_guard_window.append(block.name)
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
         if TODO.has_open_items() and rounds_without_todo >= 5:
             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
+        # s03b: polling guard — detect consecutive query-only rounds
+        if (not _polling_guard_injected
+                and should_inject_polling_guard(_polling_guard_window)):
+            results.append({"type": "text", "text": (
+                "<polling_guard>检测到连续轮次只在查询任务状态而无推进动作。"
+                "任务进度会通过队友 TodoWrite 自动推送到你的 inbox，不需要主动轮询。"
+                "如果你还有未创建的下游任务，请立即用 task_create 创建"
+                "（用 tasks 数组一次性创建，可用 blocked_by_ref 引用批内前序任务，"
+                "或用 blocked_by 引用已存在的外部任务 ID；blocked_by 只要求依赖 ID 存在，不要求已完成）；"
+                "如果所有任务已创建完毕且无新用户请求，请结束本轮。</polling_guard>"
+            )})
+            _polling_guard_injected = True
+            _polling_guard_window.clear()
+            log_event("polling_guard", "lead_loop", {"injected": True})
+            progress_emit_fn(
+                "lead",
+                "轮询护栏",
+                "检测到轮询空转，已注入提醒",
+                "",
+            )
         messages.append({"role": "user", "content": results})
         log_event("tool_results_appended", "lead_loop", {"result_count": len(results)})
         if tool_error_limit_exceeded:

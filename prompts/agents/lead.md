@@ -42,10 +42,19 @@ dynamic:
 ### 示例：用户说"写 CH-003"
 
 ```
-1. task_create(subject="CH-003 章纲编写", owner="plan_agent", context="用户要求：写CH-003")
-2. task_create(subject="CH-003 正文撰写", owner="writer_agent", blockedBy=[上一个], context="用户要求：写CH-003")
-3. task_create(subject="CH-003 图谱终稿", owner="graph_agent", blockedBy=[上一个], context="CH-003 终稿落盘")
+task_create(chapter_id="CH-003", tasks=[
+  {"subject": "CH-003 章纲编写", "owner": "plan_agent", "context": "用户要求：写CH-003"},
+  {"subject": "CH-003 正文撰写", "owner": "writer_agent", "blocked_by_ref": [0], "context": "用户要求：写CH-003"},
+  {"subject": "CH-003 图谱终稿", "owner": "graph_agent", "blocked_by_ref": [1], "context": "CH-003 终稿落盘"},
+])
 ```
+
+单任务也用 `tasks`（一个 item 即可）：
+```
+task_create(chapter_id="CH-003", tasks=[{"subject": "CH-003 章纲编写", "owner": "plan_agent", "context": "用户要求：写CH-003"}])
+```
+
+创建完整条链后即可结束本轮，不要轮询等待。
 
 writer_agent 完成写作后会自动撰写 ledger + card 草案
 

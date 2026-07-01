@@ -51,6 +51,11 @@ def _load_agent_loop_func(globals_dict: dict):
     fragment = ast.Module(body=[loop_node], type_ignores=[])
     code = compile(fragment, filename="s_full.py", mode="exec")
     namespace = dict(globals_dict)
+    # Inject module-level polling guard symbols required by agent_loop
+    from s_full import POLLING_QUERY_TOOLS, POLLING_PROGRESSIVE_TOOLS, should_inject_polling_guard
+    namespace.setdefault("POLLING_QUERY_TOOLS", POLLING_QUERY_TOOLS)
+    namespace.setdefault("POLLING_PROGRESSIVE_TOOLS", POLLING_PROGRESSIVE_TOOLS)
+    namespace.setdefault("should_inject_polling_guard", should_inject_polling_guard)
     exec(code, namespace)
     return namespace["agent_loop"]
 
