@@ -59,29 +59,52 @@ def decide_compaction_from_estimate(
     buffer_ratio: float = 0.10,
 ) -> CompactionDecision:
     input_estimate = int((estimate or {}).get("input_estimate") or 0)
+    # used_ratio = 纯输入占比（不含输出预留），用于 Tier 1/2 判定
+    # projected_ratio = 含输出预留占比，仅用于 Tier 3 判定
+    used_ratio = (estimate or {}).get("used_ratio")
     projected_ratio = (estimate or {}).get("projected_ratio")
     if not isinstance(context_window, int) or context_window <= 0:
+        used_ratio = None
         projected_ratio = None
-    elif not isinstance(projected_ratio, (int, float)):
-        projected_ratio = None
+    else:
+        if not isinstance(used_ratio, (int, float)):
+            used_ratio = None
+        if not isinstance(projected_ratio, (int, float)):
+            projected_ratio = None
 
     tier = 0
-    if projected_ratio is not None:
-        # 动态计算 Tier 3 阈值：buffer = max(绝对下限, 窗口 * 比例)
+    # Tier 1/2 用纯输入比例（不预留输出窗口，因为不调模型）
+    if used_ratio is not None:
+        if used_ratio >= 0.80:
+            tier = 2
+        elif used_ratio >= 0.60:
+            tier = 1
+    # Tier 3 用含输出预留的比例（需要调模型生成摘要）
+    if projected_ratio is not None and tier >= 2:
         buffer = max(int(buffer_min_tokens), int(context_window * buffer_ratio))
         safe_ratio = 1.0 - buffer / context_window
         if projected_ratio >= safe_ratio:
             tier = 3
-        elif projected_ratio >= 0.80:
-            tier = 2
-        elif projected_ratio >= 0.60:
-            tier = 1
     return CompactionDecision(
         tier=tier,
         projected_ratio=float(projected_ratio) if projected_ratio is not None else None,
         estimated_input_tokens=input_estimate,
         context_window=context_window if isinstance(context_window, int) and context_window > 0 else None,
     )
+
+
+def _estimate_tokens_from_messages(messages: list) -> int:
+    """粗估消息列表的 token 数（JSON 序列化长度 ÷ 4）。"""
+    return len(json.dumps(messages, default=str)) // 4
+
+
+# 压缩比阈值：压缩后/压缩前。低于此值才真正应用压缩。
+# Tier 1 只压缩 read_file/story_source，如果占比不高则收益有限。
+# Tier 2 压缩面更广，可以接受稍低的压缩比。
+_MIN_COMPRESSION_RATIO: dict[int, float] = {
+    1: 0.90,  # Tier 1: 至少省 10%
+    2: 0.80,  # Tier 2: 至少省 20%
+}
 
 
 def rule_compact_messages(
@@ -138,6 +161,21 @@ def rule_compact_messages(
             changed = True
         for key, value in message_stats.items():
             stats[key] = int(stats.get(key) or 0) + int(value or 0)
+
+    # 压缩比检查：如果压缩效果不达标，丢弃结果避免无意义的缓存失效
+    if changed and safe_tier in _MIN_COMPRESSION_RATIO:
+        before_tokens = _estimate_tokens_from_messages(messages[:protected_start])
+        after_tokens = _estimate_tokens_from_messages(updated_messages[:protected_start])
+        if before_tokens > 0:
+            ratio = after_tokens / before_tokens
+            if ratio > _MIN_COMPRESSION_RATIO[safe_tier]:
+                # 压缩效果不达标，丢弃
+                return CompactionResult(
+                    messages=list(messages),
+                    changed=False,
+                    tier=safe_tier,
+                    stats={"protected_messages": len(messages) - protected_start},
+                )
 
     return CompactionResult(
         messages=updated_messages,
