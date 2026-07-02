@@ -1911,6 +1911,16 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
                         f"Subagent tool failures exceeded limit ({max_tool_errors}). "
                         f"Last error from {b.name}: {tool_exc}"
                     ) from tool_exc
+            # Trace: 记录本轮工具调用总耗时
+            _tool_phase_ms = int((time.time() - _tool_phase_start) * 1000)
+            if TRACE and TRACE.enabled and tool_blocks:
+                TRACE.log_tool_summary(
+                    agent=agent_name,
+                    request_id=trace_request_id,
+                    total_duration_ms=_tool_phase_ms,
+                    tool_count=len(tool_blocks),
+                    tools=[{"name": b.name, "duration_ms": None, "status": "ok"} for b in tool_blocks],
+                )
             sub_msgs.append({"role": "user", "content": results})
         else:
             termination_reason = "max_rounds"
@@ -3442,6 +3452,8 @@ class TeammateManager:
                         results = []
                         idle_requested = False
                         used_todo = False
+                        _round_tool_total_ms = 0
+                        _round_tool_details = []
                         for block in response.content:
                             if block.type != "tool_use":
                                 continue
@@ -3486,6 +3498,9 @@ class TeammateManager:
                                     **tool_output_log_fields_fn(block.name, output, status),
                                 },
                             )
+                            _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
+                            _round_tool_total_ms += _tool_dur_ms
+                            _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": status})
                             if status != "ok":
                                 summary, next_step, is_error, detail = tool_progress_snapshot_fn(
                                     block.name,
@@ -3542,6 +3557,15 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
+                        # Trace: 记录本轮工具调用总耗时
+                        if TRACE and TRACE.enabled and _round_tool_details:
+                            TRACE.log_tool_summary(
+                                agent=name,
+                                request_id=trace_request_id,
+                                total_duration_ms=_round_tool_total_ms,
+                                tool_count=len(_round_tool_details),
+                                tools=_round_tool_details,
+                            )
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
                         if TODO.has_open_items() and rounds_without_todo >= 5:
                             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
@@ -5011,6 +5035,8 @@ def agent_loop(messages: list, turn_query: str = ""):
         used_todo = False
         manual_compress = False
         tool_error_limit_exceeded = False
+        _round_tool_total_ms = 0
+        _round_tool_details = []
         for block in response.content:
             if block.type == "tool_use":
                 progress_reporter = globals().get("PROGRESS")
@@ -5051,6 +5077,9 @@ def agent_loop(messages: list, turn_query: str = ""):
                             "hook_notes": hook_notes,
                         },
                     )
+                    _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
+                    _round_tool_total_ms += _tool_dur_ms
+                    _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": "blocked"})
                     blocked_summary, blocked_next, blocked_is_error, blocked_detail = tool_progress_snapshot_fn(
                         block.name,
                         blocked_output,
@@ -5124,6 +5153,9 @@ def agent_loop(messages: list, turn_query: str = ""):
                         "hook_notes": hook_notes,
                     },
                 )
+                _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
+                _round_tool_total_ms += _tool_dur_ms
+                _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": tool_status})
                 if tool_exc is not None and tool_error_count > max_tool_errors:
                     tool_error_limit_exceeded = True
                     progress_emit_fn(
@@ -5155,6 +5187,15 @@ def agent_loop(messages: list, turn_query: str = ""):
                     _polling_guard_injected = False
                 else:
                     _polling_guard_window.append(block.name)
+        # Trace: 记录本轮工具调用总耗时
+        if TRACE and TRACE.enabled and _round_tool_details:
+            TRACE.log_tool_summary(
+                agent="lead",
+                request_id=trace_request_id,
+                total_duration_ms=_round_tool_total_ms,
+                tool_count=len(_round_tool_details),
+                tools=_round_tool_details,
+            )
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
         if TODO.has_open_items() and rounds_without_todo >= 5:

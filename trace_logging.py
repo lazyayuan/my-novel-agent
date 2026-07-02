@@ -162,6 +162,33 @@ class TraceLogger:
             "duration_ms": response.get("duration_ms", 0),
         }, agent=agent)
 
+    def log_tool_summary(
+        self,
+        agent: str,
+        request_id: str,
+        total_duration_ms: int,
+        tool_count: int,
+        tools: list = None,
+    ) -> None:
+        """记录一次请求中所有工具调用的总耗时
+
+        Args:
+            agent: agent 名称
+            request_id: 关联的请求 ID（与 log_request/log_response 对应）
+            total_duration_ms: 所有工具调用的总耗时（毫秒）
+            tool_count: 工具调用次数
+            tools: 每个工具的详细信息列表 [{name, duration_ms, status}]
+        """
+        if not self.enabled:
+            return
+
+        self._write_event("trace_tool_summary", {
+            "request_id": request_id,
+            "total_duration_ms": total_duration_ms,
+            "tool_count": tool_count,
+            "tools": tools or [],
+        }, agent=agent)
+
     def log_context_compaction(
         self,
         agent: str,

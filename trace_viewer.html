@@ -1287,17 +1287,62 @@
 
             // 渲染 Messages
             const messages = request.data?.messages || [];
-            let messagesHtml = `<p>共 ${messages.length} 条消息：</p>`;
+            let messagesHtml = '';
+
+            // 构建 tool_use_id → trace_tool_summary 查找表
+            // 通过 trace_response 中的 tool_use block 拿到 id，再关联到同 request_id 的 trace_tool_summary
+            const toolUseIdToSummary = {};
+            for (const t of state.traces) {
+                if (t.event === 'trace_response' && t.data?.content) {
+                    const rid = t.data.request_id;
+                    const summary = state.traces.find(
+                        s => s.event === 'trace_tool_summary' && s.data?.request_id === rid
+                    );
+                    if (summary) {
+                        for (const block of (t.data.content || [])) {
+                            if (block.type === 'tool_use' && block.id) {
+                                toolUseIdToSummary[block.id] = summary.data;
+                            }
+                        }
+                    }
+                }
+            }
+
+            messagesHtml += `<p>共 ${messages.length} 条消息：</p>`;
             for (let i = 0; i < messages.length; i++) {
                 const msg = messages[i];
                 const role = msg.role || 'unknown';
+                const isToolResultMsg = role === 'user' && Array.isArray(msg.content)
+                    && msg.content.some(b => b && b.type === 'tool_result');
+
+                // 对包含 tool_result 的 user message，查找工具耗时
+                let toolDurationHtml = '';
+                if (isToolResultMsg) {
+                    const toolUseIds = msg.content
+                        .filter(b => b && b.type === 'tool_result' && b.tool_use_id)
+                        .map(b => b.tool_use_id);
+                    // 从任意一个 tool_use_id 找到对应的 summary（同一批工具共享同一个 summary）
+                    let foundSummary = null;
+                    for (const uid of toolUseIds) {
+                        if (toolUseIdToSummary[uid]) {
+                            foundSummary = toolUseIdToSummary[uid];
+                            break;
+                        }
+                    }
+                    if (foundSummary) {
+                        const ms = foundSummary.total_duration_ms || 0;
+                        const tc = foundSummary.tool_count || toolUseIds.length;
+                        toolDurationHtml = ` <span style="color:#e94560; font-size:12px; margin-left:8px;">⏱ ${ms}ms (${tc} tools)</span>`;
+                    }
+                }
+
                 const content = typeof msg.content === 'string'
                     ? msg.content
                     : JSON.stringify(msg.content, null, 2);
 
                 messagesHtml += `
                     <div class="message-item">
-                        <div class="message-role">[${i + 1}] ${role}</div>
+                        <div class="message-role">[${i + 1}] ${role}${toolDurationHtml}</div>
                         <div class="message-content">${escapeHtml(content)}</div>
                     </div>
                 `;
@@ -1315,6 +1360,14 @@
                 respHtml += `<p><strong>duration:</strong> ${respData.duration_ms || 0}ms</p>`;
                 const usage = respData.usage || {};
                 respHtml += `<p><strong>usage:</strong> input=${usage.input_tokens||0}, output=${usage.output_tokens||0}, cache_read=${usage.cache_read_input_tokens||0}, cache_create=${usage.cache_creation_input_tokens||0}</p>`;
+                // 工具调用耗时
+                const respToolSummary = state.traces.find(
+                    t => t.event === 'trace_tool_summary' && t.data?.request_id === requestId
+                );
+                if (respToolSummary) {
+                    const rtd = respToolSummary.data || {};
+                    respHtml += `<p><strong>tools:</strong> ${rtd.tool_count||0} calls, total ${rtd.total_duration_ms||0}ms</p>`;
+                }
                 respHtml += `</div>`;
 
                 // Content blocks
