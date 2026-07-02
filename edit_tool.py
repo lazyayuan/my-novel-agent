@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Generator
 
+from file_lock import get_file_lock_manager
+
 
 # ============================================================
 # 行尾符处理
@@ -515,7 +517,25 @@ def edit_file(
     workdir: str = None,
 ) -> str:
     """
-    编辑文件工具入口。
+    编辑文件工具入口（带文件级锁）。
+
+    同一文件的并发编辑操作会串行化，不同文件可以并行。
+    """
+    manager = get_file_lock_manager()
+    return manager.run_locked(
+        path, _edit_file_impl, path, old_string, new_string, replace_all, workdir
+    )
+
+
+def _edit_file_impl(
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+    workdir: str = None,
+) -> str:
+    """
+    编辑文件实际实现（无锁，由 edit_file 调用）。
 
     Args:
         path: 文件路径（相对或绝对）
