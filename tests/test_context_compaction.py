@@ -37,14 +37,15 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertEqual(
             2,
             decide_compaction_from_estimate(
-                {"input_estimate": 1000, "used_ratio": 0.80, "projected_ratio": 0.85},
+                {"input_estimate": 1000, "used_ratio": 0.75, "projected_ratio": 0.85},
                 context_window=200000,
             ).tier,
         )
+        # tier3: used_ratio >= safe_ratio (0.90 for 200k window)
         self.assertEqual(
             3,
             decide_compaction_from_estimate(
-                {"input_estimate": 1000, "used_ratio": 0.80, "projected_ratio": 0.95},
+                {"input_estimate": 1000, "used_ratio": 0.91, "projected_ratio": 0.95},
                 context_window=200000,
             ).tier,
         )
@@ -61,11 +62,11 @@ class ContextCompactionTests(unittest.TestCase):
                 context_window=200000,
             ).tier,
         )
-        # 输入占比 0.75（到 Tier 1），projected 未到 Tier 3，结果为 Tier 1
+        # 输入占比 0.70（到 Tier 1），projected 未到 Tier 3，结果为 Tier 1
         self.assertEqual(
             1,
             decide_compaction_from_estimate(
-                {"input_estimate": 1000, "used_ratio": 0.75, "projected_ratio": 0.85},
+                {"input_estimate": 1000, "used_ratio": 0.70, "projected_ratio": 0.85},
                 context_window=200000,
             ).tier,
         )

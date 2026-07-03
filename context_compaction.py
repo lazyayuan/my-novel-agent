@@ -75,15 +75,15 @@ def decide_compaction_from_estimate(
     tier = 0
     # Tier 1/2 用纯输入比例（不预留输出窗口，因为不调模型）
     if used_ratio is not None:
-        if used_ratio >= 0.80:
+        if used_ratio >= 0.75:
             tier = 2
         elif used_ratio >= 0.60:
             tier = 1
-    # Tier 3 用含输出预留的比例（需要调模型生成摘要）
-    if projected_ratio is not None and tier >= 2:
+    # Tier 3：纯输入占比超过 safe_ratio（已扣除 buffer），必须调模型压缩
+    if used_ratio is not None and tier >= 2:
         buffer = max(int(buffer_min_tokens), int(context_window * buffer_ratio))
         safe_ratio = 1.0 - buffer / context_window
-        if projected_ratio >= safe_ratio:
+        if used_ratio >= safe_ratio:
             tier = 3
     return CompactionDecision(
         tier=tier,
