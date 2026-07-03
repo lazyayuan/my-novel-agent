@@ -37,6 +37,7 @@ from permissions import check_permission, load_permissions
 from hook_runtime import HookManager
 from finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
 from novel_ledgers import get_ledger_brief as build_ledger_brief
+from novel_ledgers import parse_chapter_id
 from novel_ledgers import update_ledgers as apply_ledger_updates
 from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
@@ -3869,6 +3870,19 @@ def _task_create_with_guard(**kw):
             ensure_ascii=False,
         )
     if not has_pending:
+        # 检测跳章：存在已完成 finalization 的上一章时，新章节必须是顺序+1
+        prev_id = plan.get("chapter_id") if plan else None
+        if prev_id:
+            try:
+                prev_num = parse_chapter_id(prev_id)
+                new_num = parse_chapter_id(chapter_id)
+            except ValueError as exc:
+                return json.dumps({"error": f"chapter_id 格式无效: {exc}"}, ensure_ascii=False)
+            if new_num != prev_num + 1:
+                return json.dumps(
+                    {"error": f"不允许跳章：上一章 {prev_id} 的 finalization 已完成，新章节 {chapter_id} 不是顺序下一章（期望 {prev_num + 1:03d}）"},
+                    ensure_ascii=False,
+                )
         FINALIZATION.update_chapter_id(chapter_id)
     tasks_list = kw.get("tasks")
     if not isinstance(tasks_list, list) or len(tasks_list) == 0:
@@ -5206,11 +5220,8 @@ def agent_loop(messages: list, turn_query: str = ""):
                 and should_inject_polling_guard(_polling_guard_window)):
             results.append({"type": "text", "text": (
                 "<polling_guard>检测到连续轮次只在查询任务状态而无推进动作。"
-                "任务进度会通过队友 TodoWrite 自动推送到你的 inbox，不需要主动轮询。"
-                "如果你还有未创建的下游任务，请立即用 task_create 创建"
-                "（用 tasks 数组一次性创建，可用 blocked_by_ref 引用批内前序任务，"
-                "或用 blocked_by 引用已存在的外部任务 ID；blocked_by 只要求依赖 ID 存在，不要求已完成）；"
-                "如果所有任务已创建完毕且无新用户请求，请结束本轮。</polling_guard>"
+                "任务进度会通过队友 TodoWrite 自动推送到你的 inbox，不需要主动轮询，若暂时没有可推进任务,end_turn即可。"
+                "</polling_guard>"
             )})
             _polling_guard_injected = True
             _polling_guard_window.clear()
