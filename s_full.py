@@ -3869,6 +3869,8 @@ def _task_create_with_guard(**kw):
             {"error": f"当前 {plan['chapter_id']} 的 finalization 未完成，请先提醒用户审核再开始创作新章节"},
             ensure_ascii=False,
         )
+    # 原子性：先验证 chapter_id，任务全部创建成功后才更新
+    _chapter_id_validated = False
     if not has_pending:
         # 检测跳章：存在已完成 finalization 的上一章时，新章节必须是顺序+1
         prev_id = plan.get("chapter_id") if plan else None
@@ -3883,14 +3885,14 @@ def _task_create_with_guard(**kw):
                     {"error": f"不允许跳章：上一章 {prev_id} 的 finalization 已完成，新章节 {chapter_id} 不是顺序下一章（期望 {prev_num + 1:03d}）"},
                     ensure_ascii=False,
                 )
-        FINALIZATION.update_chapter_id(chapter_id)
+        _chapter_id_validated = True
     tasks_list = kw.get("tasks")
     if not isinstance(tasks_list, list) or len(tasks_list) == 0:
         return json.dumps({"error": "tasks 必须是非空数组"}, ensure_ascii=False)
     if len(tasks_list) > 3:
         return json.dumps({"error": f"最多 3 个任务，收到 {len(tasks_list)} 个"}, ensure_ascii=False)
-    created = []
-    index_to_real_id = {}  # 批内 0-based 索引 → 真实 task ID
+    # 先做格式校验（不创建任何文件）
+    parsed_items = []
     for idx, item in enumerate(tasks_list):
         if not isinstance(item, dict):
             return json.dumps({"error": f"tasks[{idx}] 必须是对象"}, ensure_ascii=False)
@@ -3903,21 +3905,42 @@ def _task_create_with_guard(**kw):
         owner = item.get("owner")
         external_deps = list(item.get("blocked_by") or [])
         ref_deps = list(item.get("blocked_by_ref") or [])
-        resolved_blocked_by = list(external_deps)
         for ref_idx in ref_deps:
             if not isinstance(ref_idx, int) or ref_idx < 0 or ref_idx >= idx:
                 return json.dumps(
                     {"error": f"tasks[{idx}].blocked_by_ref 包含无效索引 {ref_idx}（必须是 0-{idx - 1} 的整数）"},
                     ensure_ascii=False,
                 )
-            resolved_blocked_by.append(index_to_real_id[ref_idx])
-        try:
-            result_json = TASK_MGR.create(subject, context, owner, resolved_blocked_by)
+        parsed_items.append({
+            "subject": subject,
+            "context": context,
+            "owner": owner,
+            "external_deps": external_deps,
+            "ref_deps": ref_deps,
+        })
+    # 全部创建，失败则回滚已创建的任务文件
+    created = []
+    index_to_real_id = {}
+    try:
+        for idx, pi in enumerate(parsed_items):
+            resolved_blocked_by = list(pi["external_deps"])
+            for ref_idx in pi["ref_deps"]:
+                resolved_blocked_by.append(index_to_real_id[ref_idx])
+            result_json = TASK_MGR.create(pi["subject"], pi["context"], pi["owner"], resolved_blocked_by)
             task_obj = json.loads(result_json)
             index_to_real_id[idx] = task_obj["id"]
             created.append(task_obj)
-        except ValueError as exc:
-            return json.dumps({"error": f"tasks[{idx}] 创建失败: {exc}"}, ensure_ascii=False)
+    except ValueError as exc:
+        # 回滚：删除已成功创建的任务文件
+        for t in created:
+            try:
+                (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+        return json.dumps({"error": f"tasks[{len(created)}] 创建失败: {exc}"}, ensure_ascii=False)
+    # 原子性：所有任务创建成功后才更新 chapter_id
+    if _chapter_id_validated:
+        FINALIZATION.update_chapter_id(chapter_id)
     return json.dumps({"ok": True, "created": created, "count": len(created)}, ensure_ascii=False, indent=2)
 
 
