@@ -34,7 +34,6 @@ class TeammatePolicyTests(unittest.TestCase):
             "background_run",
             "check_background",
             "claim_task",
-            "idle",
             "spawn_teammate",
             "update_ledgers",
             "validate_character_card_updates",

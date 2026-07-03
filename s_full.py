@@ -3967,7 +3967,7 @@ TOOL_HANDLERS = {
     "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
-    "idle":             lambda **kw: "Lead does not idle.",
+    "idle":             lambda **kw: "Lead entered idle. Turn ended.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
 }
 
@@ -4108,7 +4108,7 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
     {"name": "plan_approval", "description": "审批计划请求。",
      "input_schema": {"type": "object", "properties": {"request_id": {"type": "string", "description": "计划请求 ID。"}, "approve": {"type": "boolean", "description": "是否批准。"}, "feedback": {"type": "string", "description": "可选反馈意见。"}}, "required": ["request_id", "approve"]}},
-    {"name": "idle", "description": "进入空闲状态。",
+    {"name": "idle", "description": "结束当前 lead turn（等价 end_turn）。当你已经派发任务/发出消息且当前没有可推进工作时调用此工具，避免空转浪费请求次数。teammate 调用时会进入空闲阶段等待新消息/任务。",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "claim_task", "description": "认领任务。",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
@@ -4647,9 +4647,9 @@ def _prepare_turn_memory_block(memory_runtime, turn_query_text: str) -> str:
 
 # Polling guard constants (module-level for testability)
 POLLING_QUERY_TOOLS = frozenset({"task_get", "read_inbox", "task_list", "list_teammates", "check_background",
-                                 "get_ledger_brief", "get_character_cards", "resolve_character_ids"})
+                                 "get_ledger_brief", "get_character_cards", "resolve_character_ids", "TodoWrite"})
 POLLING_PROGRESSIVE_TOOLS = frozenset({"task_create", "task_update", "send_message", "broadcast",
-                                       "plan_approval", "TodoWrite", "write_file", "edit_file",
+                                       "plan_approval", "write_file", "edit_file",
                                        "update_ledgers", "update_character_cards", "update_graph",
                                        "init_graph_schema", "shutdown_request", "spawn_teammate"})
 
@@ -5049,6 +5049,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         used_todo = False
         manual_compress = False
         tool_error_limit_exceeded = False
+        idle_requested = False
         _round_tool_total_ms = 0
         _round_tool_details = []
         for block in response.content:
@@ -5110,6 +5111,21 @@ def agent_loop(messages: list, turn_query: str = ""):
                     continue
                 if block.name == "compress":
                     manual_compress = True
+                if block.name == "idle":
+                    # lead 调用 idle 视为主动结束 turn（避免派发任务后空转、浪费请求次数）
+                    idle_requested = True
+                    idle_dur_ms = int((time.time() - tool_started_at) * 1000)
+                    _round_tool_total_ms += idle_dur_ms
+                    _round_tool_details.append({"name": block.name, "duration_ms": idle_dur_ms, "status": "ok"})
+                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": "Lead entered idle. Turn ended."})
+                    log_event("tool_end", "tool", {
+                        "tool_name": block.name,
+                        "status": "ok",
+                        "duration_ms": idle_dur_ms,
+                        "tool_input": tool_input,
+                    })
+                    progress_emit_fn("lead", "空闲", "lead 主动 idle，结束本轮", "")
+                    break
                 handler = TOOL_HANDLERS.get(block.name)
                 tool_status = "ok"
                 tool_exc = None
@@ -5234,6 +5250,10 @@ def agent_loop(messages: list, turn_query: str = ""):
             )
         messages.append({"role": "user", "content": results})
         log_event("tool_results_appended", "lead_loop", {"result_count": len(results)})
+        if idle_requested:
+            log_event("turn_complete", "lead_loop", {"stop_reason": "idle", "via_tool": "idle"})
+            close_usage_scope()
+            return
         if tool_error_limit_exceeded:
             log_event(
                 "turn_complete",

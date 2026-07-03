@@ -100,6 +100,7 @@ _LEAD_TOOL_NAMES = [
     "broadcast",
     "shutdown_request",
     "plan_approval",
+    "idle",
 ]
 
 

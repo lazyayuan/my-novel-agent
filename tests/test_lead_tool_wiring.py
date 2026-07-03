@@ -12,6 +12,19 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn("tools=lead_tool_schemas", source)
         self.assertNotIn("tools=TOOLS, max_tokens=8000,\n        )", source)
 
+    def test_lead_idle_tool_ends_turn(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "s_full.py").read_text(encoding="utf-8")
+
+        # idle 在工具循环里触发后立即结束 turn（不再发下一轮请求）
+        self.assertIn('idle_requested = True', source)
+        self.assertIn('if block.name == "idle":', source)
+        self.assertIn('"via_tool": "idle"', source)
+
+    def test_lead_tool_names_include_idle(self):
+        from teammate_policy import lead_tool_names
+        self.assertIn("idle", lead_tool_names())
+
     def test_generic_teammate_default_tools_include_task(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
