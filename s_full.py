@@ -5623,6 +5623,13 @@ def run_finalize_apply_all() -> str:
     """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
     if not FINALIZATION.has_pending_actions():
         return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
+    # 检查 graph_actions 是否为空
+    graph_actions = FINALIZATION._load_actions("graph")
+    if not graph_actions:
+        return json.dumps({
+            "ok": False,
+            "error": "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
+        }, ensure_ascii=False)
     plan = FINALIZATION.load_plan()
     chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
     ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
