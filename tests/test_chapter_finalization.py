@@ -488,6 +488,113 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertIn("cards", DOMAIN_FILENAMES)
         self.assertIn("graph", DOMAIN_FILENAMES)
 
+    # ------------------------------------------------------------------
+    # load_actions_with_diagnostics
+    # ------------------------------------------------------------------
+
+    def test_diagnostics_file_not_found(self):
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("文件不存在" in e for e in errors))
+
+    def test_diagnostics_empty_file(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text("", encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("文件为空" in e for e in errors))
+
+    def test_diagnostics_corrupt_json(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text("{invalid json", encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("JSON 解析失败" in e for e in errors))
+        self.assertTrue(any("第 1 行" in e for e in errors))
+
+    def test_diagnostics_dict_missing_actions(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({"domain": "graph", "schema_version": 1}), encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("缺少 'actions' 字段" in e for e in errors))
+
+    def test_diagnostics_actions_not_list(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({"actions": "not_a_list"}), encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("'actions' 字段类型错误" in e for e in errors))
+
+    def test_diagnostics_action_missing_op(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({
+            "actions": [
+                {"op": "upsert_node", "node": {"kind": "Chapter", "id": "CH-001"}},
+                {"node": {"kind": "Scene", "id": "SCN-001"}}  # missing op
+            ]
+        }), encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual(1, len(actions))
+        self.assertTrue(any("缺少必需字段 'op'" in e for e in errors))
+
+    def test_diagnostics_action_not_dict(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({"actions": ["string_item", 42, {"op": "upsert_node"}]}), encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual(1, len(actions))
+        self.assertEqual(2, len([e for e in errors if "不是对象" in e]))
+
+    def test_diagnostics_domain_mismatch(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text(json.dumps({
+            "domain": "ledger",
+            "actions": [{"op": "upsert_node"}]
+        }), encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual(1, len(actions))  # actions still loaded
+        self.assertTrue(any("不匹配" in e for e in errors))
+
+    def test_diagnostics_valid_dict_format(self):
+        self.write_domain_json("graph", [
+            {"op": "upsert_node", "node": {"kind": "Chapter", "id": "CH-001"}},
+            {"op": "upsert_relationship", "from_id": "CH-001", "to_id": "SCN-001", "type": "HAS_SCENE"},
+        ])
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual(2, len(actions))
+        self.assertEqual([], errors)
+
+    def test_diagnostics_valid_bare_list_format(self):
+        self.write_bare_list_json("graph", [
+            {"op": "upsert_node", "node": {"kind": "Chapter", "id": "CH-001"}},
+        ])
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual(1, len(actions))
+        self.assertEqual([], errors)
+
+    def test_diagnostics_root_not_dict_or_list(self):
+        path = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        path.write_text('"just a string"', encoding="utf-8")
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        self.assertEqual([], actions)
+        self.assertTrue(any("JSON 根类型错误" in e for e in errors))
+
+    def test_diagnostics_real_graph_actions_file(self):
+        """Test with actual graph_actions.json from the project."""
+        real_path = Path(r"D:\develop\NovelAgent\my-novel-agent\planning\finalizations\graph_actions.json")
+        if not real_path.exists():
+            self.skipTest("Real graph_actions.json not found")
+
+        # Copy real file to temp dir
+        import shutil
+        dest = self.finalization_dir / DOMAIN_FILENAMES["graph"]
+        shutil.copy2(real_path, dest)
+
+        actions, errors = self.manager.load_actions_with_diagnostics("graph")
+        if errors:
+            self.fail(f"Real graph_actions.json has validation errors:\n" + "\n".join(errors))
+        # File may have empty actions array (valid state), just verify no errors
+
 
 if __name__ == "__main__":
     unittest.main()

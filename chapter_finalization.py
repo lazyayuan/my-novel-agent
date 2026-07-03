@@ -205,22 +205,90 @@ class ChapterFinalizationManager:
     def _action_path(self, domain: str) -> Path:
         return self.finalization_dir / DOMAIN_FILENAMES[domain]
 
+    def _validate_actions_payload(self, domain: str, path: Path, payload: Any) -> tuple:
+        """Validate action file payload, return (actions, errors).
+
+        Returns:
+            (actions_list, error_messages): actions_list is valid actions,
+            error_messages is a list of diagnostic strings (empty if valid).
+        """
+        errors: List[str] = []
+
+        # Case 1: bare list format
+        if isinstance(payload, list):
+            valid_actions = []
+            for i, item in enumerate(payload):
+                if not isinstance(item, dict):
+                    errors.append(f"actions[{i}] 不是对象（类型: {type(item).__name__}）")
+                    continue
+                if "op" not in item:
+                    errors.append(f"actions[{i}] 缺少必需字段 'op'，当前字段: {list(item.keys())}")
+                    continue
+                valid_actions.append(item)
+            return valid_actions, errors
+
+        # Case 2: dict with "actions" key
+        if isinstance(payload, dict):
+            # Check required top-level fields
+            if "domain" in payload and payload["domain"] != domain:
+                errors.append(f"文件中 domain='{payload['domain']}' 与期望的 '{domain}' 不匹配")
+
+            actions = payload.get("actions")
+            if actions is None:
+                errors.append(f"缺少 'actions' 字段，当前顶层字段: {list(payload.keys())}")
+                return [], errors
+            if not isinstance(actions, list):
+                errors.append(f"'actions' 字段类型错误：期望 list，实际 {type(actions).__name__}")
+                return [], errors
+
+            valid_actions = []
+            for i, item in enumerate(actions):
+                if not isinstance(item, dict):
+                    errors.append(f"actions[{i}] 不是对象（类型: {type(item).__name__}）")
+                    continue
+                if "op" not in item:
+                    errors.append(f"actions[{i}] 缺少必需字段 'op'，当前字段: {list(item.keys())}")
+                    continue
+                valid_actions.append(item)
+            return valid_actions, errors
+
+        # Case 3: neither list nor dict
+        errors.append(f"JSON 根类型错误：期望 list 或 dict，实际 {type(payload).__name__}")
+        return [], errors
+
     def _load_actions(self, domain: str) -> List[Dict[str, Any]]:
         """Read an action file. Handles both dict-with-actions-key and bare-list formats."""
+        actions, _ = self.load_actions_with_diagnostics(domain)
+        return actions
+
+    def load_actions_with_diagnostics(self, domain: str) -> tuple:
+        """Read an action file with detailed validation diagnostics.
+
+        Returns:
+            (actions, errors): actions is the list of valid action dicts,
+            errors is a list of diagnostic strings describing format issues.
+        """
         path = self._action_path(domain)
         if not path.exists():
-            return []
+            return [], [f"文件不存在: {path}"]
+
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return []
-        if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)]
-        if isinstance(payload, dict):
-            actions = payload.get("actions", [])
-            if isinstance(actions, list):
-                return [item for item in actions if isinstance(item, dict)]
-        return []
+            raw_text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return [], [f"读取文件失败: {exc}"]
+
+        if not raw_text.strip():
+            return [], [f"文件为空: {path}"]
+
+        try:
+            payload = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            return [], [f"JSON 解析失败（第 {exc.lineno} 行第 {exc.colno} 列）: {exc.msg}", f"文件路径: {path}"]
+
+        actions, validation_errors = self._validate_actions_payload(domain, path, payload)
+        if validation_errors:
+            validation_errors.insert(0, f"文件格式校验失败: {path.name}")
+        return actions, validation_errors
 
     def _save_actions(self, domain: str, actions: List[Dict[str, Any]]) -> None:
         """Write action file. Preserves chapter_id from existing file if present."""

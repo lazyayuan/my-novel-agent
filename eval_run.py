@@ -392,6 +392,7 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
         docker_container=os.environ.get("NEO4J_DOCKER_CONTAINER", ""),
     )
 
+    _eval_exception = None
     try:
         print(f"[eval] 题目: {case_dir.name}  超时: {timeout_s}s")
         print(f"[eval] 产物目录: {run_dir}")
@@ -466,11 +467,26 @@ def run_case(case_dir: Path, run_root: Path, traces_root: Path, repo_root: Path,
 
         print(f"[eval] 完成: {score['result'].upper()} (score={score['trial_score']})")
         return score
+    except Exception as exc:
+        _eval_exception = exc
+        raise
     finally:
-        print("[eval] 清理: teardown worktree + Neo4j ...")
-        wt_iso.teardown()
+        # Neo4j 直接清理
         n4j_iso.teardown()
-        print("[eval] 清理完成")
+        # worktree 需要询问用户
+        print(f"\n[eval] worktree 路径: {wt_iso._worktree_path}")
+        if _eval_exception is not None:
+            print(f"[eval] 异常: {type(_eval_exception).__name__}: {_eval_exception}")
+        try:
+            answer = input("[eval] 是否清理 worktree? (y/N): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"
+        if answer not in ("y", "yes"):
+            print("[eval] 跳过清理，worktree 保留")
+        else:
+            print("[eval] 清理: teardown worktree ...")
+            wt_iso.teardown()
+            print("[eval] 清理完成")
 
 
 def load_baseline(case_id: str, baselines_root: Path):

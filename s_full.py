@@ -1346,10 +1346,14 @@ def run_update_graph(actions: list) -> str:
 
 def run_dryrun_graph_actions(actions: list = None) -> str:
     effective_actions = actions
+    diagnostics = []
     if not effective_actions:
-        effective_actions = FINALIZATION._load_actions("graph")
+        effective_actions, diagnostics = FINALIZATION.load_actions_with_diagnostics("graph")
     if not effective_actions:
-        return json.dumps({"ok": True, "results": [], "note": "无 graph actions 可试执行（finalization 草案中也没有）"}, ensure_ascii=False)
+        note = "无 graph actions 可试执行（finalization 草案中也没有）"
+        if diagnostics:
+            note += "\n\n格式诊断:\n" + "\n".join(f"  - {d}" for d in diagnostics)
+        return json.dumps({"ok": True, "results": [], "note": note}, ensure_ascii=False)
 
     def work(store: NovelGraphStore):
         return dryrun_graph_actions(store, effective_actions)
@@ -5623,12 +5627,15 @@ def run_finalize_apply_all() -> str:
     """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
     if not FINALIZATION.has_pending_actions():
         return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
-    # 检查 graph_actions 是否为空
-    graph_actions = FINALIZATION._load_actions("graph")
+    # 检查 graph_actions 是否为空，并获取详细诊断
+    graph_actions, graph_diagnostics = FINALIZATION.load_actions_with_diagnostics("graph")
     if not graph_actions:
+        error_msg = "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
+        if graph_diagnostics:
+            error_msg += "\n\n格式诊断:\n" + "\n".join(f"  - {d}" for d in graph_diagnostics)
         return json.dumps({
             "ok": False,
-            "error": "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
+            "error": error_msg
         }, ensure_ascii=False)
     plan = FINALIZATION.load_plan()
     chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
