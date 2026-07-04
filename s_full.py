@@ -3460,6 +3460,7 @@ class TeammateManager:
                         used_todo = False
                         _round_tool_total_ms = 0
                         _round_tool_details = []
+                        _round_has_error = False
                         for block in response.content:
                             if block.type != "tool_use":
                                 continue
@@ -3482,7 +3483,7 @@ class TeammateManager:
                                         self.bus.mark_replied_from_send(name, tool_input.get("to", ""))
                                 except Exception as exc:
                                     status = "error"
-                                    tool_error_count += 1
+                                    _round_has_error = True
                                     tool_exc = exc
                                     _err_lines = [f"工具 {block.name} 调用失败: {type(exc).__name__}: {exc}"]
                                     _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
@@ -3527,15 +3528,26 @@ class TeammateManager:
                             results.append(tool_result)
                             if block.name == "TodoWrite":
                                 used_todo = True
-                            if tool_exc is not None and tool_error_count > max_tool_errors:
+                        # Trace: 记录本轮工具调用总耗时
+                        if TRACE and TRACE.enabled and _round_tool_details:
+                            TRACE.log_tool_summary(
+                                agent=name,
+                                request_id=trace_request_id,
+                                total_duration_ms=_round_tool_total_ms,
+                                tool_count=len(_round_tool_details),
+                                tools=_round_tool_details,
+                            )
+                        # 每轮只计 1 次错误，避免批量工具调用时单轮计数过多
+                        if _round_has_error:
+                            tool_error_count += 1
+                            if tool_error_count > max_tool_errors:
                                 self._set_status(name, "shutdown")
                                 progress_emit_fn(
                                     name,
                                     "阻塞",
-                                    f"{block.name} 连续失败超过阈值",
+                                    "工具连续失败超过阈值",
                                     "停止当前 teammate 循环",
                                     is_error=True,
-                                    error_text=str(tool_exc),
                                     force=True,
                                 )
                                 log_event(
@@ -3544,10 +3556,7 @@ class TeammateManager:
                                     {
                                         **base_log_ctx,
                                         "phase": "work",
-                                        "error": str(tool_exc),
-                                        "error_type": type(tool_exc).__name__,
-                                        "traceback": traceback.format_exc(),
-                                        "tool_name": block.name,
+                                        "error": f"tool_error_count={tool_error_count} > max_tool_errors={max_tool_errors}",
                                         "tool_error_count": tool_error_count,
                                         "max_tool_errors": max_tool_errors,
                                     },
@@ -3558,22 +3567,12 @@ class TeammateManager:
                                     {
                                         **base_log_ctx,
                                         "reason": "tool_error_limit_exceeded",
-                                        "tool_name": block.name,
                                         "tool_error_count": tool_error_count,
                                         "max_tool_errors": max_tool_errors,
                                     },
                                 )
                                 close_usage_scope()
                                 return
-                        # Trace: 记录本轮工具调用总耗时
-                        if TRACE and TRACE.enabled and _round_tool_details:
-                            TRACE.log_tool_summary(
-                                agent=name,
-                                request_id=trace_request_id,
-                                total_duration_ms=_round_tool_total_ms,
-                                tool_count=len(_round_tool_details),
-                                tools=_round_tool_details,
-                            )
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
                         if TODO.has_open_items() and rounds_without_todo >= 5:
                             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
