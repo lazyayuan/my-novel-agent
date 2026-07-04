@@ -6010,12 +6010,12 @@ def main():
                         _drain_waited += POLL_INTERVAL
                         continue
                     break
-                # Eval-mode fallback: LeadInboxPoller 不可用时，等待活跃 teammate
-                # 完成后再回到 input()，避免 teammate 消息被永久阻塞在 inbox。
+                # Eval-mode fallback: LeadInboxPoller 不可用时，无条件等待
+                # teammate 发送消息，避免消息被永久阻塞在 inbox。
                 if not lead_poller:
-                    _eval_wait_max = 3000  # 最长等待秒数（50分钟）
+                    _eval_wait_max = 300  # 最长等待秒数（5分钟）
                     _eval_waited = 0
-                    while (TEAM._has_active_teammates() or TASK_MGR.has_pending_tasks()) and _eval_waited < _eval_wait_max:
+                    while _eval_waited < _eval_wait_max:
                         time.sleep(POLL_INTERVAL)
                         _eval_waited += POLL_INTERVAL
                         pending = BUS.peek_inbox("lead_agent")
@@ -6034,7 +6034,7 @@ def main():
                             if new_msgs:
                                 SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
                                 history_len_before = len(history)
-                            _eval_waited = 0  # teammate 可能因新消息重新激活，重置计时
+                            _eval_waited = 0  # 有消息就重置计时
                     if _eval_waited > 0:
                         log_event("eval_wait_done", "repl", {"waited_s": _eval_waited})
                     # 最终 drain：处理循环最后一轮 peek_inbox 之后到达的消息
