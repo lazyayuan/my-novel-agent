@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -2461,7 +2462,7 @@ class MessageBus:
     def read_inbox(self, name: str) -> list:
         path = INBOX_DIR / f"{name}.jsonl"
         if not path.exists(): return []
-        msgs = [json.loads(l) for l in path.read_text(encoding='utf-8', errors='replace').strip().splitlines() if l]
+        msgs = [json.loads(line) for line in path.read_text(encoding='utf-8', errors='replace').strip().splitlines() if line.strip()]
         path.write_text("", encoding='utf-8')
         return msgs
 
@@ -2473,7 +2474,7 @@ class MessageBus:
         text = path.read_text(encoding='utf-8', errors='replace').strip()
         if not text:
             return []
-        return [json.loads(l) for l in text.splitlines() if l]
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
 
     def broadcast(self, sender: str, content: str, names: list) -> str:
         count = 0
@@ -3432,7 +3433,7 @@ class TeammateManager:
                             log_event(
                                 "agent_loop_error",
                                 "team",
-                                {**base_log_ctx, "phase": "work", "error": str(exc)},
+                                {**base_log_ctx, "phase": "work", "error": str(exc), "error_type": type(exc).__name__, "traceback": traceback.format_exc()},
                             )
                             log_event(
                                 "agent_shutdown",
@@ -3544,6 +3545,8 @@ class TeammateManager:
                                         **base_log_ctx,
                                         "phase": "work",
                                         "error": str(tool_exc),
+                                        "error_type": type(tool_exc).__name__,
+                                        "traceback": traceback.format_exc(),
                                         "tool_name": block.name,
                                         "tool_error_count": tool_error_count,
                                         "max_tool_errors": max_tool_errors,
@@ -3711,7 +3714,7 @@ class TeammateManager:
                 error_text=str(exc),
                 force=True,
             )
-            log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc)})
+            log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc), "error_type": type(exc).__name__, "traceback": traceback.format_exc()})
             log_event("agent_shutdown", "team", {**base_log_ctx, "reason": "loop_exception"})
             close_usage_scope()
             return
@@ -5231,6 +5234,8 @@ def agent_loop(messages: list, turn_query: str = ""):
                             "phase": "tool_use",
                             "tool_name": block.name,
                             "error": str(tool_exc),
+                            "error_type": type(tool_exc).__name__,
+                            "traceback": traceback.format_exc(),
                             "tool_error_count": tool_error_count,
                             "max_tool_errors": max_tool_errors,
                         },
