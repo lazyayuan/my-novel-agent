@@ -3879,6 +3879,12 @@ def _task_create_with_guard(**kw):
     # 原子性：先验证 chapter_id，任务全部创建成功后才更新
     _chapter_id_validated = False
     if not has_pending:
+        # 检测未完成任务：如果存在 pending/in_progress 的任务，说明当前章节还没完成
+        if TASK_MGR.has_pending_tasks():
+            return json.dumps(
+                {"error": f"当前章节 {plan.get('chapter_id', '未知') if plan else '未知'} 仍有未完成的任务，请先等待完成再创建新章节"},
+                ensure_ascii=False,
+            )
         # 检测跳章：存在已完成 finalization 的上一章时，新章节必须是顺序+1
         prev_id = plan.get("chapter_id") if plan else None
         if prev_id:
