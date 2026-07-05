@@ -18,6 +18,10 @@ class CheckpointManager:
         self.checkpoints_root = self.workdir / ".checkpoints"
         self.checkpoints_root.mkdir(parents=True, exist_ok=True)
 
+    def set_graph_store(self, graph_store) -> None:
+        """Set the graph store for graph operations."""
+        self.graph_store = graph_store
+
     def create_checkpoint(self, name: str) -> Dict[str, Any]:
         """Create a new checkpoint."""
         # Generate checkpoint ID

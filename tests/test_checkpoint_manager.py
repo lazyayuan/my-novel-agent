@@ -621,5 +621,53 @@ class RestoreCheckpointTests(unittest.TestCase):
             self.assertIn("nonexistent-checkpoint", str(exc_info.exception))
 
 
+class SetGraphStoreTests(unittest.TestCase):
+    """Test set_graph_store method."""
+
+    def test_set_graph_store_method_exists(self):
+        """Test that set_graph_store method exists."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+            self.assertTrue(hasattr(manager, "set_graph_store"))
+            self.assertTrue(callable(manager.set_graph_store))
+
+    def test_checkpoint_manager_with_graph_store(self):
+        """Test CheckpointManager with graph store integration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    return {
+                        "ok": True,
+                        "items": [
+                            {"n": {"id": "char-1", "kind": "Character", "name": "Test Character"}},
+                        ],
+                    }
+
+                def update_graph(self, actions):
+                    return {"ok": True, "applied": len(actions)}
+
+            manager.set_graph_store(MockGraphStore())
+
+            # Create checkpoint with graph
+            result = manager.create_checkpoint("with-graph-store")
+            assert result["ok"] is True
+            assert result["graph_exported"] is True
+
+            # Check graph.json content
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            graph_path = checkpoint_dir / "graph.json"
+
+            with open(graph_path, "r", encoding="utf-8") as f:
+                graph_data = json.load(f)
+
+            assert len(graph_data["nodes"]) > 0
+            assert graph_data["nodes"][0]["id"] == "char-1"
+
+
 if __name__ == "__main__":
     unittest.main()
