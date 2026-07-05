@@ -142,25 +142,39 @@ class CheckpointManager:
             return {"nodes": [], "relationships": [], "constraints": [], "indexes": []}
 
         try:
-            # Export nodes (use max limit to get all data)
-            nodes_result = self.graph_store.read_cypher(
-                "MATCH (n:GraphNode {project_id: $project_id}) RETURN n",
-                {"project_id": self.graph_store.project_id},
-                limit=200,  # READ_ONLY_CYPHER_MAX_LIMIT
-            )
-            nodes = [item["n"] for item in nodes_result.get("items", [])]
+            # Export nodes in batches (read_cypher has max limit 200)
+            nodes = []
+            skip = 0
+            batch_size = 200
+            while True:
+                result = self.graph_store.read_cypher(
+                    f"MATCH (n:GraphNode {{project_id: $project_id}}) RETURN n SKIP {skip} LIMIT {batch_size}",
+                    {"project_id": self.graph_store.project_id},
+                )
+                batch = [item["n"] for item in result.get("items", [])]
+                nodes.extend(batch)
+                if len(batch) < batch_size:
+                    break
+                skip += batch_size
 
-            # Export relationships (use max limit to get all data)
-            rels_result = self.graph_store.read_cypher(
-                """
-                MATCH (a:GraphNode)-[r]->(b:GraphNode)
-                WHERE a.project_id = $project_id AND b.project_id = $project_id
-                RETURN type(r) as type, a.id as from_id, b.id as to_id, properties(r) as properties
-                """,
-                {"project_id": self.graph_store.project_id},
-                limit=200,  # READ_ONLY_CYPHER_MAX_LIMIT
-            )
-            relationships = rels_result.get("items", [])
+            # Export relationships in batches
+            relationships = []
+            skip = 0
+            while True:
+                result = self.graph_store.read_cypher(
+                    f"""
+                    MATCH (a:GraphNode)-[r]->(b:GraphNode)
+                    WHERE a.project_id = $project_id AND b.project_id = $project_id
+                    RETURN type(r) as type, a.id as from_id, b.id as to_id, properties(r) as properties
+                    SKIP {skip} LIMIT {batch_size}
+                    """,
+                    {"project_id": self.graph_store.project_id},
+                )
+                batch = result.get("items", [])
+                relationships.extend(batch)
+                if len(batch) < batch_size:
+                    break
+                skip += batch_size
 
             return {
                 "nodes": nodes,
