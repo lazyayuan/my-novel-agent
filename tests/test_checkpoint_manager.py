@@ -669,5 +669,69 @@ class SetGraphStoreTests(unittest.TestCase):
             assert graph_data["nodes"][0]["id"] == "char-1"
 
 
+class ErrorHandlingBoundaryTests(unittest.TestCase):
+    """Test error handling and boundary cases."""
+
+    def test_create_checkpoint_handles_duplicate_name(self):
+        """Test that create_checkpoint handles duplicate names."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create first checkpoint
+            result1 = manager.create_checkpoint("duplicate-name")
+            assert result1["ok"] is True
+
+            # Create second checkpoint with same name
+            time.sleep(0.1)  # Ensure different timestamp
+            result2 = manager.create_checkpoint("duplicate-name")
+            assert result2["ok"] is True
+
+            # Check that both checkpoints exist
+            checkpoints = manager.list_checkpoints()
+            assert len(checkpoints) == 2
+
+            # Check that IDs are different
+            assert result1["checkpoint_id"] != result2["checkpoint_id"]
+
+    def test_restore_checkpoint_handles_corrupted_manifest(self):
+        """Test that restore_checkpoint handles corrupted manifest."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create a corrupted checkpoint directory
+            corrupted_dir = manager.checkpoints_root / "corrupted-checkpoint"
+            corrupted_dir.mkdir()
+
+            # Create corrupted manifest
+            manifest_path = corrupted_dir / "manifest.json"
+            manifest_path.write_text("invalid json content")
+
+            with self.assertRaises(ValueError) as exc_info:
+                manager.restore_checkpoint("corrupted-checkpoint")
+
+            assert "corrupted-checkpoint" in str(exc_info.exception)
+
+    def test_list_checkpoints_handles_corrupted_manifest(self):
+        """Test that list_checkpoints handles corrupted manifest."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create a valid checkpoint
+            manager.create_checkpoint("valid-checkpoint")
+
+            # Create a corrupted checkpoint directory
+            corrupted_dir = manager.checkpoints_root / "corrupted-checkpoint"
+            corrupted_dir.mkdir()
+
+            # Create corrupted manifest
+            manifest_path = corrupted_dir / "manifest.json"
+            manifest_path.write_text("invalid json content")
+
+            # list_checkpoints should skip corrupted manifests
+            checkpoints = manager.list_checkpoints()
+            assert len(checkpoints) == 1
+            assert checkpoints[0]["name"] == "valid-checkpoint"
+
+
 if __name__ == "__main__":
     unittest.main()

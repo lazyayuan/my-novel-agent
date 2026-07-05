@@ -24,10 +24,11 @@ class CheckpointManager:
 
     def create_checkpoint(self, name: str) -> Dict[str, Any]:
         """Create a new checkpoint."""
-        # Generate checkpoint ID
+        # Generate checkpoint ID with short UUID for uniqueness
         timestamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
         slugified_name = self._slugify_name(name)
-        checkpoint_id = f"{timestamp}-{slugified_name}"
+        short_id = uuid.uuid4().hex[:8]
+        checkpoint_id = f"{timestamp}-{slugified_name}-{short_id}"
 
         # Create directory structure
         checkpoint_dir = self.checkpoints_root / checkpoint_id
