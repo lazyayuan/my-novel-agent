@@ -26,5 +26,28 @@ class ReplCommandHelpTests(unittest.TestCase):
         self.assertLess(source.index(help_branch), source.index('if cmd.startswith("/model")'))
 
 
+class CheckpointCommandTests(unittest.TestCase):
+    def test_checkpoint_commands_exist(self):
+        """Test that checkpoint commands are defined."""
+        checkpoint_commands = [cmd for cmd in REPL_COMMANDS if cmd.usage.startswith("/checkpoint")]
+
+        self.assertEqual(len(checkpoint_commands), 3)
+
+        # Check create command
+        create_cmd = next((cmd for cmd in checkpoint_commands if "create" in cmd.usage), None)
+        self.assertIsNotNone(create_cmd)
+        self.assertIn("创建检查点", create_cmd.description)
+
+        # Check list command
+        list_cmd = next((cmd for cmd in checkpoint_commands if "list" in cmd.usage), None)
+        self.assertIsNotNone(list_cmd)
+        self.assertIn("列出所有检查点", list_cmd.description)
+
+        # Check restore command
+        restore_cmd = next((cmd for cmd in checkpoint_commands if "restore" in cmd.usage), None)
+        self.assertIsNotNone(restore_cmd)
+        self.assertIn("回溯到指定检查点", restore_cmd.description)
+
+
 if __name__ == "__main__":
     unittest.main()

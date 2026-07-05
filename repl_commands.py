@@ -39,6 +39,9 @@ REPL_COMMANDS = [
     ReplCommand("/inbox", "查看 lead_agent 收件箱。"),
     ReplCommand("/finalize_apply", "应用已审阅的章节终稿（从 finalization.json 自动读取章节 ID）。"),
     ReplCommand("/msg <text>", "在 agent 执行期间发送消息（自动注入下轮请求）。", "/msg "),
+    ReplCommand("/checkpoint create <name>", "创建检查点，保存当前小说状态。", "/checkpoint create "),
+    ReplCommand("/checkpoint list", "列出所有检查点。"),
+    ReplCommand("/checkpoint restore <checkpoint_id>", "回溯到指定检查点。", "/checkpoint restore "),
 ]
 
 
