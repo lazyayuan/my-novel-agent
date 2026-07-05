@@ -89,8 +89,35 @@ class CheckpointManager:
         return file_count
 
     def list_checkpoints(self) -> List[Dict[str, Any]]:
-        """List all checkpoints."""
-        raise NotImplementedError
+        """List all checkpoints, newest first."""
+        checkpoints = []
+
+        if not self.checkpoints_root.exists():
+            return checkpoints
+
+        for manifest_path in sorted(
+            self.checkpoints_root.glob("*/manifest.json"), reverse=True
+        ):
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    manifest = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                continue
+
+            checkpoints.append(
+                {
+                    "checkpoint_id": str(
+                        manifest.get("checkpoint_id") or manifest_path.parent.name
+                    ),
+                    "name": str(manifest.get("name") or ""),
+                    "created_at": str(manifest.get("created_at") or ""),
+                    "type": str(manifest.get("type") or "checkpoint"),
+                    "graph_exported": bool(manifest.get("graph_exported", False)),
+                    "file_count": int(manifest.get("file_count", 0)),
+                }
+            )
+
+        return checkpoints
 
     def restore_checkpoint(
         self, checkpoint_id: str, backup_current: bool = True

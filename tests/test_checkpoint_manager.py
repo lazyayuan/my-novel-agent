@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -97,6 +98,76 @@ class CreateCheckpointTests(unittest.TestCase):
             assert "created_at" in manifest
             assert "graph_exported" in manifest
             assert "file_count" in manifest
+
+
+class ListCheckpointsTests(unittest.TestCase):
+    """Test list_checkpoints method."""
+
+    def test_list_checkpoints_empty(self):
+        """Test list_checkpoints returns empty list when no checkpoints exist."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+            result = manager.list_checkpoints()
+            self.assertEqual(result, [])
+
+    def test_list_checkpoints_with_checkpoints(self):
+        """Test list_checkpoints returns checkpoints after creation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create two checkpoints
+            manager.create_checkpoint("first-checkpoint")
+            manager.create_checkpoint("second-checkpoint")
+
+            result = manager.list_checkpoints()
+
+            self.assertEqual(len(result), 2)
+
+            # Check first checkpoint (newest first)
+            first = result[0]
+            self.assertIn("checkpoint_id", first)
+            self.assertEqual(first["name"], "second-checkpoint")
+            self.assertEqual(first["type"], "checkpoint")
+            self.assertIn("created_at", first)
+            self.assertIn("graph_exported", first)
+            self.assertIn("file_count", first)
+
+            # Check second checkpoint
+            second = result[1]
+            self.assertEqual(second["name"], "first-checkpoint")
+
+    def test_list_checkpoints_sorted_by_creation_time(self):
+        """Test that checkpoints are sorted by creation time (newest first)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create checkpoints with slight delay
+            manager.create_checkpoint("first")
+            time.sleep(0.1)  # Small delay to ensure different timestamps
+            manager.create_checkpoint("second")
+
+            result = manager.list_checkpoints()
+
+            # Newest first
+            self.assertEqual(result[0]["name"], "second")
+            self.assertEqual(result[1]["name"], "first")
+
+    def test_list_checkpoints_returns_correct_field_types(self):
+        """Test that list_checkpoints returns fields with correct types."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+            manager.create_checkpoint("test")
+
+            result = manager.list_checkpoints()
+            self.assertEqual(len(result), 1)
+
+            entry = result[0]
+            self.assertIsInstance(entry["checkpoint_id"], str)
+            self.assertIsInstance(entry["name"], str)
+            self.assertIsInstance(entry["created_at"], str)
+            self.assertIsInstance(entry["type"], str)
+            self.assertIsInstance(entry["graph_exported"], bool)
+            self.assertIsInstance(entry["file_count"], int)
 
 
 if __name__ == "__main__":
