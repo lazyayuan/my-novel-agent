@@ -20,7 +20,73 @@ class CheckpointManager:
 
     def create_checkpoint(self, name: str) -> Dict[str, Any]:
         """Create a new checkpoint."""
-        raise NotImplementedError
+        # Generate checkpoint ID
+        timestamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
+        slugified_name = self._slugify_name(name)
+        checkpoint_id = f"{timestamp}-{slugified_name}"
+
+        # Create directory structure
+        checkpoint_dir = self.checkpoints_root / checkpoint_id
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        files_dir = checkpoint_dir / "files"
+        files_dir.mkdir(exist_ok=True)
+
+        # Copy novel files
+        file_count = self._copy_novel_files(files_dir)
+
+        # Create manifest
+        manifest = {
+            "checkpoint_id": checkpoint_id,
+            "name": name,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.localtime()),
+            "type": "checkpoint",
+            "graph_exported": False,
+            "file_count": file_count,
+        }
+
+        manifest_path = checkpoint_dir / "manifest.json"
+        with open(manifest_path, 'w', encoding='utf-8') as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+        return {
+            "ok": True,
+            "checkpoint_id": checkpoint_id,
+            "name": name,
+            "checkpoint_dir": str(checkpoint_dir.relative_to(self.workdir)),
+        }
+
+    def _slugify_name(self, name: str) -> str:
+        """Convert name to URL-friendly slug."""
+        import re
+        text = re.sub(r'[^a-z0-9]+', '-', str(name or "").strip().lower())
+        text = text.strip("-")
+        return text or "checkpoint"
+
+    def _copy_novel_files(self, destination: Path) -> int:
+        """Copy novel files to destination directory."""
+        # Copy chapters
+        chapters_dir = self.workdir / "chapters"
+        if chapters_dir.exists():
+            shutil.copytree(chapters_dir, destination / "chapters", dirs_exist_ok=True)
+
+        # Copy ledgers
+        ledgers_dir = self.workdir / "ledgers"
+        if ledgers_dir.exists():
+            shutil.copytree(ledgers_dir, destination / "ledgers", dirs_exist_ok=True)
+
+        # Copy characters
+        characters_dir = self.workdir / "characters"
+        if characters_dir.exists():
+            shutil.copytree(characters_dir, destination / "characters", dirs_exist_ok=True)
+
+        # Copy planning
+        planning_dir = self.workdir / "planning"
+        if planning_dir.exists():
+            shutil.copytree(planning_dir, destination / "planning", dirs_exist_ok=True)
+
+        # Count files
+        file_count = sum(1 for _ in destination.rglob("*") if _.is_file())
+        return file_count
 
     def list_checkpoints(self) -> List[Dict[str, Any]]:
         """List all checkpoints."""

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,52 @@ class CheckpointManagerInitTests(unittest.TestCase):
             manager = CheckpointManager(workdir=Path(tmpdir))
             self.assertTrue(hasattr(manager, "restore_checkpoint"))
             self.assertTrue(callable(manager.restore_checkpoint))
+
+
+class CreateCheckpointTests(unittest.TestCase):
+    """Test create_checkpoint method."""
+
+    def test_create_checkpoint_creates_directory_structure(self):
+        """Test that create_checkpoint creates proper directory structure."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create some test files
+            test_dir = Path(tmpdir) / "chapters"
+            test_dir.mkdir()
+            (test_dir / "chapter_1.md").write_text("# Chapter 1")
+
+            result = manager.create_checkpoint("test-checkpoint")
+
+            assert result["ok"] is True
+            assert "checkpoint_id" in result
+            assert "name" in result
+            assert result["name"] == "test-checkpoint"
+
+            # Check directory structure
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            assert checkpoint_dir.exists()
+            assert (checkpoint_dir / "manifest.json").exists()
+            assert (checkpoint_dir / "files").exists()
+
+    def test_create_checkpoint_manifest_format(self):
+        """Test that manifest.json has correct format."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            result = manager.create_checkpoint("test-checkpoint")
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            manifest_path = checkpoint_dir / "manifest.json"
+
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                manifest = json.load(f)
+
+            assert manifest["checkpoint_id"] == result["checkpoint_id"]
+            assert manifest["name"] == "test-checkpoint"
+            assert manifest["type"] == "checkpoint"
+            assert "created_at" in manifest
+            assert "graph_exported" in manifest
+            assert "file_count" in manifest
 
 
 if __name__ == "__main__":
