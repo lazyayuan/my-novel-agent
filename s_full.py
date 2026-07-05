@@ -5713,6 +5713,14 @@ def _handle_repl_checkpoint_commands(cmd: str, _query: str, _history: list):
 
     manager = CheckpointManager(workdir=WORKDIR)
 
+    # Connect to graph store for graph backup/restore
+    try:
+        from novel_graph import NovelGraphStore
+        graph_store = NovelGraphStore.from_env()
+        manager.set_graph_store(graph_store)
+    except Exception:
+        pass  # Continue without graph support if connection fails
+
     if subcmd == "create":
         if not args:
             safe_print_text("错误：请提供检查点名称。用法：/checkpoint create <name>")
