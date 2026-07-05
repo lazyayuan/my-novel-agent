@@ -171,6 +171,51 @@ class CheckpointManager:
                 "error": str(e),
             }
 
+    def _import_graph_from_json(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Import graph data from JSON format."""
+        if not hasattr(self, "graph_store") or self.graph_store is None:
+            return {
+                "ok": False,
+                "error": "No graph store available",
+                "nodes_imported": 0,
+                "relationships_imported": 0,
+            }
+
+        try:
+            nodes = data.get("nodes", [])
+            relationships = data.get("relationships", [])
+
+            # Import nodes
+            for node in nodes:
+                if "id" in node and "kind" in node:
+                    action = {"op": "upsert_node", "node": node}
+                    self.graph_store.update_graph([action])
+
+            # Import relationships
+            for rel in relationships:
+                if "from_id" in rel and "to_id" in rel and "type" in rel:
+                    action = {
+                        "op": "upsert_relationship",
+                        "from_id": rel["from_id"],
+                        "to_id": rel["to_id"],
+                        "type": rel["type"],
+                        "properties": rel.get("properties", {}),
+                    }
+                    self.graph_store.update_graph([action])
+
+            return {
+                "ok": True,
+                "nodes_imported": len(nodes),
+                "relationships_imported": len(relationships),
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "error": str(e),
+                "nodes_imported": 0,
+                "relationships_imported": 0,
+            }
+
     def restore_checkpoint(
         self, checkpoint_id: str, backup_current: bool = True
     ) -> Dict[str, Any]:

@@ -364,5 +364,194 @@ class CreateCheckpointGraphExportTests(unittest.TestCase):
             assert manifest["graph_exported"] is False
 
 
+class ImportGraphFromJsonTests(unittest.TestCase):
+    """Test _import_graph_from_json method."""
+
+    def test_import_graph_from_json_imports_nodes_and_relationships(self):
+        """Test _import_graph_from_json imports graph data."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def __init__(self):
+                    self.calls = []
+
+                def update_graph(self, actions):
+                    self.calls.append(actions)
+                    return {"ok": True, "applied": len(actions)}
+
+            mock_store = MockGraphStore()
+            manager.graph_store = mock_store
+
+            graph_data = {
+                "nodes": [
+                    {"id": "node1", "kind": "Character", "name": "Test Character"},
+                    {"id": "node2", "kind": "Location", "name": "Test Location"},
+                ],
+                "relationships": [
+                    {"from_id": "node1", "to_id": "node2", "type": "OCCURS_AT", "properties": {"ch": "CH-001"}},
+                ],
+            }
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is True
+            assert result["nodes_imported"] == 2
+            assert result["relationships_imported"] == 1
+            # Verify update_graph was called 3 times (2 nodes + 1 relationship)
+            assert len(mock_store.calls) == 3
+            # Verify node actions
+            assert mock_store.calls[0][0]["op"] == "upsert_node"
+            assert mock_store.calls[0][0]["node"]["id"] == "node1"
+            assert mock_store.calls[1][0]["op"] == "upsert_node"
+            assert mock_store.calls[1][0]["node"]["id"] == "node2"
+            # Verify relationship action
+            assert mock_store.calls[2][0]["op"] == "upsert_relationship"
+            assert mock_store.calls[2][0]["from_id"] == "node1"
+            assert mock_store.calls[2][0]["to_id"] == "node2"
+            assert mock_store.calls[2][0]["type"] == "OCCURS_AT"
+
+    def test_import_graph_from_json_handles_empty_data(self):
+        """Test _import_graph_from_json handles empty data."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def update_graph(self, actions):
+                    return {"ok": True, "applied": len(actions)}
+
+            manager.graph_store = MockGraphStore()
+
+            graph_data = {"nodes": [], "relationships": []}
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is True
+            assert result["nodes_imported"] == 0
+            assert result["relationships_imported"] == 0
+
+    def test_import_graph_from_json_returns_error_when_no_graph_store(self):
+        """Test _import_graph_from_json returns error when graph_store is not set."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+            # graph_store not set
+
+            graph_data = {
+                "nodes": [{"id": "node1", "kind": "Character", "name": "Test"}],
+                "relationships": [],
+            }
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is False
+            assert "No graph store available" in result["error"]
+            assert result["nodes_imported"] == 0
+            assert result["relationships_imported"] == 0
+
+    def test_import_graph_from_json_handles_update_graph_error(self):
+        """Test _import_graph_from_json handles update_graph errors."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store that raises on update
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def update_graph(self, actions):
+                    raise RuntimeError("Connection failed")
+
+            manager.graph_store = MockGraphStore()
+
+            graph_data = {
+                "nodes": [{"id": "node1", "kind": "Character", "name": "Test"}],
+                "relationships": [],
+            }
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is False
+            assert "Connection failed" in result["error"]
+            assert result["nodes_imported"] == 0
+            assert result["relationships_imported"] == 0
+
+    def test_import_graph_from_json_skips_nodes_without_id_or_kind(self):
+        """Test _import_graph_from_json skips nodes missing required fields."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def __init__(self):
+                    self.calls = []
+
+                def update_graph(self, actions):
+                    self.calls.append(actions)
+                    return {"ok": True, "applied": len(actions)}
+
+            mock_store = MockGraphStore()
+            manager.graph_store = mock_store
+
+            graph_data = {
+                "nodes": [
+                    {"id": "node1", "kind": "Character", "name": "Valid"},
+                    {"name": "No ID or kind"},  # Should be skipped
+                    {"id": "node3"},  # Missing kind, should be skipped
+                ],
+                "relationships": [],
+            }
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is True
+            assert result["nodes_imported"] == 3  # Still counts all nodes in data
+            # Only valid node was actually imported
+            assert len(mock_store.calls) == 1
+            assert mock_store.calls[0][0]["node"]["id"] == "node1"
+
+    def test_import_graph_from_json_skips_relationships_without_required_fields(self):
+        """Test _import_graph_from_json skips relationships missing required fields."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def __init__(self):
+                    self.calls = []
+
+                def update_graph(self, actions):
+                    self.calls.append(actions)
+                    return {"ok": True, "applied": len(actions)}
+
+            mock_store = MockGraphStore()
+            manager.graph_store = mock_store
+
+            graph_data = {
+                "nodes": [],
+                "relationships": [
+                    {"from_id": "a", "to_id": "b", "type": "KNOWS"},  # Valid
+                    {"from_id": "a"},  # Missing to_id and type, should be skipped
+                    {"from_id": "a", "to_id": "b"},  # Missing type, should be skipped
+                ],
+            }
+
+            result = manager._import_graph_from_json(graph_data)
+
+            assert result["ok"] is True
+            assert result["relationships_imported"] == 3  # Still counts all relationships in data
+            # Only valid relationship was actually imported
+            assert len(mock_store.calls) == 1
+            assert mock_store.calls[0][0]["type"] == "KNOWS"
+
+
 if __name__ == "__main__":
     unittest.main()
