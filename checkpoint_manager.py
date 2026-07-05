@@ -150,6 +150,7 @@ class CheckpointManager:
                 result = self.graph_store.read_cypher(
                     f"MATCH (n:GraphNode {{project_id: $project_id}}) RETURN n SKIP {skip} LIMIT {batch_size}",
                     {"project_id": self.graph_store.project_id},
+                    limit=200,  # Set limit parameter to allow LIMIT 200 in query
                 )
                 batch = [item["n"] for item in result.get("items", [])]
                 nodes.extend(batch)
@@ -169,6 +170,7 @@ class CheckpointManager:
                     SKIP {skip} LIMIT {batch_size}
                     """,
                     {"project_id": self.graph_store.project_id},
+                    limit=200,  # Set limit parameter to allow LIMIT 200 in query
                 )
                 batch = result.get("items", [])
                 relationships.extend(batch)
