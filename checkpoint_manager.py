@@ -142,14 +142,15 @@ class CheckpointManager:
             return {"nodes": [], "relationships": [], "constraints": [], "indexes": []}
 
         try:
-            # Export nodes
+            # Export nodes (use max limit to get all data)
             nodes_result = self.graph_store.read_cypher(
                 "MATCH (n:GraphNode {project_id: $project_id}) RETURN n",
                 {"project_id": self.graph_store.project_id},
+                limit=200,  # READ_ONLY_CYPHER_MAX_LIMIT
             )
             nodes = [item["n"] for item in nodes_result.get("items", [])]
 
-            # Export relationships
+            # Export relationships (use max limit to get all data)
             rels_result = self.graph_store.read_cypher(
                 """
                 MATCH (a:GraphNode)-[r]->(b:GraphNode)
@@ -157,6 +158,7 @@ class CheckpointManager:
                 RETURN type(r) as type, a.id as from_id, b.id as to_id, properties(r) as properties
                 """,
                 {"project_id": self.graph_store.project_id},
+                limit=200,  # READ_ONLY_CYPHER_MAX_LIMIT
             )
             relationships = rels_result.get("items", [])
 
