@@ -262,5 +262,107 @@ class ExportGraphToJsonTests(unittest.TestCase):
             assert "Connection failed" in result["error"]
 
 
+class CreateCheckpointGraphExportTests(unittest.TestCase):
+    """Test that create_checkpoint integrates graph export."""
+
+    def test_create_checkpoint_exports_graph(self):
+        """Test that create_checkpoint exports graph data."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    return {
+                        "ok": True,
+                        "items": [
+                            {"n": {"id": "test-node", "kind": "Character", "name": "Test"}},
+                        ],
+                    }
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager.create_checkpoint("with-graph")
+
+            assert result["ok"] is True
+
+            # Check that graph.json was created
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            graph_path = checkpoint_dir / "graph.json"
+            assert graph_path.exists()
+
+            # Check graph.json content
+            with open(graph_path, "r", encoding="utf-8") as f:
+                graph_data = json.load(f)
+            assert "nodes" in graph_data
+            assert len(graph_data["nodes"]) == 1
+
+            # Check manifest shows graph exported
+            manifest_path = checkpoint_dir / "manifest.json"
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+            assert manifest["graph_exported"] is True
+
+    def test_create_checkpoint_graph_exported_false_when_no_graph_store(self):
+        """Test that graph_exported is False when graph_store is not set."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            result = manager.create_checkpoint("no-graph")
+
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            manifest_path = checkpoint_dir / "manifest.json"
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+            assert manifest["graph_exported"] is False
+
+    def test_create_checkpoint_graph_exported_false_when_empty_graph(self):
+        """Test that graph_exported is False when graph has no nodes."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    return {"ok": True, "items": []}
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager.create_checkpoint("empty-graph")
+
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            manifest_path = checkpoint_dir / "manifest.json"
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+            assert manifest["graph_exported"] is False
+
+    def test_create_checkpoint_graph_export_survives_store_error(self):
+        """Test that create_checkpoint still succeeds when graph export fails."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    raise RuntimeError("Connection failed")
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager.create_checkpoint("error-graph")
+
+            assert result["ok"] is True
+            assert result["graph_exported"] is False
+
+            checkpoint_dir = manager.checkpoints_root / result["checkpoint_id"]
+            manifest_path = checkpoint_dir / "manifest.json"
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+            assert manifest["graph_exported"] is False
+
+
 if __name__ == "__main__":
     unittest.main()

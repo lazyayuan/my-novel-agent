@@ -34,13 +34,24 @@ class CheckpointManager:
         # Copy novel files
         file_count = self._copy_novel_files(files_dir)
 
+        # Export graph data
+        graph_exported = False
+        try:
+            graph_data = self._export_graph_to_json()
+            graph_path = checkpoint_dir / "graph.json"
+            with open(graph_path, 'w', encoding='utf-8') as f:
+                json.dump(graph_data, f, ensure_ascii=False, indent=2)
+            graph_exported = len(graph_data.get("nodes", [])) > 0
+        except Exception:
+            pass
+
         # Create manifest
         manifest = {
             "checkpoint_id": checkpoint_id,
             "name": name,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.localtime()),
             "type": "checkpoint",
-            "graph_exported": False,
+            "graph_exported": graph_exported,
             "file_count": file_count,
         }
 
@@ -53,6 +64,7 @@ class CheckpointManager:
             "checkpoint_id": checkpoint_id,
             "name": name,
             "checkpoint_dir": str(checkpoint_dir.relative_to(self.workdir)),
+            "graph_exported": graph_exported,
         }
 
     def _slugify_name(self, name: str) -> str:
