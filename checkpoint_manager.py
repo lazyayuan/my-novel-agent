@@ -119,6 +119,46 @@ class CheckpointManager:
 
         return checkpoints
 
+    def _export_graph_to_json(self) -> Dict[str, Any]:
+        """Export graph data to JSON format."""
+        if not hasattr(self, "graph_store") or self.graph_store is None:
+            return {"nodes": [], "relationships": [], "constraints": [], "indexes": []}
+
+        try:
+            # Export nodes
+            nodes_result = self.graph_store.read_cypher(
+                "MATCH (n:GraphNode {project_id: $project_id}) RETURN n",
+                {"project_id": self.graph_store.project_id},
+            )
+            nodes = [item["n"] for item in nodes_result.get("items", [])]
+
+            # Export relationships
+            rels_result = self.graph_store.read_cypher(
+                """
+                MATCH (a:GraphNode)-[r]->(b:GraphNode)
+                WHERE a.project_id = $project_id AND b.project_id = $project_id
+                RETURN type(r) as type, a.id as from_id, b.id as to_id, properties(r) as properties
+                """,
+                {"project_id": self.graph_store.project_id},
+            )
+            relationships = rels_result.get("items", [])
+
+            return {
+                "nodes": nodes,
+                "relationships": relationships,
+                "constraints": [],
+                "indexes": [],
+            }
+        except Exception as e:
+            # Return empty graph on error
+            return {
+                "nodes": [],
+                "relationships": [],
+                "constraints": [],
+                "indexes": [],
+                "error": str(e),
+            }
+
     def restore_checkpoint(
         self, checkpoint_id: str, backup_current: bool = True
     ) -> Dict[str, Any]:

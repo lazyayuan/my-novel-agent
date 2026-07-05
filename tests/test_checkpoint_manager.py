@@ -170,5 +170,97 @@ class ListCheckpointsTests(unittest.TestCase):
             self.assertIsInstance(entry["file_count"], int)
 
 
+class ExportGraphToJsonTests(unittest.TestCase):
+    """Test _export_graph_to_json method."""
+
+    def test_export_graph_to_json_exports_nodes_and_relationships(self):
+        """Test _export_graph_to_json exports graph data."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    if "RETURN n" in cypher:
+                        return {
+                            "ok": True,
+                            "items": [
+                                {"n": {"id": "test-node", "kind": "Character", "name": "Test"}},
+                            ],
+                        }
+                    else:
+                        return {
+                            "ok": True,
+                            "items": [
+                                {"type": "KNOWS", "from_id": "a", "to_id": "b", "properties": {}},
+                            ],
+                        }
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager._export_graph_to_json()
+
+            assert "nodes" in result
+            assert "relationships" in result
+            assert len(result["nodes"]) == 1
+            assert result["nodes"][0]["id"] == "test-node"
+            assert len(result["relationships"]) == 1
+            assert result["relationships"][0]["type"] == "KNOWS"
+
+    def test_export_graph_to_json_handles_empty_graph(self):
+        """Test _export_graph_to_json handles empty graph."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Mock graph store that returns empty
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    return {"ok": True, "items": []}
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager._export_graph_to_json()
+
+            assert "nodes" in result
+            assert "relationships" in result
+            assert len(result["nodes"]) == 0
+            assert len(result["relationships"]) == 0
+
+    def test_export_graph_to_json_returns_empty_when_no_graph_store(self):
+        """Test _export_graph_to_json returns empty when graph_store is None."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+            # graph_store not set
+
+            result = manager._export_graph_to_json()
+
+            assert result["nodes"] == []
+            assert result["relationships"] == []
+
+    def test_export_graph_to_json_handles_cypher_error(self):
+        """Test _export_graph_to_json handles Cypher errors gracefully."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            class MockGraphStore:
+                project_id = "test-project"
+
+                def read_cypher(self, cypher, params=None, limit=None):
+                    raise RuntimeError("Connection failed")
+
+            manager.graph_store = MockGraphStore()
+
+            result = manager._export_graph_to_json()
+
+            assert result["nodes"] == []
+            assert result["relationships"] == []
+            assert "error" in result
+            assert "Connection failed" in result["error"]
+
+
 if __name__ == "__main__":
     unittest.main()
