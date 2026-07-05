@@ -553,5 +553,73 @@ class ImportGraphFromJsonTests(unittest.TestCase):
             assert mock_store.calls[0][0]["type"] == "KNOWS"
 
 
+class RestoreCheckpointTests(unittest.TestCase):
+    """Test restore_checkpoint method."""
+
+    def test_restore_checkpoint_restores_files(self):
+        """Test that restore_checkpoint restores novel files."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create initial files
+            chapters_dir = Path(tmpdir) / "chapters"
+            chapters_dir.mkdir()
+            (chapters_dir / "chapter_1.md").write_text("# Original Chapter")
+
+            # Create checkpoint
+            result = manager.create_checkpoint("test-checkpoint")
+            checkpoint_id = result["checkpoint_id"]
+
+            # Modify files
+            (chapters_dir / "chapter_1.md").write_text("# Modified Chapter")
+
+            # Restore checkpoint
+            restore_result = manager.restore_checkpoint(checkpoint_id, backup_current=False)
+
+            assert restore_result["ok"] is True
+
+            # Check that files are restored
+            restored_content = (chapters_dir / "chapter_1.md").read_text()
+            assert restored_content == "# Original Chapter"
+
+    def test_restore_checkpoint_creates_backup_when_requested(self):
+        """Test that restore_checkpoint creates backup when requested."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            # Create initial files
+            chapters_dir = Path(tmpdir) / "chapters"
+            chapters_dir.mkdir()
+            (chapters_dir / "chapter_1.md").write_text("# Original Chapter")
+
+            # Create checkpoint
+            result = manager.create_checkpoint("test-checkpoint")
+            checkpoint_id = result["checkpoint_id"]
+
+            # Modify files
+            (chapters_dir / "chapter_1.md").write_text("# Modified Chapter")
+
+            # Restore checkpoint with backup
+            restore_result = manager.restore_checkpoint(checkpoint_id, backup_current=True)
+
+            assert restore_result["ok"] is True
+            assert "backup_checkpoint_id" in restore_result
+
+            # Check that backup was created
+            checkpoints = manager.list_checkpoints()
+            backup_checkpoints = [cp for cp in checkpoints if cp["type"] == "backup"]
+            assert len(backup_checkpoints) > 0
+
+    def test_restore_checkpoint_handles_missing_checkpoint(self):
+        """Test that restore_checkpoint handles missing checkpoint."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = CheckpointManager(workdir=Path(tmpdir))
+
+            with self.assertRaises(ValueError) as exc_info:
+                manager.restore_checkpoint("nonexistent-checkpoint")
+
+            self.assertIn("nonexistent-checkpoint", str(exc_info.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -220,4 +220,101 @@ class CheckpointManager:
         self, checkpoint_id: str, backup_current: bool = True
     ) -> Dict[str, Any]:
         """Restore to a checkpoint."""
-        raise NotImplementedError
+        # Load checkpoint manifest
+        manifest = self._load_checkpoint_manifest(checkpoint_id)
+
+        # Create backup if requested
+        backup_checkpoint_id = None
+        if backup_current:
+            backup_result = self.create_checkpoint(f"backup-before-restore-{int(time.time())}")
+            backup_checkpoint_id = backup_result["checkpoint_id"]
+            # Update backup manifest type
+            self._update_manifest_type(backup_checkpoint_id, "backup")
+
+        # Restore files
+        checkpoint_dir = self.checkpoints_root / checkpoint_id
+        files_dir = checkpoint_dir / "files"
+
+        if files_dir.exists():
+            self._restore_novel_files(files_dir)
+
+        # Restore graph if available
+        graph_restored = False
+        graph_path = checkpoint_dir / "graph.json"
+        if graph_path.exists() and manifest.get("graph_exported", False):
+            try:
+                with open(graph_path, 'r', encoding='utf-8') as f:
+                    graph_data = json.load(f)
+                import_result = self._import_graph_from_json(graph_data)
+                graph_restored = import_result.get("ok", False)
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "checkpoint_id": checkpoint_id,
+            "backup_checkpoint_id": backup_checkpoint_id,
+            "graph_restored": graph_restored,
+        }
+
+    def _load_checkpoint_manifest(self, checkpoint_id: str) -> Dict[str, Any]:
+        """Load checkpoint manifest."""
+        checkpoint_dir = self.checkpoints_root / checkpoint_id
+        manifest_path = checkpoint_dir / "manifest.json"
+
+        if not manifest_path.exists():
+            raise ValueError(f"Checkpoint not found: {checkpoint_id}")
+
+        try:
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid checkpoint manifest: {checkpoint_id}") from e
+
+    def _restore_novel_files(self, source_dir: Path) -> None:
+        """Restore novel files from source directory."""
+        # Restore chapters
+        chapters_source = source_dir / "chapters"
+        chapters_dest = self.workdir / "chapters"
+        if chapters_source.exists():
+            if chapters_dest.exists():
+                shutil.rmtree(chapters_dest)
+            shutil.copytree(chapters_source, chapters_dest)
+
+        # Restore ledgers
+        ledgers_source = source_dir / "ledgers"
+        ledgers_dest = self.workdir / "ledgers"
+        if ledgers_source.exists():
+            if ledgers_dest.exists():
+                shutil.rmtree(ledgers_dest)
+            shutil.copytree(ledgers_source, ledgers_dest)
+
+        # Restore characters
+        characters_source = source_dir / "characters"
+        characters_dest = self.workdir / "characters"
+        if characters_source.exists():
+            if characters_dest.exists():
+                shutil.rmtree(characters_dest)
+            shutil.copytree(characters_source, characters_dest)
+
+        # Restore planning
+        planning_source = source_dir / "planning"
+        planning_dest = self.workdir / "planning"
+        if planning_source.exists():
+            if planning_dest.exists():
+                shutil.rmtree(planning_dest)
+            shutil.copytree(planning_source, planning_dest)
+
+    def _update_manifest_type(self, checkpoint_id: str, checkpoint_type: str) -> None:
+        """Update manifest type field."""
+        checkpoint_dir = self.checkpoints_root / checkpoint_id
+        manifest_path = checkpoint_dir / "manifest.json"
+
+        if manifest_path.exists():
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                manifest = json.load(f)
+
+            manifest["type"] = checkpoint_type
+
+            with open(manifest_path, 'w', encoding='utf-8') as f:
+                json.dump(manifest, f, ensure_ascii=False, indent=2)
