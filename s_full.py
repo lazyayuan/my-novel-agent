@@ -44,6 +44,7 @@ from novel_graph import GraphConfig
 from novel_graph import NovelGraphStore
 from novel_graph import build_graph_contract
 from graph_dryrun import dryrun_graph_actions
+from checkpoint_manager import CheckpointManager
 from model_runtime import execute_model_command
 from model_runtime import ContextUsageTracker
 from model_runtime import ModelConfigError
@@ -5701,6 +5702,71 @@ def _handle_repl_finalization_commands(cmd: str, _query: str, _history: list):
     return None
 
 
+def _handle_repl_checkpoint_commands(cmd: str, _query: str, _history: list):
+    """Handle /checkpoint commands for state snapshots."""
+    if not cmd.startswith("/checkpoint"):
+        return None
+
+    parts = cmd.split(maxsplit=2)
+    subcmd = parts[1] if len(parts) > 1 else ""
+    args = parts[2] if len(parts) > 2 else ""
+
+    manager = CheckpointManager(workdir=WORKDIR)
+
+    if subcmd == "create":
+        if not args:
+            safe_print_text("错误：请提供检查点名称。用法：/checkpoint create <name>")
+            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "missing_name"})
+            return "continue"
+        result = manager.create_checkpoint(args)
+        if result["ok"]:
+            safe_print_text(f"检查点已创建：{result['checkpoint_id']}")
+            log_event("repl_command", "checkpoint", {"command": cmd, "checkpoint_id": result["checkpoint_id"]})
+        else:
+            safe_print_text(f"创建检查点失败：{result.get('error', '未知错误')}")
+            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": result.get("error", "unknown")})
+        return "continue"
+
+    if subcmd == "list":
+        checkpoints = manager.list_checkpoints()
+        if not checkpoints:
+            safe_print_text("没有找到检查点。")
+        else:
+            lines = ["检查点列表："]
+            for cp in checkpoints:
+                lines.append(f"  {cp['checkpoint_id']}  名称={cp['name']}  类型={cp['type']}  文件数={cp['file_count']}")
+            safe_print_text("\n".join(lines))
+        log_event("repl_command", "checkpoint", {"command": cmd, "count": len(checkpoints)})
+        return "continue"
+
+    if subcmd == "restore":
+        if not args:
+            safe_print_text("错误：请提供检查点ID。用法：/checkpoint restore <checkpoint_id>")
+            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "missing_checkpoint_id"})
+            return "continue"
+        try:
+            backup_input = input("是否备份当前状态？(y/n): ").strip().lower()
+            backup_current = backup_input == 'y'
+            result = manager.restore_checkpoint(args, backup_current=backup_current)
+            if result["ok"]:
+                message = f"已回溯到检查点：{result['checkpoint_id']}"
+                if result.get("backup_checkpoint_id"):
+                    message += f"\n已创建备份：{result['backup_checkpoint_id']}"
+                safe_print_text(message)
+                log_event("repl_command", "checkpoint", {"command": cmd, "checkpoint_id": args, "backup": backup_current})
+            else:
+                safe_print_text(f"回溯失败：{result.get('error', '未知错误')}")
+                log_event("repl_command_error", "checkpoint", {"command": cmd, "error": result.get("error", "unknown")})
+        except ValueError as exc:
+            safe_print_text(f"回溯失败：{exc}")
+            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": str(exc)})
+        return "continue"
+
+    safe_print_text(f"未知检查点命令：{subcmd}")
+    log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "unknown_subcommand"})
+    return "continue"
+
+
 def _dispatch_repl_command(query: str, history: list):
     cmd = query.strip()
     handlers = (
@@ -5711,6 +5777,7 @@ def _dispatch_repl_command(query: str, history: list):
         _handle_repl_questions_commands,
         _handle_repl_runtime_commands,
         _handle_repl_finalization_commands,
+        _handle_repl_checkpoint_commands,
     )
     for handler in handlers:
         action = handler(cmd, query, history)
