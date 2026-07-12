@@ -80,6 +80,23 @@ from context_compaction import rule_compact_messages
 
 处理方式：压缩/裁剪后的 messages 仅用于重试的 API 调用，不回写到调用方。这是正确的 —— 调用方的 messages 保持原始状态，如果后续 `auto_compact` 需要处理，仍基于完整历史。
 
+### 用户可见性
+
+重试过程必须对用户可见，使用 `print` 输出到终端：
+
+```
+[stream] prompt too long, 尝试 tier1 压缩后重试...
+[stream] tier1 压缩后仍然过长, 尝试 tier2 压缩...
+[stream] tier2 压缩后仍然过长, 强制裁剪到 ~10000 tokens...
+[stream] API 错误 (RateLimitError), 退避 1s 后重试 (1/3)...
+[stream] 所有重试均失败, 返回 None
+```
+
+压缩/裁剪的结果也打印压缩比：
+```
+[stream] tier1 压缩完成: 150000 → 120000 tokens (节省 20%)
+```
+
 ### 调用方行为不变
 
 - `stream_messages_create` 重试耗尽后仍返回 `None`（与当前行为一致）
