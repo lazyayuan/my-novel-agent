@@ -19,7 +19,7 @@ from queue import Empty, Queue
 
 _CST = timezone(timedelta(hours=8))
 
-from anthropic import Anthropic
+from anthropic import Anthropic, BadRequestError
 from character_cards import get_character_cards as build_character_cards
 from character_cards import resolve_character_ids as build_character_id_resolution
 from character_cards import update_character_cards as apply_character_card_updates
@@ -414,60 +414,192 @@ def _resolve_stream_enabled(agent: str) -> bool:
     return True
 
 
+# --- stream_messages_create 重试配置 ---
+_FORCE_TRUNCATE_TARGET = 10000   # 强制裁剪目标 input tokens
+_RETRY_BACKOFF_BASE = 1          # 通用错误退避基数（秒）
+_MAX_RETRIES = 3                 # 最大重试次数
+
+_PROMPT_TOO_LONG_KEYWORDS = [
+    "prompt is too long",
+    "prompt too long",
+    "too many tokens",
+    "context length",
+    "maximum context length",
+]
+
+
+def _is_prompt_too_long(error: BadRequestError) -> bool:
+    """检测 BadRequestError 是否为 prompt-too-long 类型（兼容多种模型/代理措辞）。"""
+    msg = str(error).lower()
+    return any(kw in msg for kw in _PROMPT_TOO_LONG_KEYWORDS)
+
+
+def _force_truncate_messages(messages: list, target_tokens: int) -> list:
+    """强行裁剪 messages 到 target_tokens 左右。保留最后 4 条 + 裁剪占位符。"""
+    PROTECTED_TAIL = 4
+    if not messages or estimate_tokens(messages) <= target_tokens:
+        return list(messages)
+    if len(messages) <= PROTECTED_TAIL:
+        return list(messages[-PROTECTED_TAIL:])
+    tail = list(messages[-PROTECTED_TAIL:])
+    head = list(messages[:-PROTECTED_TAIL])
+    while head and estimate_tokens(head + tail) > target_tokens:
+        head.pop(0)
+    placeholder = {"role": "user", "content": "[上下文已裁剪：早期对话记录已移除]"}
+    return [placeholder] + head + tail
+
+
+def _apply_compaction(messages: list, attempt: int) -> list | None:
+    """根据 attempt 序号选择压缩策略，返回压缩后的 messages。全部失败返回 None。
+
+    attempt 与策略的对应关系（无 fallthrough）：
+    - 0: tier1 rule_compact_messages
+    - 1: tier2 rule_compact_messages
+    - 2: 强制裁剪到 _FORCE_TRUNCATE_TARGET tokens
+    """
+    before_tokens = estimate_tokens(messages)
+    if attempt == 0:
+        print(f"[stream] prompt too long (~{before_tokens} tokens), 尝试 tier1 压缩后重试...")
+        result = rule_compact_messages(messages, tier=1)
+        if result.changed:
+            after_tokens = estimate_tokens(result.messages)
+            pct = max(0, 100 - int(after_tokens / max(1, before_tokens) * 100))
+            print(f"[stream] tier1 压缩完成: {before_tokens} → {after_tokens} tokens (节省 {pct}%)")
+            return result.messages
+        # tier1 无效果，直接尝试 tier2
+        print(f"[stream] tier1 压缩无效果, 尝试 tier2 压缩...")
+        result = rule_compact_messages(messages, tier=2)
+        if result.changed:
+            after_tokens = estimate_tokens(result.messages)
+            pct = max(0, 100 - int(after_tokens / max(1, before_tokens) * 100))
+            print(f"[stream] tier2 压缩完成: {before_tokens} → {after_tokens} tokens (节省 {pct}%)")
+            return result.messages
+        # tier2 也无效果，强制裁剪
+        print(f"[stream] 规则压缩无效果, 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
+        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        after_tokens = estimate_tokens(truncated)
+        print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
+        return truncated
+    if attempt == 1:
+        print(f"[stream] 尝试 tier2 压缩后重试...")
+        result = rule_compact_messages(messages, tier=2)
+        if result.changed:
+            after_tokens = estimate_tokens(result.messages)
+            pct = max(0, 100 - int(after_tokens / max(1, before_tokens) * 100))
+            print(f"[stream] tier2 压缩完成: {before_tokens} → {after_tokens} tokens (节省 {pct}%)")
+            return result.messages
+        print(f"[stream] tier2 压缩无效果, 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
+        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        after_tokens = estimate_tokens(truncated)
+        print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
+        return truncated
+    if attempt == 2:
+        print(f"[stream] 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
+        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        after_tokens = estimate_tokens(truncated)
+        print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
+        return truncated
+    return None
+
+
 def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
+    """调用 Anthropic API，含分层重试：prompt-too-long → 压缩重试，其他错误 → 退避重试。"""
+    # --- 非流式路径 ---
     if not print_stream:
+        compacted = list(messages)
+        for attempt in range(_MAX_RETRIES + 1):
+            try:
+                return client.messages.create(
+                    model=model, system=system, messages=compacted,
+                    tools=tools, max_tokens=max_tokens,
+                )
+            except KeyboardInterrupt:
+                return None
+            except BadRequestError as e:
+                if _is_prompt_too_long(e) and attempt < _MAX_RETRIES:
+                    compacted = _apply_compaction(compacted, attempt) or compacted
+                    continue
+                if attempt < _MAX_RETRIES:
+                    wait = _RETRY_BACKOFF_BASE * (attempt + 1)
+                    print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
+                    time.sleep(wait)
+                    continue
+                return None
+            except Exception as e:
+                if attempt < _MAX_RETRIES:
+                    wait = _RETRY_BACKOFF_BASE * (attempt + 1)
+                    print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
+                    time.sleep(wait)
+                    continue
+                return None
+        return None
+
+    # --- 流式路径 ---
+    compacted = list(messages)
+    for attempt in range(_MAX_RETRIES + 1):
         try:
-            return client.messages.create(
-                model=model, system=system, messages=messages,
+            with client.messages.stream(
+                model=model, system=system, messages=compacted,
                 tools=tools, max_tokens=max_tokens,
-            )
-        except KeyboardInterrupt:
-            return None
-    try:
-        with client.messages.stream(
-            model=model, system=system, messages=messages,
-            tools=tools, max_tokens=max_tokens,
-        ) as stream:
-            _in_thinking = False
-            _summary_emitted = False
-            _thinking_header_printed = False
-            for event in stream:
-                if event.type == "content_block_start":
-                    if getattr(event.content_block, "type", None) == "thinking":
-                        _in_thinking = True
-                        _thinking_header_printed = False
-                elif event.type == "content_block_delta":
-                    if getattr(event.delta, "type", None) == "thinking_delta":
-                        # 实时流式输出 thinking 内容
-                        if not _thinking_header_printed:
-                            prefix = f"  [{agent}] " if agent else "  "
-                            _stream_print(f"{prefix}💭 ")
-                            _thinking_header_printed = True
-                        _stream_print(event.delta.thinking)
-                    elif getattr(event.delta, "type", None) == "text_delta":
+            ) as stream:
+                _in_thinking = False
+                _summary_emitted = False
+                _thinking_header_printed = False
+                for event in stream:
+                    if event.type == "content_block_start":
+                        if getattr(event.content_block, "type", None) == "thinking":
+                            _in_thinking = True
+                            _thinking_header_printed = False
+                    elif event.type == "content_block_delta":
+                        if getattr(event.delta, "type", None) == "thinking_delta":
+                            if not _thinking_header_printed:
+                                prefix = f"  [{agent}] " if agent else "  "
+                                _stream_print(f"{prefix}💭 ")
+                                _thinking_header_printed = True
+                            _stream_print(event.delta.thinking)
+                        elif getattr(event.delta, "type", None) == "text_delta":
+                            if _in_thinking:
+                                _in_thinking = False
+                                if _thinking_header_printed:
+                                    _stream_print("\n")
+                                    _thinking_header_printed = False
+                            if "[思考摘要]" in event.delta.text:
+                                _summary_emitted = True
+                            _stream_print(event.delta.text)
+                    elif event.type == "content_block_stop":
                         if _in_thinking:
                             _in_thinking = False
                             if _thinking_header_printed:
                                 _stream_print("\n")
                                 _thinking_header_printed = False
-                        if "[思考摘要]" in event.delta.text:
-                            _summary_emitted = True
-                        _stream_print(event.delta.text)
-                elif event.type == "content_block_stop":
-                    if _in_thinking:
-                        _in_thinking = False
-                        if _thinking_header_printed:
-                            _stream_print("\n")
-                            _thinking_header_printed = False
-    except KeyboardInterrupt:
-        pass  # 流被打断，尝试获取已有内容
-    try:
-        response = stream.get_final_message()
-        if response.stop_reason != "tool_use":
-            _stream_print("\n")
-        return response
-    except Exception:
-        return None
+            # stream context 正常结束，获取结果
+            try:
+                response = stream.get_final_message()
+                if response.stop_reason != "tool_use":
+                    _stream_print("\n")
+                return response
+            except Exception:
+                return None
+        except KeyboardInterrupt:
+            return None
+        except BadRequestError as e:
+            if _is_prompt_too_long(e) and attempt < _MAX_RETRIES:
+                compacted = _apply_compaction(compacted, attempt) or compacted
+                continue
+            if attempt < _MAX_RETRIES:
+                wait = _RETRY_BACKOFF_BASE * (attempt + 1)
+                print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
+                time.sleep(wait)
+                continue
+            return None
+        except Exception as e:
+            if attempt < _MAX_RETRIES:
+                wait = _RETRY_BACKOFF_BASE * (attempt + 1)
+                print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
+                time.sleep(wait)
+                continue
+            return None
+    return None
 
 
 def log_event(event: str, component: str, data=None):
