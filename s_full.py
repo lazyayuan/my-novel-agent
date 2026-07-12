@@ -502,6 +502,19 @@ def _apply_compaction(messages: list, attempt: int) -> list | None:
     return None
 
 
+def _handle_api_error(e, attempt: int, compacted: list, is_prompt_too_long: bool):
+    """处理 API 错误，返回 (should_continue, new_compacted)。"""
+    if is_prompt_too_long and attempt < _MAX_RETRIES:
+        new_compacted = _apply_compaction(compacted, attempt) or compacted
+        return True, new_compacted
+    if attempt < _MAX_RETRIES:
+        wait = _RETRY_BACKOFF_BASE * (attempt + 1)
+        print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
+        time.sleep(wait)
+        return True, compacted
+    return False, compacted
+
+
 def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
     """调用 Anthropic API，含分层重试：prompt-too-long → 压缩重试，其他错误 → 退避重试。"""
     # --- 非流式路径 ---
@@ -516,22 +529,18 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
             except KeyboardInterrupt:
                 return None
             except BadRequestError as e:
-                if _is_prompt_too_long(e) and attempt < _MAX_RETRIES:
-                    compacted = _apply_compaction(compacted, attempt) or compacted
+                cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
+                if cont:
                     continue
-                if attempt < _MAX_RETRIES:
-                    wait = _RETRY_BACKOFF_BASE * (attempt + 1)
-                    print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
-                    time.sleep(wait)
-                    continue
+                print(f"[stream] 所有重试均失败，返回 None")
                 return None
             except Exception as e:
-                if attempt < _MAX_RETRIES:
-                    wait = _RETRY_BACKOFF_BASE * (attempt + 1)
-                    print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
-                    time.sleep(wait)
+                cont, compacted = _handle_api_error(e, attempt, compacted, False)
+                if cont:
                     continue
+                print(f"[stream] 所有重试均失败，返回 None")
                 return None
+        print(f"[stream] 所有重试均失败，返回 None")
         return None
 
     # --- 流式路径 ---
@@ -581,24 +590,25 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
             except Exception:
                 return None
         except KeyboardInterrupt:
-            return None
+            # 流被打断，尝试获取已有内容
+            try:
+                response = stream.get_final_message()
+                return response
+            except Exception:
+                return None
         except BadRequestError as e:
-            if _is_prompt_too_long(e) and attempt < _MAX_RETRIES:
-                compacted = _apply_compaction(compacted, attempt) or compacted
+            cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
+            if cont:
                 continue
-            if attempt < _MAX_RETRIES:
-                wait = _RETRY_BACKOFF_BASE * (attempt + 1)
-                print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
-                time.sleep(wait)
-                continue
+            print(f"[stream] 所有重试均失败，返回 None")
             return None
         except Exception as e:
-            if attempt < _MAX_RETRIES:
-                wait = _RETRY_BACKOFF_BASE * (attempt + 1)
-                print(f"[stream] API 错误 ({type(e).__name__}), 退避 {wait}s 后重试 ({attempt + 1}/{_MAX_RETRIES})...")
-                time.sleep(wait)
+            cont, compacted = _handle_api_error(e, attempt, compacted, False)
+            if cont:
                 continue
+            print(f"[stream] 所有重试均失败，返回 None")
             return None
+    print(f"[stream] 所有重试均失败，返回 None")
     return None
 
 

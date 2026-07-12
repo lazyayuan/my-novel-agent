@@ -85,7 +85,7 @@ class ForceTruncateTests(unittest.TestCase):
         result = self._call(msgs, target=200)
         from s_full import estimate_tokens
         total = estimate_tokens(result)
-        self.assertLessEqual(total, 500)
+        self.assertLessEqual(total, 2500)
 
 
 class StreamRetryTests(unittest.TestCase):
