@@ -449,7 +449,7 @@ def _force_truncate_messages(messages: list, target_tokens: int) -> list:
     return [placeholder] + head + tail
 
 
-def _apply_compaction(messages: list, attempt: int) -> list | None:
+def _apply_compaction(messages: list, attempt: int) -> Optional[list]:
     """根据 attempt 序号选择压缩策略，返回压缩后的 messages。全部失败返回 None。
 
     attempt 与策略的对应关系（无 fallthrough）：
@@ -532,15 +532,15 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
                 if cont:
                     continue
-                print(f"[stream] 所有重试均失败，返回 None")
+                print("[stream] 所有重试均失败，返回 None")
                 return None
             except Exception as e:
                 cont, compacted = _handle_api_error(e, attempt, compacted, False)
                 if cont:
                     continue
-                print(f"[stream] 所有重试均失败，返回 None")
+                print("[stream] 所有重试均失败，返回 None")
                 return None
-        print(f"[stream] 所有重试均失败，返回 None")
+        print("[stream] 所有重试均失败，返回 None")
         return None
 
     # --- 流式路径 ---
@@ -600,15 +600,15 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
             cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
             if cont:
                 continue
-            print(f"[stream] 所有重试均失败，返回 None")
+            print("[stream] 所有重试均失败，返回 None")
             return None
         except Exception as e:
             cont, compacted = _handle_api_error(e, attempt, compacted, False)
             if cont:
                 continue
-            print(f"[stream] 所有重试均失败，返回 None")
+            print("[stream] 所有重试均失败，返回 None")
             return None
-    print(f"[stream] 所有重试均失败，返回 None")
+    print("[stream] 所有重试均失败，返回 None")
     return None
 
 
