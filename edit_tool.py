@@ -517,12 +517,12 @@ def edit_file(
     workdir: str = None,
 ) -> str:
     """
-    编辑文件工具入口（带文件级锁）。
+    编辑文件工具入口（带文件级写锁）。
 
-    同一文件的并发编辑操作会串行化，不同文件可以并行。
+    同一文件的并发写操作会串行化，写操作排斥所有 reader，不同文件可以并行。
     """
     manager = get_file_lock_manager()
-    return manager.run_locked(
+    return manager.run_write_locked(
         path, _edit_file_impl, path, old_string, new_string, replace_all, workdir
     )
 

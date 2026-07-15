@@ -52,6 +52,7 @@ from model_runtime import ModelRuntime
 from mcp_runtime import MCPRuntime
 from openviking_memory import flatten_text_content
 from edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
+from file_lock import get_file_lock_manager
 from openviking_memory import OpenVikingMemoryRuntime
 from prompt_runtime import PromptRuntime
 from repl_commands import render_repl_command_help
@@ -1242,11 +1243,18 @@ def run_read(path: str, limit: int = None, start_line: int = None,
     except ValueError as exc:
         return f"Error: {exc}"
 
-    # --- permission check ---
+    # --- permission check (lock-free) ---
     result = check_permission(PERMISSIONS_CONFIG, role, "read", target, WORKDIR)
     if not result.allowed:
         return f"Error: {result.reason or _READ_DENY_DEFAULT}"
 
+    # --- acquire read lock: read读不互斥，读写互斥 ---
+    _lock_mgr = get_file_lock_manager()
+    return _lock_mgr.run_read_locked(str(target), _run_read_body, target, limit, start_line)
+
+
+def _run_read_body(target, limit, start_line):
+    """run_read 的文件 I/O 部分，在读锁保护下执行。"""
     # --- file not found with suggestions ---
     if not target.exists():
         suggestions = _suggest_similar(target)
@@ -1361,7 +1369,6 @@ def run_write(path: str, content: str, role: str = "lead") -> str:
     original_path = path
     path = normalize_chapter_path(path)
     if path != original_path:
-        # 路径被规范化，写入后返回提示
         try:
             target = safe_path(path)
         except ValueError as exc:
@@ -1369,13 +1376,11 @@ def run_write(path: str, content: str, role: str = "lead") -> str:
         result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
         if not result.allowed:
             return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
-        try:
-            fp = target
-            fp.parent.mkdir(parents=True, exist_ok=True)
-            fp.write_text(content, encoding="utf-8")
-            return f"Wrote {len(content)} bytes to {path}\n[路径已自动修正] {original_path} → {path}，请使用 chapter_N.md 格式"
-        except Exception as e:
-            return f"Error: {e}"
+        _lock_mgr = get_file_lock_manager()
+        return _lock_mgr.run_write_locked(
+            str(target), _run_write_body, target, path, content,
+            note=f"[路径已自动修正] {original_path} → {path}，请使用 chapter_N.md 格式",
+        )
     try:
         target = safe_path(path)
     except ValueError as exc:
@@ -1383,11 +1388,20 @@ def run_write(path: str, content: str, role: str = "lead") -> str:
     result = check_permission(PERMISSIONS_CONFIG, role, "write", target, WORKDIR)
     if not result.allowed:
         return f"Error: {result.reason or _WRITE_DENY_DEFAULT}"
+    _lock_mgr = get_file_lock_manager()
+    return _lock_mgr.run_write_locked(str(target), _run_write_body, target, path, content)
+
+
+def _run_write_body(target, path, content, note=""):
+    """run_write 的文件写入部分，在写锁保护下执行。"""
     try:
         fp = target
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
-        return f"Wrote {len(content)} bytes to {path}"
+        msg = f"Wrote {len(content)} bytes to {path}"
+        if note:
+            msg += f"\n{note}"
+        return msg
     except Exception as e:
         return f"Error: {e}"
 
