@@ -537,7 +537,7 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 return None
             except Exception as e:
                 cont, compacted = _handle_api_error(e, attempt, compacted, False)
-                if cont:name = f"eval-wt-{uuid.uuid4().hex[:8]}" uuid.uuid4().hex[:8]}改成年月日 时分秒 .trace 同时目前session的名称 展示逻辑是 第一条用户消息 改一下 前面加一个年月日时分秒 因为我在测试的时候会经常出现一样的名称
+                if cont:
                     continue
                 print("[stream] 所有重试均失败，返回 None")
                 return None
