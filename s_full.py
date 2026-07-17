@@ -5801,17 +5801,7 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
 def run_finalize_apply_all() -> str:
     """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
     if not FINALIZATION.has_pending_actions():
-        return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
-    # 检查 graph_actions 是否为空，并获取详细诊断
-    graph_actions, graph_diagnostics = FINALIZATION.load_actions_with_diagnostics("graph")
-    if not graph_actions:
-        error_msg = "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
-        if graph_diagnostics:
-            error_msg += "\n\n格式诊断:\n" + "\n".join(f"  - {d}" for d in graph_diagnostics)
-        return json.dumps({
-            "ok": False,
-            "error": error_msg
-        }, ensure_ascii=False)
+        return json.dumps({"ok": True, "note": "无待落盘内容", "pending": {}}, ensure_ascii=False)
     plan = FINALIZATION.load_plan()
     chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
     ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
@@ -5832,6 +5822,7 @@ def run_finalize_apply_all() -> str:
         "ok": all_ok,
         "chapter_id": chapter_id,
         "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": v.get("errors", [])} for k, v in results.items()},
+        "pending_after": FINALIZATION.pending_summary() if not all_ok else {},
     }, ensure_ascii=False, indent=2)
 
 
