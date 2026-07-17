@@ -138,8 +138,8 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         self.assertFalse(report["ok"])
         self.assertIn("errors", report)
-        self.assertEqual(len(report["errors"]), 1)
-        self.assertIn("error", report["errors"][0])
+        self.assertIsInstance(report["errors"][0], str)
+        self.assertEqual(report["affected_actions"], 1)
 
     def test_unsupported_op_returns_error(self):
         store = self.make_store()
@@ -151,7 +151,7 @@ class DryrunGraphActionsTests(unittest.TestCase):
 
         self.assertFalse(report["ok"])
         self.assertIn("errors", report)
-        self.assertIn("unsupported", report["errors"][0]["error"])
+        self.assertIn("unsupported", report["errors"][0])
 
     def test_transaction_is_closed_after_dryrun(self):
         store = self.make_store()

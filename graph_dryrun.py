@@ -26,7 +26,7 @@ def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> Dict[str,
 
     Returns:
         {"ok": True} if all actions passed, or
-        {"ok": False, "errors": [{"op": str, "error": str}, ...]} for failed actions only.
+        {"ok": False, "errors": [str, ...], "affected_actions": int} with deduplicated root-cause errors.
     """
     session_kwargs = {"database": store.database} if store.database else {}
     with store.driver.session(**session_kwargs) as session:
@@ -39,7 +39,10 @@ def dryrun_graph_actions(store: Any, actions: List[Dict[str, Any]]) -> Dict[str,
     if result["ok"]:
         return {"ok": True}
     else:
-        error_msg = "\n".join(result["errors"]) if result["errors"] else "unknown error"
-        # 所有 action 都标记为失败（事务原子性：一个失败全部回滚）
-        errors = [{"op": _action_id(action), "error": error_msg} for action in actions]
-        return {"ok": False, "errors": errors}
+        # 事务原子性：一个失败全部回滚，只报告根因错误，不逐 action 复制
+        error_msgs = result["errors"] if result["errors"] else ["unknown error"]
+        return {
+            "ok": False,
+            "errors": error_msgs,
+            "affected_actions": len(actions),
+        }
