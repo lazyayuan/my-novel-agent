@@ -31,7 +31,7 @@ class WorktreeIsolation:
 
     def setup(self) -> Path:
         self.worktree_root.mkdir(parents=True, exist_ok=True)
-        name = f"eval-wt-{datetime.now().strftime('%Y%m%d-%H%M%S')}.trace"
+        name = f"eval-wt-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         self._worktree_path = self.worktree_root / name
         result = self._run_git("worktree", "add", "--detach", str(self._worktree_path), "HEAD")
         if result.returncode != 0:
