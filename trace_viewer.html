@@ -728,7 +728,7 @@
             render();
         }
 
-        // 从 trace 事件中提取第一条用户消息，用作 session 标签
+        // 从 trace 事件中提取第一条用户消息，用作 session 标签（带时间戳前缀）
         function getFirstUserMessage(sessionId) {
             if (state.sessionLabels.has(sessionId)) {
                 return state.sessionLabels.get(sessionId);
@@ -749,8 +749,23 @@
                         if (content.length > 60) {
                             content = content.substring(0, 57) + '...';
                         }
-                        state.sessionLabels.set(sessionId, content);
-                        return content;
+                        // 从 session_id 或首条事件提取时间戳前缀
+                        const tsMatch = sessionId.match(/^(\d{8})(\d{4})/);
+                        let tsPrefix = '';
+                        if (tsMatch) {
+                            const m = tsMatch[1].slice(4, 6);
+                            const d = tsMatch[1].slice(6, 8);
+                            const h = tsMatch[2].slice(0, 2);
+                            const mi = tsMatch[2].slice(2, 4);
+                            tsPrefix = `[${m}-${d} ${h}:${mi}] `;
+                        } else if (req.epoch_ms) {
+                            const dt = new Date(req.epoch_ms);
+                            const pad = n => String(n).padStart(2, '0');
+                            tsPrefix = `[${pad(dt.getMonth()+1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}] `;
+                        }
+                        const label = tsPrefix + content;
+                        state.sessionLabels.set(sessionId, label);
+                        return label;
                     }
                 }
             }

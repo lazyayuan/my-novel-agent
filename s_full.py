@@ -537,7 +537,7 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 return None
             except Exception as e:
                 cont, compacted = _handle_api_error(e, attempt, compacted, False)
-                if cont:
+                if cont:name = f"eval-wt-{uuid.uuid4().hex[:8]}" uuid.uuid4().hex[:8]}改成年月日 时分秒 .trace 同时目前session的名称 展示逻辑是 第一条用户消息 改一下 前面加一个年月日时分秒 因为我在测试的时候会经常出现一样的名称
                     continue
                 print("[stream] 所有重试均失败，返回 None")
                 return None
@@ -2933,7 +2933,15 @@ class TeammateManager:
             return f"Error: {name} may only update tasks it owns"
         if status == "deleted":
             return f"Error: {name} may not delete tasks"
-        return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
+        result = self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
+        if status == "completed":
+            try:
+                self.bus.send(name, "lead_agent",
+                    f"任务 #{task_id} 已完成: {task.get('subject', '')}",
+                    msg_type="message")
+            except Exception:
+                pass
+        return result
 
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
         base = run_write(path, content, role=name)
@@ -6185,7 +6193,8 @@ def main():
                 history_len_before = len(history)  # 排除已保存的用户消息，避免后续重复写入
                 current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
                 if current_meta and current_meta.get("name") == "(新会话)":
-                    SESSION_STORE.set_name(LOGGER.session_id, query.strip()[:50])
+                    ts_label = datetime.now(_CST).strftime("%m-%d %H:%M")
+                    SESSION_STORE.set_name(LOGGER.session_id, f"[{ts_label}] {query.strip()[:50]}")
                 log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
                 if lead_poller:
                     lead_poller.pause()

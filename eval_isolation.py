@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -30,7 +31,7 @@ class WorktreeIsolation:
 
     def setup(self) -> Path:
         self.worktree_root.mkdir(parents=True, exist_ok=True)
-        name = f"eval-wt-{uuid.uuid4().hex[:8]}"
+        name = f"eval-wt-{datetime.now().strftime('%Y%m%d-%H%M%S')}.trace"
         self._worktree_path = self.worktree_root / name
         result = self._run_git("worktree", "add", "--detach", str(self._worktree_path), "HEAD")
         if result.returncode != 0:
