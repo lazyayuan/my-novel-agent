@@ -2420,17 +2420,20 @@ class TaskManager:
         if status:
             task["status"] = status
             if status == "completed":
-                # 解除依赖此任务的其他任务的阻塞
-                for f in TASKS_DIR.glob("task_*.json"):
-                    t = json.loads(f.read_text(encoding='utf-8'))
-                    if tid in t.get("blockedBy", []):
-                        t["blockedBy"].remove(tid)
-                        self._save(t)
-                # 自动删除已完成的任务文件
-                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                # 用目录级写锁保护 glob+delete 原子性，与 _find_auto_claim_task 的读锁互斥
+                _lock_mgr = get_file_lock_manager()
+                def _do_complete():
+                    for f in TASKS_DIR.glob("task_*.json"):
+                        t = json.loads(f.read_text(encoding='utf-8'))
+                        if tid in t.get("blockedBy", []):
+                            t["blockedBy"].remove(tid)
+                            self._save(t)
+                    (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                _lock_mgr.run_write_locked(str(TASKS_DIR), _do_complete)
                 return f"Task {tid} completed and cleaned up"
             if status == "deleted":
-                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                _lock_mgr = get_file_lock_manager()
+                _lock_mgr.run_write_locked(str(TASKS_DIR), lambda: (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True))
                 return f"Task {tid} deleted"
         if add_blocked_by:
             for dep_id in add_blocked_by:
@@ -2443,14 +2446,22 @@ class TaskManager:
 
     def find_in_progress_by_owner(self, owner: str) -> list:
         result = []
-        for f in TASKS_DIR.glob("task_*.json"):
-            task = json.loads(f.read_text(encoding="utf-8"))
-            if task.get("status") == "in_progress" and task.get("owner") == owner:
-                result.append(task)
+        _lock_mgr = get_file_lock_manager()
+        def _scan():
+            for f in TASKS_DIR.glob("task_*.json"):
+                task = json.loads(f.read_text(encoding="utf-8"))
+                if task.get("status") == "in_progress" and task.get("owner") == owner:
+                    result.append(task)
+        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
         return result
 
     def list_all(self) -> str:
-        tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
+        _lock_mgr = get_file_lock_manager()
+        tasks = []
+        def _scan():
+            nonlocal tasks
+            tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
+        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
         if not tasks: return "No tasks."
         lines = []
         for t in tasks:
@@ -2482,16 +2493,24 @@ class TaskManager:
 
     def has_pending_tasks(self) -> bool:
         """返回任务板上是否有未完成的任务（pending 或 in_progress）。"""
-        return any(TASKS_DIR.glob("task_*.json"))
+        _lock_mgr = get_file_lock_manager()
+        found = [False]
+        def _check():
+            found[0] = any(TASKS_DIR.glob("task_*.json"))
+        _lock_mgr.run_read_locked(str(TASKS_DIR), _check)
+        return found[0]
 
     def reset_stale_tasks(self) -> list:
         reset_ids = []
-        for path in sorted(TASKS_DIR.glob("task_*.json")):
-            task = json.loads(path.read_text(encoding="utf-8"))
-            if task.get("status") == "in_progress":
-                task["status"] = "pending"
-                self._save(task)
-                reset_ids.append(str(task["id"]))
+        _lock_mgr = get_file_lock_manager()
+        def _reset():
+            for path in sorted(TASKS_DIR.glob("task_*.json")):
+                task = json.loads(path.read_text(encoding="utf-8"))
+                if task.get("status") == "in_progress":
+                    task["status"] = "pending"
+                    self._save(task)
+                    reset_ids.append(str(task["id"]))
+        _lock_mgr.run_write_locked(str(TASKS_DIR), _reset)
         return reset_ids
 
 
@@ -3153,10 +3172,26 @@ class TeammateManager:
         return False
 
     def _find_auto_claim_task(self, name: str) -> dict:
-        for path in sorted(TASKS_DIR.glob("task_*.json")):
-            task = json.loads(path.read_text(encoding="utf-8"))
-            if can_auto_claim_task(name, task):
-                return task
+        _lock_mgr = get_file_lock_manager()
+        candidate = None
+        def _scan():
+            nonlocal candidate
+            for path in sorted(TASKS_DIR.glob("task_*.json")):
+                try:
+                    text = path.read_text(encoding="utf-8")
+                    if not text.strip():
+                        continue
+                    task = json.loads(text)
+                except (json.JSONDecodeError, OSError):
+                    continue
+                if can_auto_claim_task(name, task):
+                    candidate = task
+                    break
+        # 读锁保护 glob+read 原子快照，与 update() 的写锁互斥
+        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
+        # 锁外执行 claim（涉及消息总线），但用锁内快照的 task
+        if candidate:
+            return candidate
         return None
 
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
@@ -4109,11 +4144,14 @@ def _task_create_with_guard(**kw):
             created.append(task_obj)
     except ValueError as exc:
         # 回滚：删除已成功创建的任务文件
-        for t in created:
-            try:
-                (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
-            except OSError:
-                pass
+        _lock_mgr = get_file_lock_manager()
+        def _rollback():
+            for t in created:
+                try:
+                    (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        _lock_mgr.run_write_locked(str(TASKS_DIR), _rollback)
         return json.dumps({"error": f"tasks[{len(created)}] 创建失败: {exc}"}, ensure_ascii=False)
     # 原子性：所有任务创建成功后才更新 chapter_id
     if _chapter_id_validated:
