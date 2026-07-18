@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import yaml
 
 from novel_ledgers import parse_chapter_id
+from edit_tool import replace as edit_replace
 
 
 CHARACTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -235,14 +236,15 @@ def update_character_cards(workdir: Path, chapter_id: str, actions: List[Dict[st
         for action, path, content in planned:
             if action["op"] == "update" and path.exists():
                 old_content = action.get("old_content", "")
+                new_content = action.get("new_content", content)
                 current_text = path.read_text(encoding="utf-8")
-                if old_content not in current_text:
+                try:
+                    final_text = edit_replace(current_text, old_content, new_content)
+                except ValueError:
                     raise ValueError(
                         f"Character card conflict: old_content not found in {path.stem} "
                         "(file may have changed since draft was generated)"
                     )
-                new_content = action.get("new_content", content)
-                final_text = current_text.replace(old_content, new_content, 1)
                 final_planned.append((action, path, final_text))
             else:
                 final_planned.append((action, path, content))

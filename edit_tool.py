@@ -396,6 +396,22 @@ def multi_occurrence_replacer(content: str, find: str) -> Generator[str, None, N
         start = idx + len(find)
 
 
+# 标点归一化映射（弯引号→直引号，纯 1:1，无长度变化风险）
+_PUNCT_MAP = str.maketrans({
+    "\u201c": '"', "\u201d": '"',   # 弯双引号
+    "\u2018": "'", "\u2019": "'",   # 弯单引号
+})
+
+
+def unicode_normalized_replacer(content: str, find: str) -> Generator[str, None, None]:
+    """策略10: 标点归一化匹配（弯引号→直引号等）"""
+    norm_find = find.translate(_PUNCT_MAP)
+    norm_content = content.translate(_PUNCT_MAP)
+    idx = norm_content.find(norm_find)
+    if idx != -1:
+        yield content[idx:idx + len(find)]
+
+
 # ============================================================
 # 策略执行链
 # ============================================================
@@ -410,6 +426,7 @@ ALL_REPLACERS: list[Replacer] = [
     trimmed_boundary_replacer,
     context_aware_replacer,
     multi_occurrence_replacer,
+    unicode_normalized_replacer,
 ]
 
 

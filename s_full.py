@@ -3128,7 +3128,27 @@ class TeammateManager:
 
     def _edit_file_for_member(self, name: str, path: str, old_string: str,
                               new_string: str, replace_all: bool = False) -> str:
-        return run_edit(path, old_string, new_string, replace_all, role=name)
+        base = run_edit(path, old_string, new_string, replace_all, role=name)
+        if name == "writer_agent" and not base.startswith("Error:"):
+            try:
+                resolved = safe_path(path)
+                norm = resolved.relative_to(WORKDIR).as_posix()
+            except (ValueError, OSError):
+                norm = path.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
+            domain = _TRIAL_TARGETS.get(norm)
+            if domain is not None:
+                try:
+                    content = resolved.read_text(encoding="utf-8")
+                    actions_data = json.loads(content)
+                    actions = actions_data.get("actions", []) if isinstance(actions_data, dict) else []
+                except (json.JSONDecodeError, TypeError, OSError):
+                    return base
+                chapter_id = _read_finalization_chapter_id()
+                report = trial_apply(WORKDIR, LEDGER_ROOT, chapter_id, domain, actions)
+                base = base + "\n" + format_trial_report(domain, chapter_id, report)
+        return base
 
     def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
         # 自动修正常见格式错误
