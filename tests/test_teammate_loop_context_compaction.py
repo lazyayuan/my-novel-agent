@@ -39,11 +39,16 @@ class _FakeClient:
 class _FakeBus:
     def __init__(self, inbox_sequences: list):
         self._inbox_sequences = list(inbox_sequences)
+        self.sent = []
 
     def read_inbox(self, _name: str):
         if self._inbox_sequences:
             return self._inbox_sequences.pop(0)
         return []
+
+    def send(self, sender: str, to: str, content: str, msg_type: str = "message", extra: dict = None, msg_id: str = None):
+        self.sent.append({"from": sender, "to": to, "content": content, "type": msg_type})
+        return f"Sent {msg_type} to {to} [msg_id={msg_id or 'fake'}]"
 
 
 class _FakeTeammateSelf:
@@ -51,6 +56,8 @@ class _FakeTeammateSelf:
         self.config = {"team_name": "default"}
         self.bus = bus
         self.status_transitions = []
+        self._restart_counts = {}
+        self.appended_history = []
 
     def _prompt_name_for(self, _name: str) -> str:
         return "teammate"
@@ -66,6 +73,12 @@ class _FakeTeammateSelf:
 
     def _find_auto_claim_task(self, _name: str):
         return None
+
+    def _append_member_history(self, name: str, messages: list):
+        self.appended_history.extend(messages)
+
+    def _check_exit_guards(self, *args, **kwargs):
+        return False
 
 
 def _load_teammate_loop_func(globals_dict: dict):
@@ -98,6 +111,8 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
             "json": json,
             "time": __import__("time"),
             "uuid": __import__("uuid"),
+            "traceback": __import__("traceback"),
+            "_get_novel_context": lambda: "",
             "POLL_INTERVAL": 0,
             "IDLE_TIMEOUT": 0,
             "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
@@ -107,6 +122,11 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
             "observe_context_estimate": lambda _agent, _model_id, payload, _max_tokens, scope=None: {"payload_units": 1},
             "observe_context_actual": lambda *_args, **_kwargs: {},
             "emit_progress": lambda *args, **kwargs: True,
+            "max_output_tokens_for_model": lambda _mid: 4096,
+            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream" and k != "agent"}),
+            "_resolve_stream_enabled": lambda _name: False,
+            "TOOLS": [{"name": "read_file", "input_schema": {"properties": {}, "required": []}}],
+            "TRACE": None,
         }
 
     def test_fixed_teammate_applies_rule_compaction_before_model_call(self):

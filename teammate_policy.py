@@ -99,6 +99,7 @@ _LEAD_TOOL_NAMES = [
     "read_inbox",
     "broadcast",
     "shutdown_request",
+    "restart_teammate",
     "plan_approval",
     "idle",
 ]

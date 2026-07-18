@@ -2385,6 +2385,24 @@ class TaskManager:
     def __init__(self):
         TASKS_DIR.mkdir(exist_ok=True)
 
+    def _task_read_locked(self, fn, *args, **kwargs):
+        return get_file_lock_manager().run_read_locked(str(TASKS_DIR), fn, *args, **kwargs)
+
+    def _task_write_locked(self, fn, *args, **kwargs):
+        return get_file_lock_manager().run_write_locked(str(TASKS_DIR), fn, *args, **kwargs)
+
+    def _load_task_data(self, path: Path):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if not text.strip():
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+
     def _next_id(self) -> int:
         ids = [int(f.stem.split("_")[1]) for f in TASKS_DIR.glob("task_*.json")]
         return max(ids, default=0) + 1
@@ -2401,58 +2419,74 @@ class TaskManager:
         return self._load(tid)
 
     def create(self, subject: str, context: str, owner: str = None, blocked_by: list = None) -> str:
-        if not context or not context.strip():
-            raise ValueError("context is required and must not be empty")
-        owner_name = str(owner or "").strip() or None
-        # 验证 blocked_by 中的任务 ID 都存在
-        if blocked_by:
-            for tid in blocked_by:
-                self._load(tid)  # 如果不存在会抛出异常
-        task = {"id": self._next_id(), "subject": subject, "context": context,
-                "status": "pending", "owner": owner_name, "blockedBy": blocked_by or []}
-        self._save(task)
-        return json.dumps(task, ensure_ascii=False, indent=2)
+        def _create():
+            if not context or not context.strip():
+                raise ValueError("context is required and must not be empty")
+            owner_name = str(owner or "").strip() or None
+            # 验证 blocked_by 中的任务 ID 都存在
+            if blocked_by:
+                for tid in blocked_by:
+                    self._load(tid)  # 如果不存在会抛出异常
+            task = {"id": self._next_id(), "subject": subject, "context": context,
+                    "status": "pending", "owner": owner_name, "blockedBy": blocked_by or []}
+            self._save(task)
+            return json.dumps(task, ensure_ascii=False, indent=2)
+
+        return self._task_write_locked(_create)
 
     def get(self, tid: int) -> str:
-        return json.dumps(self._load(tid), ensure_ascii=False, indent=2)
+        return self._task_read_locked(lambda: json.dumps(self._load(tid), ensure_ascii=False, indent=2))
 
     def update(self, tid: int, status: str = None,
                add_blocked_by: list = None, remove_blocked_by: list = None) -> str:
-        task = self._load(tid)
-        if status:
-            task["status"] = status
-            if status == "completed":
-                # 解除依赖此任务的其他任务的阻塞
-                for f in TASKS_DIR.glob("task_*.json"):
-                    t = json.loads(f.read_text(encoding='utf-8'))
-                    if tid in t.get("blockedBy", []):
-                        t["blockedBy"].remove(tid)
-                        self._save(t)
-                # 自动删除已完成的任务文件
-                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
-                return f"Task {tid} completed and cleaned up"
-            if status == "deleted":
-                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
-                return f"Task {tid} deleted"
-        if add_blocked_by:
-            for dep_id in add_blocked_by:
-                self._load(dep_id)  # 不存在会抛 ValueError（含已完成被删除的）
-            task["blockedBy"] = list(set(task["blockedBy"] + add_blocked_by))
-        if remove_blocked_by:
-            task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]
-        self._save(task)
-        return json.dumps(task, ensure_ascii=False, indent=2)
+        def _update():
+            task = self._load(tid)
+            if status:
+                task["status"] = status
+                if status == "completed":
+                    # 解除依赖此任务的其他任务的阻塞
+                    for f in TASKS_DIR.glob("task_*.json"):
+                        t = self._load_task_data(f)
+                        if not t:
+                            continue
+                        if tid in t.get("blockedBy", []):
+                            t["blockedBy"].remove(tid)
+                            self._save(t)
+                    # 自动删除已完成的任务文件
+                    (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                    return f"Task {tid} completed and cleaned up"
+                if status == "deleted":
+                    (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                    return f"Task {tid} deleted"
+            if add_blocked_by:
+                for dep_id in add_blocked_by:
+                    self._load(dep_id)  # 不存在会抛 ValueError（含已完成被删除的）
+                task["blockedBy"] = list(set(task["blockedBy"] + add_blocked_by))
+            if remove_blocked_by:
+                task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]
+            self._save(task)
+            return json.dumps(task, ensure_ascii=False, indent=2)
+
+        return self._task_write_locked(_update)
 
     def find_in_progress_by_owner(self, owner: str) -> list:
         result = []
-        for f in TASKS_DIR.glob("task_*.json"):
-            task = json.loads(f.read_text(encoding="utf-8"))
-            if task.get("status") == "in_progress" and task.get("owner") == owner:
-                result.append(task)
+        def _scan():
+            for f in TASKS_DIR.glob("task_*.json"):
+                task = self._load_task_data(f)
+                if not task:
+                    continue
+                if task.get("status") == "in_progress" and task.get("owner") == owner:
+                    result.append(task)
+        self._task_read_locked(_scan)
         return result
 
     def list_all(self) -> str:
-        tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
+        tasks = []
+        def _scan():
+            nonlocal tasks
+            tasks = [task for f in sorted(TASKS_DIR.glob("task_*.json")) if (task := self._load_task_data(f))]
+        self._task_read_locked(_scan)
         if not tasks: return "No tasks."
         lines = []
         for t in tasks:
@@ -2463,37 +2497,48 @@ class TaskManager:
         return "\n".join(lines)
 
     def claim(self, tid: int, owner: str) -> str:
-        task = self._load(tid)
-        # 检查是否有未完成的依赖
-        blocked_by = task.get("blockedBy", [])
-        if blocked_by:
-            pending_deps = []
-            for dep_id in blocked_by:
-                try:
-                    dep_task = self._load(dep_id)
-                    if dep_task.get("status") != "completed":
-                        pending_deps.append(dep_id)
-                except ValueError:
-                    pass  # 依赖任务已删除，视为完成
-            if pending_deps:
-                return f"Task #{tid} is blocked by: {pending_deps}"
-        task["owner"] = owner
-        task["status"] = "in_progress"
-        self._save(task)
-        return f"Claimed task #{tid} for {owner}"
+        def _claim():
+            task = self._load(tid)
+            # 检查是否有未完成的依赖
+            blocked_by = task.get("blockedBy", [])
+            if blocked_by:
+                pending_deps = []
+                for dep_id in blocked_by:
+                    try:
+                        dep_task = self._load(dep_id)
+                        if dep_task.get("status") != "completed":
+                            pending_deps.append(dep_id)
+                    except ValueError:
+                        pass  # 依赖任务已删除，视为完成
+                if pending_deps:
+                    return f"Task #{tid} is blocked by: {pending_deps}"
+            task["owner"] = owner
+            task["status"] = "in_progress"
+            self._save(task)
+            return f"Claimed task #{tid} for {owner}"
+
+        return self._task_write_locked(_claim)
 
     def has_pending_tasks(self) -> bool:
         """返回任务板上是否有未完成的任务（pending 或 in_progress）。"""
-        return any(TASKS_DIR.glob("task_*.json"))
+        found = [False]
+        def _check():
+            found[0] = any(TASKS_DIR.glob("task_*.json"))
+        self._task_read_locked(_check)
+        return found[0]
 
     def reset_stale_tasks(self) -> list:
         reset_ids = []
-        for path in sorted(TASKS_DIR.glob("task_*.json")):
-            task = json.loads(path.read_text(encoding="utf-8"))
-            if task.get("status") == "in_progress":
-                task["status"] = "pending"
-                self._save(task)
-                reset_ids.append(str(task["id"]))
+        def _reset():
+            for path in sorted(TASKS_DIR.glob("task_*.json")):
+                task = self._load_task_data(path)
+                if not task:
+                    continue
+                if task.get("status") == "in_progress":
+                    task["status"] = "pending"
+                    self._save(task)
+                    reset_ids.append(str(task["id"]))
+        self._task_write_locked(_reset)
         return reset_ids
 
 
@@ -2768,6 +2813,7 @@ class TeammateManager:
         self.config_path = TEAM_DIR / "config.json"
         self.config = self._load()
         self.threads = {}
+        self._restart_counts = {}  # teammate_name -> 重启次数计数
 
     def _load(self) -> dict:
         if self.config_path.exists():
@@ -2820,10 +2866,10 @@ class TeammateManager:
             return fixed_teammate_prompt(name) or "teammate"
         return "teammate"
 
-    def _start_loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False) -> bool:
+    def _start_loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False, initial_messages: list = None) -> bool:
         if self._is_thread_running(name):
             return False
-        thread = threading.Thread(target=self._loop, args=(name, role, prompt, start_in_idle), daemon=True)
+        thread = threading.Thread(target=self._loop, args=(name, role, prompt, start_in_idle, initial_messages), daemon=True)
         self.threads[name] = thread
         thread.start()
         return True
@@ -2835,8 +2881,9 @@ class TeammateManager:
         if member:
             member["status"] = "working"
             member["role"] = role
+            member["prompt"] = prompt
         else:
-            member = {"name": name, "role": role, "status": "working"}
+            member = {"name": name, "role": role, "status": "working", "prompt": prompt}
             self.config["members"].append(member)
         self._save()
         self._start_loop(name, role, prompt)
@@ -2848,16 +2895,94 @@ class TeammateManager:
             member["status"] = status
             self._save()
 
+    def _teammate_history_path(self, name: str) -> Path:
+        """teammate 历史直接存到主会话目录下。"""
+        session_store = globals().get("SESSION_STORE")
+        logger = globals().get("LOGGER")
+        if session_store is None or logger is None:
+            return TEAM_DIR / f"teammate-{name}.jsonl"
+        session_dir = session_store._find_session_dir(logger.session_id)
+        if session_dir is None:
+            return TEAM_DIR / f"teammate-{name}.jsonl"
+        return session_dir / f"teammate-{name}.jsonl"
+
+    def _load_member_history(self, name: str) -> list:
+        path = self._teammate_history_path(name)
+        if not path.exists():
+            return []
+        try:
+            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _normalize_content(content):
+        """将 Anthropic SDK ContentBlock 对象转为 JSON-safe dict。"""
+        if content is None:
+            return []
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            normalized = []
+            for item in content:
+                if hasattr(item, "model_dump"):
+                    normalized.append(item.model_dump())
+                elif isinstance(item, dict):
+                    normalized.append(item)
+                elif hasattr(item, "type"):
+                    btype = getattr(item, "type", "")
+                    if btype == "text":
+                        normalized.append({"type": "text", "text": getattr(item, "text", "")})
+                    elif btype == "tool_use":
+                        normalized.append({
+                            "type": "tool_use",
+                            "id": getattr(item, "id", ""),
+                            "name": getattr(item, "name", ""),
+                            "input": getattr(item, "input", {}),
+                        })
+                    elif btype == "tool_result":
+                        entry = {
+                            "type": "tool_result",
+                            "tool_use_id": getattr(item, "tool_use_id", ""),
+                            "content": getattr(item, "content", ""),
+                        }
+                        if getattr(item, "is_error", None) is not None:
+                            entry["is_error"] = item.is_error
+                        normalized.append(entry)
+                    else:
+                        normalized.append({"type": btype})
+                else:
+                    normalized.append(item)
+            return normalized
+        return content
+
+    def _append_member_history(self, name: str, messages: list):
+        if not messages or not self._find(name):
+            return
+        path = self._teammate_history_path(name)
+        try:
+            with path.open("a", encoding="utf-8") as f:
+                for msg in messages:
+                    normalized = {
+                        "role": msg.get("role", ""),
+                        "content": self._normalize_content(msg.get("content")),
+                    }
+                    f.write(json.dumps(normalized, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
     def ensure_fixed_teammates(self) -> str:
         reset_members = []
         started = []
         for name in fixed_teammate_names():
             role = fixed_teammate_role(name) or "teammate"
+            prompt = f"You are {name}. Work only on tasks owned by {name}."
             member = self._find(name)
             if member is None:
-                self.config["members"].append({"name": name, "role": role, "status": "idle"})
+                self.config["members"].append({"name": name, "role": role, "status": "idle", "prompt": prompt})
             else:
                 member["role"] = role
+                member["prompt"] = prompt
                 if member.get("status") not in ("idle", "shutdown"):
                     reset_members.append(name)
                 member["status"] = "idle"
@@ -2866,11 +2991,13 @@ class TeammateManager:
         for name in fixed_teammate_names():
             member = self._find(name)
             role = member.get("role", fixed_teammate_role(name)) if member else fixed_teammate_role(name)
+            prompt = member.get("prompt", f"You are {name}. Work only on tasks owned by {name}.") if member else f"You are {name}. Work only on tasks owned by {name}."
             started_now = self._start_loop(
                 name,
                 role,
-                f"You are {name}. Work only on tasks owned by {name}.",
+                prompt,
                 start_in_idle=True,
+                initial_messages=self._load_member_history(name),
             )
             if started_now:
                 self._set_status(name, "idle")
@@ -2899,17 +3026,53 @@ class TeammateManager:
                 if thread.is_alive():
                     still_alive.append(name)
 
-        # 3. 清理已退出的线程引用
+        # 3. 清理已退出的线程引用 + 删除旧历史文件
         for name in shutdown_names:
             if name not in still_alive:
                 self.threads.pop(name, None)
+            self._teammate_history_path(name).unlink(missing_ok=True)
 
-        # 4. 重新启动 fixed teammates（清空历史）
+        # 4. 重置重启计数器
+        self._restart_counts.clear()
+
+        # 5. 重新启动 fixed teammates（从空历史开始）
         restarted = self.ensure_fixed_teammates()
 
         shutdown_txt = f" shutdown={','.join(shutdown_names)}" if shutdown_names else " shutdown=none"
         alive_txt = f" still_alive={','.join(still_alive)}" if still_alive else ""
         return f"Teammate restart complete.{shutdown_txt}{alive_txt} | {restarted}"
+
+    def restart_teammate(self, name: str) -> str:
+        member = self._find(name)
+        if member is None:
+            return f"Error: teammate '{name}' not found"
+        # 检查重启次数限制
+        count = self._restart_counts.get(name, 0)
+        if count >= 3:
+            log_event("teammate_restart_limit_exceeded", "team", {"teammate": name, "restart_count": count})
+            safe_print_text(f"[FATAL] teammate '{name}' 已重启 {count} 次，超过上限。终止进程以避免无限重启。")
+            os._exit(1)
+        role = member.get("role", fixed_teammate_role(name) or "teammate")
+        prompt = member.get("prompt") or self._prompt_name_for(name) or f"You are {name}. Continue your assigned work."
+        if self._is_thread_running(name):
+            self.bus.send("lead_agent", name, "Lead requested a context-preserving restart.", "shutdown_request")
+            thread = self.threads.get(name)
+            if thread and thread.is_alive():
+                thread.join(timeout=10)
+                if thread.is_alive():
+                    return f"Error: teammate '{name}' did not stop in time"
+        self.threads.pop(name, None)
+        history = self._load_member_history(name)
+        # 追加重启通知，让 teammate 自动继续工作
+        restart_msg = {"role": "user", "content": "<system>你已被 lead 重启。请根据上下文继续之前的工作。</system>"}
+        history.append(restart_msg)
+        self._append_member_history(name, [restart_msg])
+        self._restart_counts[name] = count + 1
+        self._set_status(name, "working")
+        started = self._start_loop(name, role, prompt, start_in_idle=False, initial_messages=history)
+        if not started:
+            return f"Error: teammate '{name}' is currently running"
+        return f"Restarted teammate '{name}' with preserved context ({len(history)} messages, restart #{count + 1})"
 
     def _claim_task_for_member(self, name: str, task_id: int) -> str:
         task = self.task_mgr.load_task(task_id)
@@ -3147,13 +3310,31 @@ class TeammateManager:
         return False
 
     def _find_auto_claim_task(self, name: str) -> dict:
-        for path in sorted(TASKS_DIR.glob("task_*.json")):
-            task = json.loads(path.read_text(encoding="utf-8"))
-            if can_auto_claim_task(name, task):
-                return task
+        candidate = None
+
+        def _scan():
+            nonlocal candidate
+            for path in sorted(TASKS_DIR.glob("task_*.json")):
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if not text.strip():
+                    continue
+                try:
+                    task = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if can_auto_claim_task(name, task):
+                    candidate = task
+                    break
+
+        get_file_lock_manager().run_read_locked(str(TASKS_DIR), _scan)
+        if candidate:
+            return candidate
         return None
 
-    def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
+    def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False, initial_messages: list = None):
         summarize_log_fn = globals().get("summarize_log_value")
         if not callable(summarize_log_fn):
             summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
@@ -3219,7 +3400,11 @@ class TeammateManager:
             prompt_name=prompt_name,
             fixed_teammate=fixed_teammate,
         )
-        messages = [{"role": "user", "content": prompt or f"You are {name}. Continue your assigned work."}]
+        if initial_messages:
+            messages = list(initial_messages)
+        else:
+            messages = [{"role": "user", "content": prompt or f"You are {name}. Continue your assigned work."}]
+            self._append_member_history(name, messages)
         tools = self.tools_for_agent(name)
         skip_work_once = start_in_idle
         round_index = 0
@@ -3232,6 +3417,10 @@ class TeammateManager:
         idle_requested = False
         usage_scope = begin_usage_scope_fn(name)
         usage_scope_closed = False
+
+        def append_message(message: dict):
+            messages.append(message)
+            self._append_member_history(name, [message])
 
         def close_usage_scope():
             nonlocal usage_scope_closed
@@ -3307,7 +3496,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                            append_message({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
                         if inbox:
                             progress_emit_fn(
                                 name,
@@ -3599,9 +3788,24 @@ class TeammateManager:
                                 "team",
                                 {**base_log_ctx, "reason": "model_error"},
                             )
+                            self.bus.send(
+                                name,
+                                "lead_agent",
+                                json.dumps(
+                                    {
+                                        "type": "teammate_exit",
+                                        "teammate": name,
+                                        "phase": "work",
+                                        "reason": "model_error",
+                                        "error": str(exc),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                msg_type="message",
+                            )
                             close_usage_scope()
                             return
-                        messages.append({"role": "assistant", "content": response.content})
+                        append_message({"role": "assistant", "content": response.content})
                         # -- 退出守卫：end_turn 检查 --
                         if response.stop_reason != "tool_use":
                             guard_blocked = self._check_exit_guards(
@@ -3730,13 +3934,29 @@ class TeammateManager:
                                         "max_tool_errors": max_tool_errors,
                                     },
                                 )
+                                self.bus.send(
+                                    name,
+                                    "lead_agent",
+                                    json.dumps(
+                                        {
+                                            "type": "teammate_exit",
+                                            "teammate": name,
+                                            "phase": "work",
+                                            "reason": "tool_error_limit_exceeded",
+                                            "tool_error_count": tool_error_count,
+                                            "max_tool_errors": max_tool_errors,
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                    msg_type="message",
+                                )
                                 close_usage_scope()
                                 return
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
                         if TODO.has_open_items(agent_name=name) and rounds_without_todo >= 5:
                             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                             log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
-                        messages.append({"role": "user", "content": results})
+                        append_message({"role": "user", "content": results})
                         if idle_requested:
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
@@ -3752,6 +3972,8 @@ class TeammateManager:
                 # -- IDLE PHASE: poll for messages and unclaimed tasks --
                 reset_usage_scope()
                 self._set_status(name, "idle")
+                # 正常进入 idle，重置重启计数
+                self._restart_counts.pop(name, None)
                 log_event("agent_idle_enter", "team", base_log_ctx)
                 progress_emit_fn(
                     name,
@@ -3798,7 +4020,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                            append_message({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
                         resume = True
                         resume_source = "inbox"
                         break
@@ -3822,7 +4044,7 @@ class TeammateManager:
                                 f"<identity>You are '{name}', role: {role}, team: {team_name}.</identity>\n\n"
                                 f"{messages[0]['content']}"
                             )
-                        messages.append({"role": "user", "content":
+                        append_message({"role": "user", "content":
                             f"<auto-claimed>Task #{task['id']}: {task['subject']}\n\nContext:\n{task.get('context', '')}</auto-claimed>"})
                         resume = True
                         resume_source = "auto_claim"
@@ -3862,20 +4084,36 @@ class TeammateManager:
                     force=True,
                 )
         except Exception as exc:
-            self._set_status(name, "shutdown")
+            error_text = f"{type(exc).__name__}: {exc}"
             progress_emit_fn(
                 name,
                 "阻塞",
                 "teammate 循环异常",
-                "退出循环并等待人工处理",
+                "已记录异常并继续下一轮",
                 is_error=True,
-                error_text=str(exc),
+                error_text=error_text,
                 force=True,
             )
             log_event("agent_loop_error", "team", {**base_log_ctx, "phase": "loop", "error": str(exc), "error_type": type(exc).__name__, "traceback": traceback.format_exc()})
-            log_event("agent_shutdown", "team", {**base_log_ctx, "reason": "loop_exception"})
+            self.bus.send(
+                name,
+                "lead_agent",
+                json.dumps(
+                    {
+                        "type": "teammate_exit",
+                        "teammate": name,
+                        "phase": "loop",
+                        "reason": "loop_exception",
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    },
+                    ensure_ascii=False,
+                ),
+                msg_type="message",
+            )
+            append_message({"role": "user", "content": json.dumps({"type": "loop_error", "phase": "loop", "error_type": type(exc).__name__, "error": str(exc)}, ensure_ascii=False)})
             close_usage_scope()
-            return
+            return self._loop(name, role, prompt, start_in_idle, initial_messages=messages)
 
     def list_all(self) -> str:
         if not self.config["members"]: return "No teammates."
@@ -4103,11 +4341,13 @@ def _task_create_with_guard(**kw):
             created.append(task_obj)
     except ValueError as exc:
         # 回滚：删除已成功创建的任务文件
-        for t in created:
-            try:
-                (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
-            except OSError:
-                pass
+        def _rollback():
+            for t in created:
+                try:
+                    (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        get_file_lock_manager().run_write_locked(str(TASKS_DIR), _rollback)
         return json.dumps({"error": f"tasks[{len(created)}] 创建失败: {exc}"}, ensure_ascii=False)
     # 原子性：所有任务创建成功后才更新 chapter_id
     if _chapter_id_validated:
@@ -4160,6 +4400,7 @@ TOOL_HANDLERS = {
     "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
+    "restart_teammate": lambda **kw: TEAM.restart_teammate(kw["teammate"]),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead entered idle. Turn ended.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
@@ -4300,6 +4541,8 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"content": {"type": "string", "description": "广播内容。"}}, "required": ["content"]}},
     {"name": "shutdown_request", "description": "请求队友关闭。",
      "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
+    {"name": "restart_teammate", "description": "重启指定队友并保留其对话上下文。",
+     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
     {"name": "plan_approval", "description": "审批计划请求。",
      "input_schema": {"type": "object", "properties": {"request_id": {"type": "string", "description": "计划请求 ID。"}, "approve": {"type": "boolean", "description": "是否批准。"}, "feedback": {"type": "string", "description": "可选反馈意见。"}}, "required": ["request_id", "approve"]}},
     {"name": "idle", "description": "结束当前 lead turn（等价 end_turn）。当你已经派发任务/发出消息且当前没有可推进工作时调用此工具，避免空转浪费请求次数。teammate 调用时会进入空闲阶段等待新消息/任务。",
@@ -4427,6 +4670,9 @@ TOOL_META = {
     },
     "shutdown_request": {
         "formatter": lambda kwargs: f"关闭队友: {kwargs.get('teammate', '')}",
+    },
+    "restart_teammate": {
+        "formatter": lambda kwargs: f"重启队友: {kwargs.get('teammate', '')}",
     },
     "plan_approval": {
         "formatter": lambda kwargs: f"审批计划: {kwargs.get('request_id', '')}",
@@ -5681,6 +5927,13 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         history.extend(target_history)
         # 更新 RuntimeLogger 指向新会话
         _start_repl_session(session_id=target_id)
+        # 逐个重启 teammates（保留新会话目录下的历史）
+        restart_results = []
+        for name in fixed_teammate_names():
+            result = TEAM.restart_teammate(name)
+            restart_results.append(result)
+        safe_print_text(f"[team] {'; '.join(restart_results)}")
+        log_event("teammates_restarted_on_switch", "team", {"results": restart_results})
         _replay_history(history) if history else None
         safe_print_text(f"[session] 已切换到会话 {target_id} ({target_meta.get('name', '?')}) — {len(history)} 条消息")
         log_event("session_switch", "repl", {"from": old_id, "to": target_id, "history_len": len(history)})

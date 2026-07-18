@@ -21,9 +21,12 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('if block.name == "idle":', source)
         self.assertIn('"via_tool": "idle"', source)
 
-    def test_lead_tool_names_include_idle(self):
+    def test_lead_tool_names_include_idle_and_restart(self):
         from teammate_policy import lead_tool_names
-        self.assertIn("idle", lead_tool_names())
+        names = lead_tool_names()
+        self.assertIn("idle", names)
+        self.assertIn("shutdown_request", names)
+        self.assertIn("restart_teammate", names)
 
     def test_generic_teammate_default_tools_include_task(self):
         root = Path(__file__).resolve().parents[1]

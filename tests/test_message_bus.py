@@ -278,6 +278,17 @@ class TestTaskGuard(unittest.TestCase):
             result = mgr.find_in_progress_by_owner("writer_agent")
         self.assertEqual(len(result), 0)
 
+    def test_find_in_progress_skips_corrupt_task_files(self):
+        from s_full import TaskManager
+        tmp = Path(tempfile.mkdtemp())
+        mgr = TaskManager()
+        self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
+        (tmp / "task_2.json").write_text("", encoding="utf-8")
+        with patch("s_full.TASKS_DIR", tmp):
+            result = mgr.find_in_progress_by_owner("writer_agent")
+        self.assertEqual(1, len(result))
+        self.assertEqual(1, result[0]["id"])
+
     def test_build_task_completion_reminder(self):
         from s_full import build_task_completion_reminder
         tasks = [{"id": 1, "subject": "写 CH-001"}]

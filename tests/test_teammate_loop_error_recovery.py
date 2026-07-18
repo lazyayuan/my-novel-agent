@@ -47,11 +47,23 @@ class _FakeClient:
 class _FakeBus:
     def __init__(self, inbox_sequences: list):
         self._inbox_sequences = list(inbox_sequences)
+        self.sent = []
 
     def read_inbox(self, name: str):
         if self._inbox_sequences:
             return self._inbox_sequences.pop(0)
         return []
+
+    def send(self, sender: str, to: str, content: str, msg_type: str = "message", extra: dict = None, msg_id: str = None):
+        self.sent.append({
+            "from": sender,
+            "to": to,
+            "content": content,
+            "type": msg_type,
+            "extra": extra or {},
+            "msg_id": msg_id,
+        })
+        return f"Sent {msg_type} to {to} [msg_id={msg_id or 'fake'}]"
 
 
 class _FakeTeammateSelf:
@@ -60,6 +72,8 @@ class _FakeTeammateSelf:
         self.bus = bus
         self._dispatch_impl = dispatch_impl
         self.status_transitions = []
+        self.appended_history = []
+        self._restart_counts = {}
 
     def _prompt_name_for(self, name: str) -> str:
         return "teammate"
@@ -75,6 +89,12 @@ class _FakeTeammateSelf:
 
     def _find_auto_claim_task(self, name: str):
         return None
+
+    def _append_member_history(self, name: str, messages: list):
+        self.appended_history.extend(messages)
+
+    def _check_exit_guards(self, *args, **kwargs):
+        return False
 
 
 class _FakeTodo:
@@ -117,6 +137,8 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
             "json": json,
             "time": __import__("time"),
             "uuid": __import__("uuid"),
+            "traceback": __import__("traceback"),
+            "run_with_timeout": lambda fn, **kwargs: fn(**kwargs),
             "POLL_INTERVAL": 0,
             "IDLE_TIMEOUT": 0,
             "TODO": _FakeTodo(False),
@@ -200,6 +222,11 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
         ]
         self.assertTrue(shutdown_events)
         self.assertEqual("tool_error_limit_exceeded", shutdown_events[-1]["reason"])
+        lead_notifications = [m for m in bus.sent if m["to"] == "lead_agent" and m["from"] == "worker-1"]
+        self.assertTrue(lead_notifications, "teammate should notify lead on fatal tool error exit")
+        last_notification = json.loads(lead_notifications[-1]["content"])
+        self.assertEqual(last_notification["type"], "teammate_exit")
+        self.assertEqual(last_notification["reason"], "tool_error_limit_exceeded")
 
     def test_teammate_gets_todo_reminder_after_five_tool_rounds_without_update(self):
         responses = [
