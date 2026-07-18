@@ -81,7 +81,7 @@ class _FakeTodo:
     def __init__(self, has_open_items: bool):
         self._has_open_items = has_open_items
 
-    def has_open_items(self) -> bool:
+    def has_open_items(self, agent_name: str = "unknown") -> bool:
         return self._has_open_items
 
 

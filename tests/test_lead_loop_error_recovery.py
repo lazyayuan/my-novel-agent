@@ -102,7 +102,7 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
             "snapshot_usage": lambda _resp: {},
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": tool_handlers,
-            "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
             "TRACE": None,
             "uuid": uuid,
             "time": __import__("time"),

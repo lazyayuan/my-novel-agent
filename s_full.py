@@ -1586,9 +1586,9 @@ def apply_graph_actions(actions: list) -> dict:
 # === SECTION: todos (s03) ===
 class TodoManager:
     def __init__(self):
-        self.items = []
+        self._items: dict[str, list] = {}  # agent_name -> items
 
-    def update(self, items: list) -> str:
+    def update(self, items: list, agent_name: str = "unknown") -> str:
         validated, ip = [], 0
         for i, item in enumerate(items):
             content = str(item.get("content", "")).strip()
@@ -1602,22 +1602,24 @@ class TodoManager:
             validated.append({"content": content, "status": status, "activeForm": af})
         if len(validated) > 20: raise ValueError("Max 20 todos")
         if ip > 1: raise ValueError("Only one in_progress allowed")
-        self.items = validated
-        return self.render()
+        self._items[agent_name] = validated
+        return self.render(agent_name)
 
-    def render(self) -> str:
-        if not self.items: return "No todos."
+    def render(self, agent_name: str = "unknown") -> str:
+        items = self._items.get(agent_name, [])
+        if not items: return "No todos."
         lines = []
-        for item in self.items:
+        for item in items:
             m = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}.get(item["status"], "[?]")
             suffix = f" <- {item['activeForm']}" if item["status"] == "in_progress" else ""
             lines.append(f"{m} {item['content']}{suffix}")
-        done = sum(1 for t in self.items if t["status"] == "completed")
-        lines.append(f"\n({done}/{len(self.items)} completed)")
+        done = sum(1 for t in items if t["status"] == "completed")
+        lines.append(f"\n({done}/{len(items)} completed)")
         return "\n".join(lines)
 
-    def has_open_items(self) -> bool:
-        return any(item.get("status") != "completed" for item in self.items)
+    def has_open_items(self, agent_name: str = "unknown") -> bool:
+        items = self._items.get(agent_name, [])
+        return any(item.get("status") != "completed" for item in items)
 
 
 # === SECTION: subagent (s04) ===
@@ -2420,20 +2422,17 @@ class TaskManager:
         if status:
             task["status"] = status
             if status == "completed":
-                # 用目录级写锁保护 glob+delete 原子性，与 _find_auto_claim_task 的读锁互斥
-                _lock_mgr = get_file_lock_manager()
-                def _do_complete():
-                    for f in TASKS_DIR.glob("task_*.json"):
-                        t = json.loads(f.read_text(encoding='utf-8'))
-                        if tid in t.get("blockedBy", []):
-                            t["blockedBy"].remove(tid)
-                            self._save(t)
-                    (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
-                _lock_mgr.run_write_locked(str(TASKS_DIR), _do_complete)
+                # 解除依赖此任务的其他任务的阻塞
+                for f in TASKS_DIR.glob("task_*.json"):
+                    t = json.loads(f.read_text(encoding='utf-8'))
+                    if tid in t.get("blockedBy", []):
+                        t["blockedBy"].remove(tid)
+                        self._save(t)
+                # 自动删除已完成的任务文件
+                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
                 return f"Task {tid} completed and cleaned up"
             if status == "deleted":
-                _lock_mgr = get_file_lock_manager()
-                _lock_mgr.run_write_locked(str(TASKS_DIR), lambda: (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True))
+                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
                 return f"Task {tid} deleted"
         if add_blocked_by:
             for dep_id in add_blocked_by:
@@ -2446,22 +2445,14 @@ class TaskManager:
 
     def find_in_progress_by_owner(self, owner: str) -> list:
         result = []
-        _lock_mgr = get_file_lock_manager()
-        def _scan():
-            for f in TASKS_DIR.glob("task_*.json"):
-                task = json.loads(f.read_text(encoding="utf-8"))
-                if task.get("status") == "in_progress" and task.get("owner") == owner:
-                    result.append(task)
-        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
+        for f in TASKS_DIR.glob("task_*.json"):
+            task = json.loads(f.read_text(encoding="utf-8"))
+            if task.get("status") == "in_progress" and task.get("owner") == owner:
+                result.append(task)
         return result
 
     def list_all(self) -> str:
-        _lock_mgr = get_file_lock_manager()
-        tasks = []
-        def _scan():
-            nonlocal tasks
-            tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
-        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
+        tasks = [json.loads(f.read_text(encoding='utf-8')) for f in sorted(TASKS_DIR.glob("task_*.json"))]
         if not tasks: return "No tasks."
         lines = []
         for t in tasks:
@@ -2493,24 +2484,16 @@ class TaskManager:
 
     def has_pending_tasks(self) -> bool:
         """返回任务板上是否有未完成的任务（pending 或 in_progress）。"""
-        _lock_mgr = get_file_lock_manager()
-        found = [False]
-        def _check():
-            found[0] = any(TASKS_DIR.glob("task_*.json"))
-        _lock_mgr.run_read_locked(str(TASKS_DIR), _check)
-        return found[0]
+        return any(TASKS_DIR.glob("task_*.json"))
 
     def reset_stale_tasks(self) -> list:
         reset_ids = []
-        _lock_mgr = get_file_lock_manager()
-        def _reset():
-            for path in sorted(TASKS_DIR.glob("task_*.json")):
-                task = json.loads(path.read_text(encoding="utf-8"))
-                if task.get("status") == "in_progress":
-                    task["status"] = "pending"
-                    self._save(task)
-                    reset_ids.append(str(task["id"]))
-        _lock_mgr.run_write_locked(str(TASKS_DIR), _reset)
+        for path in sorted(TASKS_DIR.glob("task_*.json")):
+            task = json.loads(path.read_text(encoding="utf-8"))
+            if task.get("status") == "in_progress":
+                task["status"] = "pending"
+                self._save(task)
+                reset_ids.append(str(task["id"]))
         return reset_ids
 
 
@@ -2952,15 +2935,7 @@ class TeammateManager:
             return f"Error: {name} may only update tasks it owns"
         if status == "deleted":
             return f"Error: {name} may not delete tasks"
-        result = self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
-        if status == "completed":
-            try:
-                self.bus.send(name, "lead_agent",
-                    f"任务 #{task_id} 已完成: {task.get('subject', '')}",
-                    msg_type="message")
-            except Exception:
-                pass
-        return result
+        return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
 
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
         base = run_write(path, content, role=name)
@@ -2998,10 +2973,10 @@ class TeammateManager:
         if _tool_def:
             tool_input = _normalize_tool_input(tool_input, _tool_def.get("input_schema", {}))
         if tool_name == "TodoWrite":
-            result = TOOL_HANDLERS["TodoWrite"](**tool_input)
+            result = TODO.update(tool_input["todos"], agent_name=name)
             # 自动向 lead 播报队友 todo 进度
             try:
-                progress = TODO.render()
+                progress = TODO.render(agent_name=name)
                 self.bus.send(name, "lead_agent", f"[todo 进度]\n{progress}", msg_type="todo_progress")
             except Exception:
                 pass  # 播报失败不影响正常流程
@@ -3141,7 +3116,7 @@ class TeammateManager:
         if fallback_count < _REPLY_GUARD_MAX_REMINDERS:
             pending_inbox = self.bus.peek_inbox(name)
             unclaimed_task = self._find_auto_claim_task(name)
-            todo_stale = TODO.has_open_items() and rounds_without_todo > 0
+            todo_stale = TODO.has_open_items(agent_name=name) and rounds_without_todo > 0
             if pending_inbox or unclaimed_task or todo_stale:
                 if not hasattr(self, '_exit_fallback_count'):
                     self._exit_fallback_count = {}
@@ -3172,26 +3147,10 @@ class TeammateManager:
         return False
 
     def _find_auto_claim_task(self, name: str) -> dict:
-        _lock_mgr = get_file_lock_manager()
-        candidate = None
-        def _scan():
-            nonlocal candidate
-            for path in sorted(TASKS_DIR.glob("task_*.json")):
-                try:
-                    text = path.read_text(encoding="utf-8")
-                    if not text.strip():
-                        continue
-                    task = json.loads(text)
-                except (json.JSONDecodeError, OSError):
-                    continue
-                if can_auto_claim_task(name, task):
-                    candidate = task
-                    break
-        # 读锁保护 glob+read 原子快照，与 update() 的写锁互斥
-        _lock_mgr.run_read_locked(str(TASKS_DIR), _scan)
-        # 锁外执行 claim（涉及消息总线），但用锁内快照的 task
-        if candidate:
-            return candidate
+        for path in sorted(TASKS_DIR.glob("task_*.json")):
+            task = json.loads(path.read_text(encoding="utf-8"))
+            if can_auto_claim_task(name, task):
+                return task
         return None
 
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False):
@@ -3774,7 +3733,7 @@ class TeammateManager:
                                 close_usage_scope()
                                 return
                         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
-                        if TODO.has_open_items() and rounds_without_todo >= 5:
+                        if TODO.has_open_items(agent_name=name) and rounds_without_todo >= 5:
                             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                             log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
                         messages.append({"role": "user", "content": results})
@@ -4144,14 +4103,11 @@ def _task_create_with_guard(**kw):
             created.append(task_obj)
     except ValueError as exc:
         # 回滚：删除已成功创建的任务文件
-        _lock_mgr = get_file_lock_manager()
-        def _rollback():
-            for t in created:
-                try:
-                    (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
-                except OSError:
-                    pass
-        _lock_mgr.run_write_locked(str(TASKS_DIR), _rollback)
+        for t in created:
+            try:
+                (TASKS_DIR / f"task_{t['id']}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
         return json.dumps({"error": f"tasks[{len(created)}] 创建失败: {exc}"}, ensure_ascii=False)
     # 原子性：所有任务创建成功后才更新 chapter_id
     if _chapter_id_validated:
@@ -5364,19 +5320,29 @@ def agent_loop(messages: list, turn_query: str = ""):
                     })
                     progress_emit_fn("lead", "空闲", "lead 主动 idle，结束本轮", "")
                     break
-                handler = TOOL_HANDLERS.get(block.name)
-                tool_status = "ok"
-                tool_exc = None
-                try:
-                    if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(block.name):
-                        output = MCP_RUNTIME.call_tool(block.name, hook_context["tool_input"], agent_name="lead")
-                    else:
-                        output = run_with_timeout(handler, **hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
-                except Exception as e:
-                    tool_status = "error"
-                    tool_error_count += 1
-                    tool_exc = e
-                    output = f"Error: {e}"
+                # TodoWrite 特殊处理：注入 agent_name 区分 lead 的 todo
+                if block.name == "TodoWrite":
+                    tool_status = "ok"
+                    tool_exc = None
+                    try:
+                        output = TODO.update(tool_input["todos"], agent_name="lead")
+                    except Exception as e:
+                        tool_status = "error"
+                        output = f"Error: {e}"
+                else:
+                    handler = TOOL_HANDLERS.get(block.name)
+                    tool_status = "ok"
+                    tool_exc = None
+                    try:
+                        if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(block.name):
+                            output = MCP_RUNTIME.call_tool(block.name, hook_context["tool_input"], agent_name="lead")
+                        else:
+                            output = run_with_timeout(handler, **hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
+                    except Exception as e:
+                        tool_status = "error"
+                        tool_error_count += 1
+                        tool_exc = e
+                        output = f"Error: {e}"
                 hook_context["tool_output"] = output
                 post_result = HOOKS.run_hooks("PostToolUse", hook_context)
                 hook_notes.extend(f"[Hook note]: {msg}" for msg in post_result.get("messages", []))
@@ -5468,7 +5434,7 @@ def agent_loop(messages: list, turn_query: str = ""):
             )
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
-        if TODO.has_open_items() and rounds_without_todo >= 5:
+        if TODO.has_open_items(agent_name="lead") and rounds_without_todo >= 5:
             results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         # s03b: polling guard — detect consecutive query-only rounds
@@ -5839,7 +5805,17 @@ def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
 def run_finalize_apply_all() -> str:
     """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
     if not FINALIZATION.has_pending_actions():
-        return json.dumps({"ok": True, "note": "无待落盘内容", "pending": {}}, ensure_ascii=False)
+        return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
+    # 检查 graph_actions 是否为空，并获取详细诊断
+    graph_actions, graph_diagnostics = FINALIZATION.load_actions_with_diagnostics("graph")
+    if not graph_actions:
+        error_msg = "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
+        if graph_diagnostics:
+            error_msg += "\n\n格式诊断:\n" + "\n".join(f"  - {d}" for d in graph_diagnostics)
+        return json.dumps({
+            "ok": False,
+            "error": error_msg
+        }, ensure_ascii=False)
     plan = FINALIZATION.load_plan()
     chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
     ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
@@ -5860,7 +5836,6 @@ def run_finalize_apply_all() -> str:
         "ok": all_ok,
         "chapter_id": chapter_id,
         "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": v.get("errors", [])} for k, v in results.items()},
-        "pending_after": FINALIZATION.pending_summary() if not all_ok else {},
     }, ensure_ascii=False, indent=2)
 
 
@@ -6222,8 +6197,7 @@ def main():
                 history_len_before = len(history)  # 排除已保存的用户消息，避免后续重复写入
                 current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
                 if current_meta and current_meta.get("name") == "(新会话)":
-                    ts_label = datetime.now(_CST).strftime("%m-%d %H:%M")
-                    SESSION_STORE.set_name(LOGGER.session_id, f"[{ts_label}] {query.strip()[:50]}")
+                    SESSION_STORE.set_name(LOGGER.session_id, query.strip()[:50])
                 log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
                 if lead_poller:
                     lead_poller.pause()

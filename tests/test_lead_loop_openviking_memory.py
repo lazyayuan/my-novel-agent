@@ -118,7 +118,7 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
             "snapshot_usage": lambda _resp: {},
             "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
             "TOOL_HANDLERS": {"noop": lambda **_kw: "done"},
-            "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
             "TRACE": None,
             "time": __import__("time"),
             "begin_usage_scope": lambda _agent: {"agent": "lead"},

@@ -100,7 +100,7 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
             "uuid": __import__("uuid"),
             "POLL_INTERVAL": 0,
             "IDLE_TIMEOUT": 0,
-            "TODO": types.SimpleNamespace(has_open_items=lambda: False),
+            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
             "begin_usage_scope": lambda _agent: {"agent": "writer-1"},
             "end_usage_scope": lambda _scope: None,
             "emit_token_summary": lambda *_args, **_kwargs: None,
