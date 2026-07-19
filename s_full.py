@@ -6493,7 +6493,7 @@ def main():
                 # agent_loop, process them immediately without waiting for
                 # user input.  Also wait for active teammates to finish
                 # before returning to the REPL prompt.
-                _drain_max_wait = 300  # 最长等待秒数
+                _drain_max_wait = 600  # 最长等待秒数
                 _drain_waited = 0
                 while True:
                     pending = BUS.peek_inbox("lead_agent")
@@ -6529,7 +6529,7 @@ def main():
                 # Eval-mode fallback: LeadInboxPoller 不可用时，无条件等待
                 # teammate 发送消息，避免消息被永久阻塞在 inbox。
                 if not lead_poller:
-                    _eval_wait_max = 300  # 最长等待秒数（5分钟）
+                    _eval_wait_max = 600  # 最长等待秒数（10分钟）
                     _eval_waited = 0
                     while _eval_waited < _eval_wait_max:
                         time.sleep(POLL_INTERVAL)
