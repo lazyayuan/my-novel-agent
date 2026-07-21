@@ -99,3 +99,4 @@ evals/runs/
 .sessions/evals/runs/
 .sessions
 .eval-worktrees/
+.worktrees/
