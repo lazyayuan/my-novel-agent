@@ -86,6 +86,35 @@ from teammate_policy import is_fixed_teammate
 from teammate_policy import lead_tool_names
 
 load_dotenv(override=True)
+
+# 检测关键环境变量
+_missing_env = []
+_optional_env = []
+if not os.getenv("ANTHROPIC_API_KEY"):
+    _missing_env.append("ANTHROPIC_API_KEY（必需，用于调用 Claude API）")
+if not os.getenv("MODEL_ID") and not (Path.cwd() / "config" / "models.json").exists():
+    _missing_env.append("MODEL_ID（必需，用于指定模型；或在 config/models.json 中配置）")
+if not os.getenv("NEO4J_URI"):
+    _optional_env.append("NEO4J_URI（图谱功能需要）")
+if not os.getenv("NEO4J_PASSWORD"):
+    _optional_env.append("NEO4J_PASSWORD（图谱功能需要）")
+
+if _missing_env:
+    print("\n⚠️  以下必需环境变量未设置：")
+    for var in _missing_env:
+        print(f"  - {var}")
+    if _optional_env:
+        print("\n以下可选变量也未设置（图谱功能将不可用）：")
+        for var in _optional_env:
+            print(f"  - {var}")
+    print("\n请通过以下任一方式配置：")
+    print("  1. 在当前目录创建 .env 文件：")
+    print("     ANTHROPIC_API_KEY=sk-xxx")
+    print("     MODEL_ID=claude-sonnet-4-20250514")
+    print("     ANTHROPIC_BASE_URL=https://api.anthropic.com  # 可选，代理/自定义端点")
+    print("  2. 设置系统环境变量（export / setx）")
+    print()
+
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
