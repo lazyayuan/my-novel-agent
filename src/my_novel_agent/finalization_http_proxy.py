@@ -5,8 +5,8 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from novel_ledgers import update_ledgers
-from character_cards import update_character_cards
+from my_novel_agent.novel_ledgers import update_ledgers
+from my_novel_agent.character_cards import update_character_cards
 
 
 class FinalizationProxyHandler(BaseHTTPRequestHandler):

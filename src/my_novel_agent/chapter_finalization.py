@@ -6,12 +6,12 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from character_cards import update_character_cards
-from character_cards import validate_character_card_updates
-from novel_graph import NovelGraphStore
-from novel_ledgers import parse_chapter_id
-from novel_ledgers import update_ledgers
-from novel_ledgers import validate_ledger_updates
+from my_novel_agent.character_cards import update_character_cards
+from my_novel_agent.character_cards import validate_character_card_updates
+from my_novel_agent.novel_graph import NovelGraphStore
+from my_novel_agent.novel_ledgers import parse_chapter_id
+from my_novel_agent.novel_ledgers import update_ledgers
+from my_novel_agent.novel_ledgers import validate_ledger_updates
 
 
 FINALIZATION_SCHEMA_VERSION = 2

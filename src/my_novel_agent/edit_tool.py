@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Generator
 
-from file_lock import get_file_lock_manager
+from my_novel_agent.file_lock import get_file_lock_manager
 
 
 # ============================================================

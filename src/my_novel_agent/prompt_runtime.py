@@ -11,7 +11,7 @@ from typing import Callable
 
 import yaml
 
-from permissions import PermissionsConfig, describe_permissions
+from my_novel_agent.permissions import PermissionsConfig, describe_permissions
 
 
 DYNAMIC_BOUNDARY = "=== DYNAMIC_BOUNDARY ==="

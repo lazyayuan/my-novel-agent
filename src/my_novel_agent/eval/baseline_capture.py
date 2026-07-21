@@ -9,7 +9,7 @@ import argparse
 import json
 from pathlib import Path
 
-from eval_trace import TraceSession, TraceRequest, TraceResponse, aggregate_metrics
+from my_novel_agent.eval.trace import TraceSession, TraceRequest, TraceResponse, aggregate_metrics
 
 
 def _load_session_from_transcript(transcript_path: Path, session_id: str) -> TraceSession:
