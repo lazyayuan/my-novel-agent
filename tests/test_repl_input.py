@@ -69,7 +69,7 @@ class ReplInputTests(unittest.TestCase):
         self.assertNotIn("s_full >>", source)
 
     def test_prompt_creation_falls_back_when_prompt_toolkit_cannot_attach_console(self):
-        import repl_input
+        import my_novel_agent.repl_input as repl_input
 
         original_prompt_session = repl_input.PromptSession
         repl_input.PromptSession = _RaisingPromptSession

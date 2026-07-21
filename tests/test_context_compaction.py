@@ -11,14 +11,14 @@ class _ToolUseBlock:
 
 class ContextCompactionTests(unittest.TestCase):
     def test_extract_summary_text_discards_analysis(self):
-        from context_compaction import extract_summary_text
+        from my_novel_agent.context_compaction import extract_summary_text
 
         raw = "<analysis>private</analysis>\n<summary>保留这段</summary>"
 
         self.assertEqual("保留这段", extract_summary_text(raw))
 
     def test_decide_compaction_uses_projected_ratio_thresholds(self):
-        from context_compaction import decide_compaction_from_estimate
+        from my_novel_agent.context_compaction import decide_compaction_from_estimate
 
         self.assertEqual(
             0,
@@ -52,7 +52,7 @@ class ContextCompactionTests(unittest.TestCase):
 
     def test_tier1_tier2_use_input_ratio_not_projected(self):
         """Tier 1/2 只看输入占比，不因输出预留提前触发。"""
-        from context_compaction import decide_compaction_from_estimate
+        from my_novel_agent.context_compaction import decide_compaction_from_estimate
 
         # 输入占比 0.55（不到 0.60），即使 projected_ratio=0.70 也不触发 Tier 1
         self.assertEqual(
@@ -72,7 +72,7 @@ class ContextCompactionTests(unittest.TestCase):
         )
 
     def test_read_file_result_is_replaced_with_reread_placeholder(self):
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         messages = [
             {"role": "user", "content": "请读取章节"},
@@ -95,7 +95,7 @@ class ContextCompactionTests(unittest.TestCase):
         )
 
     def test_story_source_results_use_parameter_placeholders(self):
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         # 使用真实大小的数据（角色卡/账本摘要通常几百字符）
         char_data = "林沐辰，男，28岁，退役特种兵，性格沉稳，擅长近身格斗和野外生存，内心深处隐藏着对失去战友的愧疚。" * 3
@@ -134,7 +134,7 @@ class ContextCompactionTests(unittest.TestCase):
 
     def test_compression_ratio_check_rejects_insufficient_savings(self):
         """数据太小时，placeholder 反而更长，压缩比检查应拒绝。"""
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         messages = [
             {"role": "user", "content": "准备"},
@@ -147,7 +147,7 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertFalse(result.changed)
 
     def test_graph_evidence_and_coordination_results_are_preserved(self):
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         messages = [
             {"role": "user", "content": "查图并更新进度"},
@@ -172,7 +172,7 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertEqual("{\"answer\": \"林暮晨\"}", result.messages[6]["content"][0]["content"])
 
     def test_user_messages_are_preserved_and_old_assistant_text_is_truncated(self):
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         assistant_text = "旧说明" * 40
         messages = [
@@ -195,7 +195,7 @@ class ContextCompactionTests(unittest.TestCase):
         )
 
     def test_protected_tail_keeps_tool_use_and_tool_result_together(self):
-        from context_compaction import rule_compact_messages
+        from my_novel_agent.context_compaction import rule_compact_messages
 
         messages = [
             {"role": "user", "content": "开始"},

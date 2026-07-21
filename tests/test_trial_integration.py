@@ -29,7 +29,7 @@ class TrialIntegrationTests(unittest.TestCase):
 
     def test_write_ledger_actions_triggers_trial(self):
         """写 ledger_actions.json 后返回值包含 Trial Apply 段。"""
-        from finalization_trial import trial_apply, format_trial_report
+        from my_novel_agent.finalization_trial import trial_apply, format_trial_report
 
         actions = []
         # 模拟 _maybe_trial_finalize 逻辑
@@ -42,14 +42,14 @@ class TrialIntegrationTests(unittest.TestCase):
 
     def test_write_chapters_not_trigger(self):
         """写 chapters/ 下的文件不触发 trial（路径不匹配）。"""
-        from finalization_trial import _TRIAL_TARGETS
+        from my_novel_agent.finalization_trial import _TRIAL_TARGETS
         # _TRIAL_TARGETS 精确匹配两个 action 文件路径
         self.assertIsNone(_TRIAL_TARGETS.get("chapters/CH-002.md"))
         self.assertIsNone(_TRIAL_TARGETS.get("planning/finalizations/graph_actions.json"))
 
     def test_write_card_actions_triggers_trial(self):
         """写 card_actions.json 后返回值包含 Trial Apply 段。"""
-        from finalization_trial import trial_apply, format_trial_report
+        from my_novel_agent.finalization_trial import trial_apply, format_trial_report
 
         domain = "cards"
         chapter_id = "CH-002"
@@ -60,14 +60,14 @@ class TrialIntegrationTests(unittest.TestCase):
 
     def test_read_finalization_chapter_id(self):
         """_read_finalization_chapter_id 从 finalization.json 读取 chapter_id。"""
-        from finalization_trial import read_finalization_chapter_id
+        from my_novel_agent.finalization_trial import read_finalization_chapter_id
 
         chapter_id = read_finalization_chapter_id(self.workdir)
         self.assertEqual(chapter_id, "CH-002")
 
     def test_read_finalization_chapter_id_missing_file(self):
         """无 finalization.json 时返回默认值 CH-000。"""
-        from finalization_trial import read_finalization_chapter_id
+        from my_novel_agent.finalization_trial import read_finalization_chapter_id
 
         empty_workdir = Path(tempfile.mkdtemp(prefix="novel_trial_no_fin_"))
         try:
@@ -78,7 +78,7 @@ class TrialIntegrationTests(unittest.TestCase):
 
     def test_full_flow_simulated(self):
         """完整模拟 _write_file_for_member 逻辑：写 ledger_actions → 读 chapter_id → trial → 格式报告。"""
-        from finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
+        from my_novel_agent.finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
 
         # 模拟 writer_agent 写 ledger_actions.json
         norm_path = "planning/finalizations/ledger_actions.json"

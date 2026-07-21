@@ -22,7 +22,7 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn('"via_tool": "idle"', source)
 
     def test_lead_tool_names_include_idle_and_restart(self):
-        from teammate_policy import lead_tool_names
+        from my_novel_agent.teammate_policy import lead_tool_names
         names = lead_tool_names()
         self.assertIn("idle", names)
         self.assertIn("shutdown_request", names)
@@ -82,7 +82,7 @@ class LeadToolWiringTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        self.assertIn("from mcp_runtime import MCPRuntime", source)
+        self.assertIn("from my_novel_agent.mcp_runtime import MCPRuntime", source)
         self.assertIn("MCP_RUNTIME = MCPRuntime(WORKDIR)", source)
         self.assertIn("MCP_RUNTIME.initialize()", source)
         self.assertIn('MCP_RUNTIME.tools_for_agent("lead")', source)
@@ -161,7 +161,7 @@ class LeadToolWiringTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         source = (root / "s_full.py").read_text(encoding="utf-8")
 
-        self.assertIn("from permissions import check_permission, load_permissions", source)
+        self.assertIn("from my_novel_agent.permissions import check_permission, load_permissions", source)
         self.assertIn('check_permission(PERMISSIONS_CONFIG, role, "read"', source)
         self.assertIn('check_permission(PERMISSIONS_CONFIG, role, "write"', source)
 

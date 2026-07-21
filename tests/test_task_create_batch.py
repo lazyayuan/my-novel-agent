@@ -25,10 +25,10 @@ class TaskCreateBatchTests(unittest.TestCase):
         """Build a minimal _task_create_with_guard-like function using real TaskManager."""
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from s_full import TaskManager
+        from my_novel_agent.s_full import TaskManager
         mgr = TaskManager.__new__(TaskManager)
         # Patch TASKS_DIR
-        import s_full
+        import my_novel_agent.s_full as s_full
         orig = s_full.TASKS_DIR
         s_full.TASKS_DIR = self.tasks_dir
         mgr.__init__()
@@ -41,7 +41,7 @@ class TaskCreateBatchTests(unittest.TestCase):
         s_full.FINALIZATION = StubFinalization()
 
         def guard(**kw):
-            from s_full import _task_create_with_guard
+            from my_novel_agent.s_full import _task_create_with_guard
             return _task_create_with_guard(**kw)
 
         return guard, lambda: setattr(s_full, 'TASKS_DIR', orig), lambda: setattr(s_full, 'FINALIZATION', orig_fin)

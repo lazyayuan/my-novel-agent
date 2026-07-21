@@ -47,7 +47,7 @@ class TestRunArtifactPaths(unittest.TestCase):
 
 class TestRunCase(unittest.TestCase):
     def _fake_session(self):
-        from eval_trace import TraceSession
+        from my_novel_agent.eval.trace import TraceSession
         return TraceSession(session_id="202606201200-abcd", model="test-model")
 
     @patch("eval_run.Neo4jIsolation")
@@ -183,7 +183,7 @@ class TestMainCLI(unittest.TestCase):
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
             argv = ["eval_run.py", str(case_dir), "--run-root", str(tmp / "runs"), "--traces-root", str(tmp / "traces"), "--repo-root", str(tmp), "--worktree-root", str(tmp / "wt"), "--judge-model", "m"]
             with patch.object(sys, "argv", argv):
-                from eval_run import main
+                from my_novel_agent.eval.run import main
                 code = main()
             self.assertEqual(code, 0)
             mock_run.assert_called_once()

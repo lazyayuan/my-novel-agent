@@ -12,7 +12,7 @@ class TestMessageBusMsgId(unittest.TestCase):
     """send() 自动注入 _msg_id 并返回新格式字符串。"""
 
     def test_send_returns_msg_id_in_result(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
         with patch("s_full.INBOX_DIR", tmp):
@@ -21,7 +21,7 @@ class TestMessageBusMsgId(unittest.TestCase):
         self.assertTrue(result.startswith("Sent message to writer_agent"))
 
     def test_send_injects_msg_id_in_message(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
         with patch("s_full.INBOX_DIR", tmp):
@@ -36,7 +36,7 @@ class TestMessageBusReplyTo(unittest.TestCase):
     """send() 检测 reply_to 并唤醒等待方。"""
 
     def test_reply_to_wakes_waiting_event(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
         with patch("s_full.INBOX_DIR", tmp):
@@ -60,7 +60,7 @@ class TestMessageBusSendBlocking(unittest.TestCase):
     """send_blocking() 阻塞等待回复。"""
 
     def test_send_blocking_returns_reply(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
         results = {}
@@ -89,7 +89,7 @@ class TestMessageBusSendBlocking(unittest.TestCase):
         self.assertEqual(results["reply"]["content"], "结果")
 
     def test_send_blocking_timeout(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
         with patch("s_full.INBOX_DIR", tmp):
@@ -103,18 +103,18 @@ class TestReplyTarget(unittest.TestCase):
     """set_reply_target / get_reply_target / clear_reply_target 上下文管理。"""
 
     def test_set_and_get_reply_target(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.set_reply_target("graph_agent", "abc123")
         self.assertEqual(bus.get_reply_target("graph_agent"), "abc123")
 
     def test_get_reply_target_returns_none_if_not_set(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         self.assertIsNone(bus.get_reply_target("nonexistent"))
 
     def test_clear_reply_target(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.set_reply_target("graph_agent", "abc123")
         bus.clear_reply_target("graph_agent")
@@ -123,7 +123,7 @@ class TestReplyTarget(unittest.TestCase):
 
 class TestSendMessageToolSchema(unittest.TestCase):
     def test_send_message_schema_has_blocking(self):
-        from s_full import TOOLS
+        from my_novel_agent.s_full import TOOLS
         sm = next(t for t in TOOLS if t["name"] == "send_message")
         props = sm["input_schema"]["properties"]
         self.assertIn("blocking", props)
@@ -135,7 +135,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
     """MessageBus 追踪未回复的 incoming 消息。"""
 
     def test_add_pending_incoming(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         unreplied = bus.get_unreplied("writer_agent")
@@ -143,7 +143,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(unreplied[0][:2], ("msg001", "graph_agent"))
 
     def test_add_multiple_pending(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.add_pending_incoming("writer_agent", "msg002", "lead_agent")
@@ -151,7 +151,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(len(unreplied), 2)
 
     def test_mark_replied_from_send_removes_matching(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.mark_replied_from_send("writer_agent", "graph_agent")
@@ -159,7 +159,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(len(unreplied), 0)
 
     def test_mark_replied_removes_first_match_only(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.add_pending_incoming("writer_agent", "msg002", "graph_agent")
@@ -169,7 +169,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(unreplied[0][0], "msg002")
 
     def test_mark_replied_no_match_does_nothing(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.mark_replied_from_send("writer_agent", "lead_agent")
@@ -177,19 +177,19 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(len(unreplied), 1)
 
     def test_mark_replied_empty_pending(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.mark_replied_from_send("writer_agent", "graph_agent")
         unreplied = bus.get_unreplied("writer_agent")
         self.assertEqual(len(unreplied), 0)
 
     def test_get_unreplied_empty(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         self.assertEqual(bus.get_unreplied("nonexistent"), [])
 
     def test_clear_unreplied(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.add_pending_incoming("writer_agent", "msg002", "lead_agent")
@@ -197,7 +197,7 @@ class TestPendingIncomingTracking(unittest.TestCase):
         self.assertEqual(bus.get_unreplied("writer_agent"), [])
 
     def test_different_teammates_independent(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent")
         bus.add_pending_incoming("plan_agent", "msg002", "lead_agent")
@@ -212,7 +212,7 @@ class TestBuildReplyReminder(unittest.TestCase):
     """build_reply_reminder 构造提醒文本和自动兜底文本。"""
 
     def test_reminder_text(self):
-        from s_full import build_reply_reminder
+        from my_novel_agent.s_full import build_reply_reminder
         pending = [("msg001", "graph_agent")]
         text = build_reply_reminder(pending, is_final=False)
         self.assertIn("graph_agent", text)
@@ -220,20 +220,20 @@ class TestBuildReplyReminder(unittest.TestCase):
         self.assertNotIn("auto_reply", text.lower())
 
     def test_reminder_text_multiple(self):
-        from s_full import build_reply_reminder
+        from my_novel_agent.s_full import build_reply_reminder
         pending = [("msg001", "graph_agent"), ("msg002", "lead_agent")]
         text = build_reply_reminder(pending, is_final=False)
         self.assertIn("graph_agent", text)
         self.assertIn("lead_agent", text)
 
     def test_final_reminder_is_auto_reply(self):
-        from s_full import build_reply_reminder
+        from my_novel_agent.s_full import build_reply_reminder
         pending = [("msg001", "graph_agent")]
         text = build_reply_reminder(pending, is_final=True)
         self.assertIn("graph_agent", text)
 
     def test_auto_reply_content_format(self):
-        from s_full import build_auto_reply_content
+        from my_novel_agent.s_full import build_auto_reply_content
         content = build_auto_reply_content("查询角色关系")
         self.assertIn("查询角色关系", content)
 
@@ -249,7 +249,7 @@ class TestTaskGuard(unittest.TestCase):
         return task
 
     def test_find_in_progress_by_owner(self):
-        from s_full import TaskManager
+        from my_novel_agent.s_full import TaskManager
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
@@ -261,7 +261,7 @@ class TestTaskGuard(unittest.TestCase):
         self.assertEqual(result[0]["id"], 1)
 
     def test_find_in_progress_by_owner_empty(self):
-        from s_full import TaskManager
+        from my_novel_agent.s_full import TaskManager
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "pending", owner="writer_agent")
@@ -270,7 +270,7 @@ class TestTaskGuard(unittest.TestCase):
         self.assertEqual(len(result), 0)
 
     def test_find_in_progress_no_owner_match(self):
-        from s_full import TaskManager
+        from my_novel_agent.s_full import TaskManager
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="plan_agent")
@@ -279,7 +279,7 @@ class TestTaskGuard(unittest.TestCase):
         self.assertEqual(len(result), 0)
 
     def test_find_in_progress_skips_corrupt_task_files(self):
-        from s_full import TaskManager
+        from my_novel_agent.s_full import TaskManager
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
@@ -290,7 +290,7 @@ class TestTaskGuard(unittest.TestCase):
         self.assertEqual(1, result[0]["id"])
 
     def test_build_task_completion_reminder(self):
-        from s_full import build_task_completion_reminder
+        from my_novel_agent.s_full import build_task_completion_reminder
         tasks = [{"id": 1, "subject": "写 CH-001"}]
         text = build_task_completion_reminder(tasks)
         self.assertIn("CH-001", text)
@@ -298,14 +298,14 @@ class TestTaskGuard(unittest.TestCase):
         self.assertIn("#1", text)
 
     def test_build_task_completion_reminder_multiple(self):
-        from s_full import build_task_completion_reminder
+        from my_novel_agent.s_full import build_task_completion_reminder
         tasks = [{"id": 1, "subject": "写 CH-001"}, {"id": 3, "subject": "查图谱"}]
         text = build_task_completion_reminder(tasks)
         self.assertIn("CH-001", text)
         self.assertIn("查图谱", text)
 
     def test_build_task_auto_complete_content(self):
-        from s_full import build_task_auto_complete_content
+        from my_novel_agent.s_full import build_task_auto_complete_content
         text = build_task_auto_complete_content(1, "写 CH-001")
         self.assertIn("#1", text)
         self.assertIn("CH-001", text)
@@ -315,7 +315,7 @@ class TestReplyMessageType(unittest.TestCase):
     """reply 类型消息不记录 pending，避免死循环。"""
 
     def test_reply_type_not_recorded_as_pending(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         # 普通消息记录 pending
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query", "message")
@@ -325,21 +325,21 @@ class TestReplyMessageType(unittest.TestCase):
         self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)  # 仍然是 1
 
     def test_reply_type_with_reply_to_not_recorded(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         # 带 reply_to 的消息不记录 pending
         bus.add_pending_incoming("writer_agent", "msg002", "graph_agent", "response", "reply")
         self.assertEqual(len(bus.get_unreplied("writer_agent")), 0)
 
     def test_message_type_recorded_as_pending(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         # 默认 msg_type="message" 记录 pending
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query")
         self.assertEqual(len(bus.get_unreplied("writer_agent")), 1)
 
     def test_multiple_messages_only_non_reply_pending(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.add_pending_incoming("writer_agent", "msg001", "graph_agent", "query1", "message")
         bus.add_pending_incoming("writer_agent", "msg002", "lead_agent", "reply1", "reply")
@@ -354,7 +354,7 @@ class TestReplyTargetQueue(unittest.TestCase):
     """reply_targets 队列行为测试。"""
 
     def test_set_and_get_reply_target_fifo(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.set_reply_target("writer_agent", "msg001")
         bus.set_reply_target("writer_agent", "msg002")
@@ -366,12 +366,12 @@ class TestReplyTargetQueue(unittest.TestCase):
         self.assertIsNone(bus.get_reply_target("writer_agent"))
 
     def test_get_reply_target_returns_none_when_empty(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         self.assertIsNone(bus.get_reply_target("writer_agent"))
 
     def test_clear_reply_target_clears_queue(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.set_reply_target("writer_agent", "msg001")
         bus.set_reply_target("writer_agent", "msg002")
@@ -379,7 +379,7 @@ class TestReplyTargetQueue(unittest.TestCase):
         self.assertIsNone(bus.get_reply_target("writer_agent"))
 
     def test_different_teammates_have_separate_queues(self):
-        from s_full import MessageBus
+        from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         bus.set_reply_target("writer_agent", "msg001")
         bus.set_reply_target("plan_agent", "msg002")

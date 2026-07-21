@@ -32,7 +32,7 @@ class PromptTooLongDetectionTests(unittest.TestCase):
     """测试 _is_prompt_too_long 对不同错误消息的兼容性。"""
 
     def _call(self, message: str) -> bool:
-        from s_full import _is_prompt_too_long
+        from my_novel_agent.s_full import _is_prompt_too_long
         return _is_prompt_too_long(_make_bad_request_error(message))
 
     def test_standard_message(self):
@@ -61,7 +61,7 @@ class ForceTruncateTests(unittest.TestCase):
     """测试 _force_truncate_messages 的裁剪逻辑。"""
 
     def _call(self, messages: list, target: int = 100) -> list:
-        from s_full import _force_truncate_messages
+        from my_novel_agent.s_full import _force_truncate_messages
         return _force_truncate_messages(messages, target_tokens=target)
 
     def test_short_messages_unchanged(self):
@@ -83,7 +83,7 @@ class ForceTruncateTests(unittest.TestCase):
     def test_respects_target_tokens(self):
         msgs = [{"role": "user", "content": "x " * 1000} for _ in range(20)]
         result = self._call(msgs, target=200)
-        from s_full import estimate_tokens
+        from my_novel_agent.s_full import estimate_tokens
         total = estimate_tokens(result)
         self.assertLessEqual(total, 2500)
 
@@ -105,7 +105,7 @@ class StreamRetryTests(unittest.TestCase):
             changed=True, tier=1, stats={},
         )
 
-        from s_full import stream_messages_create
+        from my_novel_agent.s_full import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -130,7 +130,7 @@ class StreamRetryTests(unittest.TestCase):
             MagicMock(messages=[{"role": "user", "content": "t2"}], changed=True, tier=2, stats={}),
         ]
 
-        from s_full import stream_messages_create
+        from my_novel_agent.s_full import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -157,7 +157,7 @@ class StreamRetryTests(unittest.TestCase):
             changed=True, tier=2, stats={},
         )
 
-        from s_full import stream_messages_create
+        from my_novel_agent.s_full import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -179,7 +179,7 @@ class StreamRetryTests(unittest.TestCase):
             success_resp,                       # 迭代 3
         ]
 
-        from s_full import stream_messages_create
+        from my_novel_agent.s_full import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "hello"}],
@@ -203,7 +203,7 @@ class StreamRetryTests(unittest.TestCase):
             Exception("server error"),  # 迭代 3
         ]
 
-        from s_full import stream_messages_create
+        from my_novel_agent.s_full import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "hello"}],

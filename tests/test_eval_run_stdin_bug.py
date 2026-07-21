@@ -234,7 +234,7 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
         with mock.patch("eval_run.subprocess.Popen", side_effect=patched_popen), \
              mock.patch("eval_run._wait_for_completion", return_value=True) as mock_wait, \
              mock.patch("eval_run._latest_session_id", return_value="test-sess"):
-            import eval_run
+            import my_novel_agent.eval.run as eval_run
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent
             # task_text 非空会走 _wait_for_completion 分支
@@ -252,7 +252,7 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
     def test_run_subject_does_not_call_communicate(self):
         """修复后 run_subject 不得调用 subprocess.Popen.communicate。"""
         import inspect
-        import eval_run
+        import my_novel_agent.eval.run as eval_run
         src = inspect.getsource(eval_run.run_subject)
         self.assertNotIn(".communicate(", src,
                          "run_subject 仍引用 communicate()，会重新引入抢关 stdin 的 bug")
@@ -288,7 +288,7 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
         with mock.patch("eval_run.subprocess.Popen", side_effect=patched_popen), \
              mock.patch("eval_run._wait_for_completion", return_value=True), \
              mock.patch("eval_run._latest_session_id", return_value="test-sess"):
-            import eval_run
+            import my_novel_agent.eval.run as eval_run
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent
             eval_run.run_subject(worktree, "write CH-012\nwith newline test", 60,

@@ -183,7 +183,7 @@ def test_edit_file_with_lock():
     """测试 edit_file 使用文件锁"""
     import tempfile
     import os
-    from edit_tool import edit_file
+    from my_novel_agent.edit_tool import edit_file
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
         f.write("Hello World\n")
