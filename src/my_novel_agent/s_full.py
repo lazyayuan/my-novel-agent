@@ -90,7 +90,8 @@ if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
 WORKDIR = Path.cwd()
-PERMISSIONS_CONFIG = load_permissions(WORKDIR)
+PKG_DIR = Path(__file__).resolve().parent
+PERMISSIONS_CONFIG = load_permissions(WORKDIR, package_dir=PKG_DIR)
 
 _READ_DENY_DEFAULT = "没有权限读取该文件"
 _WRITE_DENY_DEFAULT = "没有权限写入该文件"
@@ -101,7 +102,11 @@ ACTIVE_GRAPH_PROJECT_ID = apply_active_novel_graph_project(
 )
 client = Anthropic(base_url=os.getenv("ANTHROPIC_BASE_URL"))
 try:
-    MODEL_RUNTIME = ModelRuntime(WORKDIR, env_model_id=os.getenv("MODEL_ID"))
+    MODEL_RUNTIME = ModelRuntime(
+        WORKDIR,
+        env_model_id=os.getenv("MODEL_ID"),
+        package_dir=PKG_DIR,
+    )
 except ModelConfigError as exc:
     raise SystemExit(f"Model configuration error: {exc}") from exc
 MODEL = MODEL_RUNTIME.active_model_id()
@@ -4826,6 +4831,7 @@ PROMPTS = PromptRuntime(
     skills_provider=SKILLS.metadata,
     model_provider=current_model_id,
     permissions_config=PERMISSIONS_CONFIG,
+    package_dir=PKG_DIR,
 )
 HOOKS = HookManager(workdir=WORKDIR)
 

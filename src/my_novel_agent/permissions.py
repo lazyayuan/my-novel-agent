@@ -89,8 +89,14 @@ def _parse_dimensions(raw: dict) -> PermissionDimensions:
     )
 
 
-def load_permissions(workdir: Path) -> PermissionsConfig:
-    path = Path(workdir) / "config" / "permissions.json"
+def load_permissions(workdir: Path, package_dir: Path | None = None) -> PermissionsConfig:
+    primary = Path(workdir) / "config" / "permissions.json"
+    if primary.exists():
+        path = primary
+    elif package_dir is not None:
+        path = Path(package_dir) / "config" / "permissions.json"
+    else:
+        path = primary
     if not path.exists():
         raise PermissionConfigError(f"Missing permissions config: {path}")
     try:

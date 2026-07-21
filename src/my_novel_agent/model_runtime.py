@@ -36,9 +36,18 @@ class ModelRuntime:
         *,
         env_model_id: str | None = None,
         config_relpath: str = "config/models.json",
+        package_dir: Path | None = None,
     ):
         self.workdir = Path(workdir)
-        self.config_path = self.workdir / config_relpath
+        self.package_dir = Path(package_dir) if package_dir else None
+        primary = self.workdir / config_relpath
+        if primary.exists():
+            self.config_path = primary
+        elif self.package_dir:
+            pkg_path = self.package_dir / config_relpath
+            self.config_path = pkg_path if pkg_path.exists() else primary
+        else:
+            self.config_path = primary
         self._env_model_id = str(env_model_id if env_model_id is not None else os.getenv("MODEL_ID", "")).strip()
         self._has_registry = False
         self._models: dict[str, ModelEntry] = {}
@@ -122,7 +131,10 @@ class ModelRuntime:
 
         raw = dict(self._registry_raw or {})
         raw["default_model"] = target
-        self._atomic_write_json(self.config_path, raw)
+        write_path = self.workdir / "config" / "models.json"
+        write_path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write_json(write_path, raw)
+        self.config_path = write_path
 
         self._default_model_id = target
         self._active_model_id = target

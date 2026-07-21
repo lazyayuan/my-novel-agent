@@ -46,6 +46,7 @@ class PromptRuntime:
         model_provider: Callable[[], str] | None = None,
         prompts_dir: Path | None = None,
         permissions_config: PermissionsConfig | None = None,
+        package_dir: Path | None = None,
     ):
         self.workdir = Path(workdir)
         if model_provider is not None and not callable(model_provider):
@@ -56,7 +57,16 @@ class PromptRuntime:
         else:
             self._model_provider = model_provider
         self.model = str(model or "")
-        self.prompts_dir = Path(prompts_dir) if prompts_dir else self.workdir / "prompts"
+        if prompts_dir:
+            self.prompts_dir = Path(prompts_dir)
+        else:
+            workdir_prompts = self.workdir / "prompts"
+            if workdir_prompts.exists():
+                self.prompts_dir = workdir_prompts
+            elif package_dir:
+                self.prompts_dir = Path(package_dir) / "prompts"
+            else:
+                self.prompts_dir = workdir_prompts
         self._tools_provider = tools_provider
         self._skills_provider = skills_provider
         self._permissions_config = permissions_config
