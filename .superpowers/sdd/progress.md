@@ -4,11 +4,11 @@ Base commit: 211a690
 Branch: refactor/src-layout
 Worktree: .worktrees/restructure-src
 
-Task 1: pending — 创建目录结构和包骨架
-Task 2: pending — 批量移动源文件
-Task 3: pending — 更新 s_full.py import
-Task 4: pending — 更新其他模块间 import
-Task 5: pending — 路径加载逻辑（双层查找）
-Task 6: pending — 更新测试 import
-Task 7: pending — 验证 pip install + 测试
-Task 8: pending — 更新文档
+Task 1: complete (b5a9d30, 包骨架创建)
+Task 2: complete (c96e145, 68文件移动)
+Task 3: complete (07689a4, s_full.py 62处import)
+Task 4: complete (df3b4ee, 11文件26处import)
+Task 5: complete (51c7cb2, 双层查找)
+Task 6: complete (f9666d1+0d06fc5, 测试import全部更新)
+Task 7: complete — 684 tests, 9 failures, 13 errors（与基线一致）
+Task 8: complete (d76842a, CLAUDE.md 更新)

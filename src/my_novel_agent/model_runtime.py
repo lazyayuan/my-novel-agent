@@ -36,18 +36,9 @@ class ModelRuntime:
         *,
         env_model_id: str | None = None,
         config_relpath: str = "config/models.json",
-        package_dir: Path | None = None,
     ):
         self.workdir = Path(workdir)
-        self.package_dir = Path(package_dir) if package_dir else None
-        primary = self.workdir / config_relpath
-        if primary.exists():
-            self.config_path = primary
-        elif self.package_dir:
-            pkg_path = self.package_dir / config_relpath
-            self.config_path = pkg_path if pkg_path.exists() else primary
-        else:
-            self.config_path = primary
+        self.config_path = self.workdir / config_relpath
         self._env_model_id = str(env_model_id if env_model_id is not None else os.getenv("MODEL_ID", "")).strip()
         self._has_registry = False
         self._models: dict[str, ModelEntry] = {}
@@ -67,9 +58,16 @@ class ModelRuntime:
             return
 
         if not self._env_model_id:
-            raise ModelConfigError(
-                "MODEL_ID is required when config/models.json is missing."
-            )
+            # 进入"无模型"状态，不 crash
+            self._models = {}
+            self._ordered_ids = []
+            self._default_model_id = ""
+            self._active_model_id = ""
+            self._registry_raw = None
+            self._has_registry = False
+            self._subagent_token_budgets = None
+            return
+
         fallback = ModelEntry(id=self._env_model_id, context_window=None, label="")
         self._models = {fallback.id: fallback}
         self._ordered_ids = [fallback.id]
@@ -78,6 +76,10 @@ class ModelRuntime:
         self._registry_raw = None
         self._has_registry = False
         self._subagent_token_budgets = None
+
+    def has_model(self) -> bool:
+        """Return True if any model is configured (env or registry)."""
+        return bool(self._active_model_id)
 
     def has_registry(self) -> bool:
         return self._has_registry
@@ -131,10 +133,7 @@ class ModelRuntime:
 
         raw = dict(self._registry_raw or {})
         raw["default_model"] = target
-        write_path = self.workdir / "config" / "models.json"
-        write_path.parent.mkdir(parents=True, exist_ok=True)
-        self._atomic_write_json(write_path, raw)
-        self.config_path = write_path
+        self._atomic_write_json(self.config_path, raw)
 
         self._default_model_id = target
         self._active_model_id = target
@@ -283,6 +282,85 @@ class ModelRuntime:
                     tmp_path.unlink()
                 except OSError:
                     pass
+
+    @staticmethod
+    def fetch_models_from_api(base_url: str, api_key: str) -> str | list[str]:
+        """Fetch available models from the API endpoint.
+
+        Tries two URL patterns:
+        1. {base_url}/v1/models
+        2. {base_url without trailing path}/v1/models (strips /anthropic etc.)
+
+        Returns a list of model IDs on success, or an error string on failure.
+        """
+        import urllib.request
+        import urllib.error
+
+        base = base_url.rstrip("/")
+        urls = [f"{base}/v1/models"]
+        # Try stripping last path segment (e.g. /anthropic -> /v1/models)
+        if "/" in base:
+            shorter = base.rsplit("/", 1)[0]
+            urls.append(f"{shorter}/v1/models")
+
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        }
+
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                continue
+
+            # Parse response — could be {"data": [{"id": ...}]} or {"models": [...]}
+            items = body.get("data") or body.get("models") or []
+            ids = []
+            for item in items:
+                mid = item.get("id") if isinstance(item, dict) else str(item)
+                if mid:
+                    ids.append(mid)
+            if ids:
+                ids.sort()
+                return ids
+
+        return "无法获取模型列表，请检查 ANTHROPIC_BASE_URL 和 ANTHROPIC_API_KEY 是否正确。"
+
+    def save_model_from_setup(self, model_id: str, context_window: int = 200000) -> str:
+        """Create or update config/models.json with the selected model."""
+        if self.config_path.exists() and self._has_registry:
+            # Add to existing config
+            raw = dict(self._registry_raw or {})
+            models_list = raw.get("models", [])
+            existing_ids = {m.get("id") for m in models_list if isinstance(m, dict)}
+            if model_id not in existing_ids:
+                models_list.append({
+                    "id": model_id,
+                    "context_window": context_window,
+                    "label": "",
+                })
+                raw["models"] = models_list
+            raw["default_model"] = model_id
+        else:
+            # Create new config
+            raw = {
+                "default_model": model_id,
+                "models": [
+                    {
+                        "id": model_id,
+                        "context_window": context_window,
+                        "label": "",
+                    }
+                ],
+            }
+
+        self._atomic_write_json(self.config_path, raw)
+        # Reload to pick up new config
+        self.reload()
+        return f"✅ 已保存模型配置到 {self.config_path}\n当前使用模型: {self._active_model_id}"
 
 
 def execute_model_command(runtime: ModelRuntime, command: str) -> tuple[bool, str]:
