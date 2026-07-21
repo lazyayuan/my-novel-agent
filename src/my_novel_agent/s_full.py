@@ -20,70 +20,70 @@ from queue import Empty, Queue
 _CST = timezone(timedelta(hours=8))
 
 from anthropic import Anthropic, BadRequestError
-from character_cards import get_character_cards as build_character_cards
-from character_cards import resolve_character_ids as build_character_id_resolution
-from character_cards import update_character_cards as apply_character_card_updates
-from character_cards import validate_character_card_updates as preview_character_card_updates
-from chapter_finalization import ChapterFinalizationError
-from chapter_finalization import ChapterFinalizationManager
-from context_compaction import CompactionDecision
-from context_compaction import decide_compaction_from_estimate
-from context_compaction import extract_summary_text
-from context_compaction import rule_compact_messages
-from context_compaction import shrink_summary_delta
-from context_compaction import split_messages_for_summary
+from my_novel_agent.character_cards import get_character_cards as build_character_cards
+from my_novel_agent.character_cards import resolve_character_ids as build_character_id_resolution
+from my_novel_agent.character_cards import update_character_cards as apply_character_card_updates
+from my_novel_agent.character_cards import validate_character_card_updates as preview_character_card_updates
+from my_novel_agent.chapter_finalization import ChapterFinalizationError
+from my_novel_agent.chapter_finalization import ChapterFinalizationManager
+from my_novel_agent.context_compaction import CompactionDecision
+from my_novel_agent.context_compaction import decide_compaction_from_estimate
+from my_novel_agent.context_compaction import extract_summary_text
+from my_novel_agent.context_compaction import rule_compact_messages
+from my_novel_agent.context_compaction import shrink_summary_delta
+from my_novel_agent.context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
-from permissions import check_permission, load_permissions
+from my_novel_agent.permissions import check_permission, load_permissions
 
-from hook_runtime import HookManager
-from finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
-from novel_ledgers import get_ledger_brief as build_ledger_brief
-from novel_ledgers import parse_chapter_id
-from novel_ledgers import update_ledgers as apply_ledger_updates
-from novel_graph import GraphConfig
-from novel_graph import NovelGraphStore
-from novel_graph import build_graph_contract
-from graph_dryrun import dryrun_graph_actions
-from checkpoint_manager import CheckpointManager
-from model_runtime import execute_model_command
-from model_runtime import ContextUsageTracker
-from model_runtime import ModelConfigError
-from model_runtime import ModelRuntime
-from mcp_runtime import MCPRuntime
-from openviking_memory import flatten_text_content
-from edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
-from file_lock import get_file_lock_manager
-from openviking_memory import OpenVikingMemoryRuntime
-from prompt_runtime import PromptRuntime
-from repl_commands import render_repl_command_help
-from repl_input import create_repl_prompt
-from repl_input import read_repl_input
-from repl_input import patch_stdout
+from my_novel_agent.hook_runtime import HookManager
+from my_novel_agent.finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
+from my_novel_agent.novel_ledgers import get_ledger_brief as build_ledger_brief
+from my_novel_agent.novel_ledgers import parse_chapter_id
+from my_novel_agent.novel_ledgers import update_ledgers as apply_ledger_updates
+from my_novel_agent.novel_graph import GraphConfig
+from my_novel_agent.novel_graph import NovelGraphStore
+from my_novel_agent.novel_graph import build_graph_contract
+from my_novel_agent.graph_dryrun import dryrun_graph_actions
+from my_novel_agent.checkpoint_manager import CheckpointManager
+from my_novel_agent.model_runtime import execute_model_command
+from my_novel_agent.model_runtime import ContextUsageTracker
+from my_novel_agent.model_runtime import ModelConfigError
+from my_novel_agent.model_runtime import ModelRuntime
+from my_novel_agent.mcp_runtime import MCPRuntime
+from my_novel_agent.openviking_memory import flatten_text_content
+from my_novel_agent.edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
+from my_novel_agent.file_lock import get_file_lock_manager
+from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
+from my_novel_agent.prompt_runtime import PromptRuntime
+from my_novel_agent.repl_commands import render_repl_command_help
+from my_novel_agent.repl_input import create_repl_prompt
+from my_novel_agent.repl_input import read_repl_input
+from my_novel_agent.repl_input import patch_stdout
 from prompt_toolkit import print_formatted_text
 from prompt_toolkit.formatted_text import ANSI
-from novel_workspace import apply_active_novel_graph_project
-from novel_workspace import NovelWorkspaceError
-from novel_workspace import NovelWorkspaceManager
-from runtime_logging import list_session_logs
-from session_store import SessionStore
-from runtime_logging import render_session_view
-from runtime_logging import RuntimeLogger
-from trace_logging import TraceLogger
-from story_time import calculate as story_calculate
-from story_time import compare_story_time as story_compare_story_time
-from story_time import shift_story_date as story_shift_story_date
-from story_time import validate_timeline_order as story_validate_timeline_order
-from teammate_policy import can_auto_claim_task
-from teammate_policy import can_claim_task
-from teammate_policy import can_update_task
+from my_novel_agent.novel_workspace import apply_active_novel_graph_project
+from my_novel_agent.novel_workspace import NovelWorkspaceError
+from my_novel_agent.novel_workspace import NovelWorkspaceManager
+from my_novel_agent.runtime_logging import list_session_logs
+from my_novel_agent.session_store import SessionStore
+from my_novel_agent.runtime_logging import render_session_view
+from my_novel_agent.runtime_logging import RuntimeLogger
+from my_novel_agent.trace_logging import TraceLogger
+from my_novel_agent.story_time import calculate as story_calculate
+from my_novel_agent.story_time import compare_story_time as story_compare_story_time
+from my_novel_agent.story_time import shift_story_date as story_shift_story_date
+from my_novel_agent.story_time import validate_timeline_order as story_validate_timeline_order
+from my_novel_agent.teammate_policy import can_auto_claim_task
+from my_novel_agent.teammate_policy import can_claim_task
+from my_novel_agent.teammate_policy import can_update_task
 
-from teammate_policy import fixed_teammate_names
-from teammate_policy import fixed_teammate_prompt
-from teammate_policy import fixed_teammate_role
-from teammate_policy import fixed_teammate_tool_names
+from my_novel_agent.teammate_policy import fixed_teammate_names
+from my_novel_agent.teammate_policy import fixed_teammate_prompt
+from my_novel_agent.teammate_policy import fixed_teammate_role
+from my_novel_agent.teammate_policy import fixed_teammate_tool_names
 
-from teammate_policy import is_fixed_teammate
-from teammate_policy import lead_tool_names
+from my_novel_agent.teammate_policy import is_fixed_teammate
+from my_novel_agent.teammate_policy import lead_tool_names
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -4843,7 +4843,7 @@ PROGRESS = ProgressReporter(
     emit_fn=safe_print_text,
 )
 
-from finalization_http_proxy import start_proxy_server
+from my_novel_agent.finalization_http_proxy import start_proxy_server
 start_proxy_server(
     NovelGraphStore.from_env,
     workdir=WORKDIR,
