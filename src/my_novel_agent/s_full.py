@@ -104,8 +104,12 @@ _missing_env = []
 _optional_env = []
 if not os.getenv("ANTHROPIC_API_KEY"):
     _missing_env.append("ANTHROPIC_API_KEY（必需，用于调用 Claude API）")
-if not os.getenv("MODEL_ID") and not (WORKDIR / "config" / "models.json").exists():
-    _missing_env.append("MODEL_ID（必需，用于指定模型；或在 config/models.json 中配置）")
+if not os.getenv("MODEL_ID"):
+    _has_models_json = (WORKDIR / "config" / "models.json").exists()
+    if not _has_models_json:
+        _has_models_json = (PKG_DIR / "config" / "models.json").exists()
+    if not _has_models_json:
+        _missing_env.append("MODEL_ID（必需，用于指定模型；或在 config/models.json 中配置）")
 if not os.getenv("NEO4J_URI"):
     _optional_env.append("NEO4J_URI（图谱功能需要）")
 if not os.getenv("NEO4J_PASSWORD"):
