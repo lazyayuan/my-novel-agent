@@ -3098,7 +3098,19 @@ class TeammateManager:
             return f"Error: {name} may only update tasks it owns"
         if status == "deleted":
             return f"Error: {name} may not delete tasks"
-        return self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
+        result = self.task_mgr.update(task_id, status, add_blocked_by, remove_blocked_by)
+        # 完成任务时自动通知 lead
+        if status == "completed" and not result.startswith("Error"):
+            try:
+                subject = task.get("subject", "")
+                self.bus.send(
+                    name, "lead_agent",
+                    f"[任务完成] #{task_id} {subject}",
+                    msg_type="task_completed",
+                )
+            except Exception:
+                pass
+        return result
 
     def _write_file_for_member(self, name: str, path: str, content: str) -> str:
         base = run_write(path, content, role=name)

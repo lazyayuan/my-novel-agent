@@ -333,6 +333,7 @@
                 <h3>📈 缓存命中率趋势</h3>
                 <canvas id="cacheChart" height="200"></canvas>
             </div>
+            <div id="toolStatsTable"></div>
             <div id="requestTable"></div>
         </div>
     </div>
@@ -917,6 +918,7 @@
             renderStats(filtered);
             renderAgentStats(filtered);
             renderCacheChart(filtered);
+            renderToolStats(filtered);
             renderRequestTable(filtered);
         }
 
@@ -938,7 +940,7 @@
             }
 
             const cacheHitRate = (totalInput + totalCacheRead) > 0
-                ? Math.round(totalCacheRead / (totalInput + totalCacheRead) * 100)
+                ? parseFloat((totalCacheRead / (totalInput + totalCacheRead) * 100).toFixed(1))
                 : 0;
 
             elements.statsGrid.innerHTML = `
@@ -994,7 +996,7 @@
 
             for (const [agent, stats] of Object.entries(agentStats)) {
                 const cacheRate = (stats.totalInput + stats.totalCacheRead) > 0
-                    ? Math.round(stats.totalCacheRead / (stats.totalInput + stats.totalCacheRead) * 100)
+                    ? parseFloat((stats.totalCacheRead / (stats.totalInput + stats.totalCacheRead) * 100).toFixed(1))
                     : 0;
 
                 html += `
@@ -1036,7 +1038,7 @@
                 const cacheRead = usage.cache_read_input_tokens || 0;
                 return {
                     index: idx + 1,
-                    rate: (input + cacheRead) > 0 ? Math.round(cacheRead / (input + cacheRead) * 100) : 0,
+                    rate: (input + cacheRead) > 0 ? parseFloat((cacheRead / (input + cacheRead) * 100).toFixed(1)) : 0,
                     agent: r.agent,
                 };
             });
@@ -1181,6 +1183,114 @@
             }, 1200);
         }
 
+        // 工具耗时统计表格排序状态
+        let toolStatsSortKey = 'calls';
+        let toolStatsSortAsc = false;
+
+        // 渲染工具耗时统计
+        function renderToolStats(traces) {
+            const summaries = traces.filter(t => t.event === 'trace_tool_summary');
+            const container = document.getElementById('toolStatsTable');
+
+            if (summaries.length === 0) {
+                container.innerHTML = '';
+                return;
+            }
+
+            // 按 tool name 聚合
+            const toolMap = {};
+            for (const s of summaries) {
+                for (const tool of (s.data?.tools || [])) {
+                    const name = tool.name || 'unknown';
+                    if (!toolMap[name]) {
+                        toolMap[name] = { durations: [], errors: 0, total: 0 };
+                    }
+                    toolMap[name].durations.push(tool.duration_ms || 0);
+                    toolMap[name].total++;
+                    if (tool.status && tool.status !== 'ok') {
+                        toolMap[name].errors++;
+                    }
+                }
+            }
+
+            // 计算百分位
+            function percentile(sorted, p) {
+                if (sorted.length === 0) return 0;
+                const idx = Math.ceil(p / 100 * sorted.length) - 1;
+                return sorted[Math.max(0, idx)];
+            }
+
+            const rows = Object.entries(toolMap).map(([name, data]) => {
+                const sorted = [...data.durations].sort((a, b) => a - b);
+                const sum = sorted.reduce((a, b) => a + b, 0);
+                return {
+                    name,
+                    calls: data.total,
+                    avg: Math.round(sum / sorted.length),
+                    p50: percentile(sorted, 50),
+                    p95: percentile(sorted, 95),
+                    p99: percentile(sorted, 99),
+                    max: sorted[sorted.length - 1],
+                    errorPct: data.total > 0 ? parseFloat((data.errors / data.total * 100).toFixed(1)) : 0,
+                };
+            });
+
+            // 排序
+            rows.sort((a, b) => {
+                const va = a[toolStatsSortKey], vb = b[toolStatsSortKey];
+                const cmp = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+                return toolStatsSortAsc ? cmp : -cmp;
+            });
+
+            function sortIcon(key) {
+                if (toolStatsSortKey !== key) return '';
+                return toolStatsSortAsc ? ' ▲' : ' ▼';
+            }
+
+            function th(key, label) {
+                return `<th style="cursor:pointer;" onclick="sortToolStats('${key}')">${label}${sortIcon(key)}</th>`;
+            }
+
+            let html = `<h3 style="margin:16px 0 8px; color:#e94560;">🔧 工具耗时统计</h3>`;
+            html += '<table><tr>';
+            html += th('name', 'Tool');
+            html += th('calls', 'Calls');
+            html += th('avg', 'Avg(ms)');
+            html += th('p50', 'P50(ms)');
+            html += th('p95', 'P95(ms)');
+            html += th('p99', 'P99(ms)');
+            html += th('max', 'Max(ms)');
+            html += th('errorPct', 'Error%');
+            html += '</tr>';
+
+            for (const r of rows) {
+                const errorClass = r.errorPct > 0 ? ' style="color:#e94560;"' : '';
+                html += `<tr>
+                    <td>${escapeHtml(r.name)}</td>
+                    <td>${r.calls}</td>
+                    <td>${r.avg}</td>
+                    <td>${r.p50}</td>
+                    <td>${r.p95}</td>
+                    <td>${r.p99}</td>
+                    <td>${r.max}</td>
+                    <td${errorClass}>${r.errorPct}%</td>
+                </tr>`;
+            }
+
+            html += '</table>';
+            container.innerHTML = html;
+        }
+
+        function sortToolStats(key) {
+            if (toolStatsSortKey === key) {
+                toolStatsSortAsc = !toolStatsSortAsc;
+            } else {
+                toolStatsSortKey = key;
+                toolStatsSortAsc = key === 'name';
+            }
+            renderToolStats(getFilteredTraces());
+        }
+
         // 渲染请求表格
         function renderRequestTable(traces) {
             const requests = traces.filter(t => t.event === 'trace_request');
@@ -1230,7 +1340,7 @@
                 const prevTotal = prevTotalByAgentSession[agentSessionKey];
                 const newInput = prevTotal != null ? totalInput - prevTotal : totalInput;
                 const cacheRate = totalInput > 0
-                    ? Math.round(cacheRead / totalInput * 100)
+                    ? parseFloat((cacheRead / totalInput * 100).toFixed(1))
                     : 0;
 
                 // 判断缓存未命中和新增输入的差距是否超过20%，且新增输入 >= 500
