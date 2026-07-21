@@ -92,13 +92,6 @@ _missing_env = []
 _optional_env = []
 if not os.getenv("ANTHROPIC_API_KEY"):
     _missing_env.append("ANTHROPIC_API_KEY（必需，用于调用 Claude API）")
-if not os.getenv("MODEL_ID"):
-    _has_models_json = (Path.cwd() / "config" / "models.json").exists()
-    if not _has_models_json:
-        _pkg_dir = Path(__file__).resolve().parent
-        _has_models_json = (_pkg_dir / "config" / "models.json").exists()
-    if not _has_models_json:
-        _missing_env.append("MODEL_ID（必需，用于指定模型；或在 config/models.json 中配置）")
 if not os.getenv("NEO4J_URI"):
     _optional_env.append("NEO4J_URI（图谱功能需要）")
 if not os.getenv("NEO4J_PASSWORD"):
@@ -115,7 +108,6 @@ if _missing_env:
     print("\n请通过以下任一方式配置：")
     print("  1. 在当前目录创建 .env 文件：")
     print("     ANTHROPIC_API_KEY=sk-xxx")
-    print("     MODEL_ID=claude-sonnet-4-20250514")
     print("     ANTHROPIC_BASE_URL=https://api.anthropic.com  # 可选，代理/自定义端点")
     print("  2. 设置系统环境变量（export / setx）")
     print()
@@ -138,6 +130,10 @@ try:
     MODEL_RUNTIME = ModelRuntime(WORKDIR, env_model_id=os.getenv("MODEL_ID"))
 except ModelConfigError as exc:
     raise SystemExit(f"Model configuration error: {exc}") from exc
+
+if not MODEL_RUNTIME.has_model():
+    print("⚠️  未配置模型。请运行 /model setup 从 API 获取可用模型并选择。")
+    print()
 MODEL = MODEL_RUNTIME.active_model_id()
 
 TEAM_DIR = WORKDIR / ".team"
@@ -5823,12 +5819,57 @@ def agent_loop(messages: list, turn_query: str = ""):
 
 
 def _handle_repl_root_commands(cmd: str, query: str, history: list):
+    global MODEL
     if cmd == "/":
         output = render_repl_command_help()
         safe_print_text(output)
         log_event("repl_command", "repl", {"command": "/", "output": output})
         return "continue"
     if cmd.startswith("/model"):
+        # /model setup — interactive model configuration from API
+        if cmd.strip() == "/model setup":
+            base_url = os.getenv("ANTHROPIC_BASE_URL", "")
+            api_key = os.getenv("ANTHROPIC_API_KEY", "")
+            if not base_url or not api_key:
+                safe_print_text("❌ 需要设置 ANTHROPIC_BASE_URL 和 ANTHROPIC_API_KEY 环境变量。")
+                return "continue"
+
+            safe_print_text("正在从 API 获取可用模型列表...")
+            result = ModelRuntime.fetch_models_from_api(base_url, api_key)
+            if isinstance(result, str):
+                safe_print_text(f"❌ {result}")
+                return "continue"
+
+            model_ids = result
+            safe_print_text(f"\n可用模型（共 {len(model_ids)} 个）：")
+            for i, mid in enumerate(model_ids, 1):
+                safe_print_text(f"  {i}. {mid}")
+
+            try:
+                choice = input("\n请输入模型编号（或直接输入模型 ID）: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                safe_print_text("\n已取消。")
+                return "continue"
+
+            if not choice:
+                safe_print_text("已取消。")
+                return "continue"
+
+            if choice.isdigit():
+                idx = int(choice)
+                if idx < 1 or idx > len(model_ids):
+                    safe_print_text(f"❌ 无效编号，请输入 1-{len(model_ids)}。")
+                    return "continue"
+                selected = model_ids[idx - 1]
+            else:
+                selected = choice
+
+            msg = MODEL_RUNTIME.save_model_from_setup(selected)
+            MODEL = MODEL_RUNTIME.active_model_id()
+            safe_print_text(msg)
+            log_event("repl_command", "repl", {"command": cmd, "selected_model": selected})
+            return "continue"
+
         ok, output = execute_model_command(MODEL_RUNTIME, cmd)
         safe_print_text(output)
         log_event(
@@ -6508,6 +6549,9 @@ def main():
                 if command_action == "break":
                     break
                 if command_action == "continue":
+                    continue
+                if not MODEL_RUNTIME.has_model():
+                    safe_print_text("⚠️  尚未配置模型，请先运行 /model setup 选择模型。")
                     continue
                 _sync_openviking_message("user", query)
                 history_len_before = len(history)
