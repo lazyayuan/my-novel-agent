@@ -85,12 +85,44 @@ from my_novel_agent.teammate_policy import fixed_teammate_tool_names
 from my_novel_agent.teammate_policy import is_fixed_teammate
 from my_novel_agent.teammate_policy import lead_tool_names
 
-load_dotenv(override=True)
+WORKDIR = Path.cwd()
+PKG_DIR = Path(__file__).resolve().parent
+
+# --- 环境变量加载 ---
+# 1. 尝试从 workdir 和包目录加载 .env
+_dotenv_loaded = False
+for _dotenv_dir in [WORKDIR, PKG_DIR]:
+    if _dotenv_dir and (_dotenv_dir / ".env").exists():
+        load_dotenv(_dotenv_dir / ".env", override=True)
+        _dotenv_loaded = True
+        break
+if not _dotenv_loaded:
+    load_dotenv(override=True)  # 默认行为兜底
+
+# 2. 检测关键环境变量
+_missing_env = []
+if not os.getenv("ANTHROPIC_API_KEY"):
+    _missing_env.append("ANTHROPIC_API_KEY")
+if not os.getenv("NEO4J_URI"):
+    _missing_env.append("NEO4J_URI（可选，但图谱功能需要）")
+if not os.getenv("NEO4J_PASSWORD"):
+    _missing_env.append("NEO4J_PASSWORD（可选，但图谱功能需要）")
+
+if _missing_env and not _dotenv_loaded:
+    print("\n⚠️  未检测到 .env 文件，以下环境变量未设置：")
+    for var in _missing_env:
+        print(f"  - {var}")
+    print("\n请通过以下任一方式配置：")
+    print("  1. 在当前目录创建 .env 文件：")
+    print("     ANTHROPIC_API_KEY=sk-xxx")
+    print("     NEO4J_URI=bolt://localhost:7687")
+    print("     NEO4J_PASSWORD=your_password")
+    print("  2. 设置系统环境变量（export / setx）")
+    print()
+
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
-WORKDIR = Path.cwd()
-PKG_DIR = Path(__file__).resolve().parent
 PERMISSIONS_CONFIG = load_permissions(WORKDIR, package_dir=PKG_DIR)
 
 _READ_DENY_DEFAULT = "没有权限读取该文件"
