@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Python 3.9+ 多 agent 小说写作系统，基于 Anthropic API (Claude) 驱动。REPL 交互，lead agent 协调固定队友（plan_agent / writer_agent / graph_agent）和子代理，Neo4j 图谱存储故事知识，三账本（desire/cost/info_gap）追踪叙事要素，章节终稿闸门确保数据一致性。
 
-主入口 `s_full.py`（必须在仓库根目录运行）。`src/` 目录未启用，所有实现在根目录。
+所有代码在 `src/my_novel_agent/` 下，支持 `pip install` 安装。启动后自动将当前目录作为工作目录，存放小说产物（chapters/、ledgers/、characters/、planning/）。config/ 和 prompts/ 作为包内资源，支持 workdir 覆盖。
 
 ## 快速启动
 
@@ -18,7 +18,8 @@ Python 3.9+ 多 agent 小说写作系统，基于 Anthropic API (Claude) 驱动�
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e .
-python s_full.py
+novel-agent
+# 或: python -m my_novel_agent
 ```
 
 ## 测试
@@ -83,7 +84,7 @@ grep "agent_shutdown" .logs/20260627/*.jsonl
 ### 启用 Trace
 
 ```powershell
-$env:NOVEL_AGENT_TRACE='1'; python s_full.py
+$env:NOVEL_AGENT_TRACE='1'; novel-agent
 ```
 
 Trace 数据保存在 `.traces/` 目录，格式与 `.logs/` 类似。
@@ -109,38 +110,47 @@ python -m unittest tests.test_trace_logging -v
 ## 架构
 
 ```
-s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、运行时接线)
-  ├── 领域模块
-  │     novel_ledgers.py       三账本（desire/cost/info_gap），Markdown+YAML front matter
-  │     novel_outlines.py      大纲路径规范化、ID 校验（CH-###/VOL-###）
-  │     character_cards.py     角色卡 CRUD，审阅式更新（old_content/new_content 局部替换）
-  │     novel_graph.py         Neo4j 图谱 schema、受控 upsert、old/new 冲突检测
-  │     story_time.py          小说内时间运算（日期偏移/比较/算术）
-  │     chapter_finalization.py 章节终稿闸门（引用校验→分域草案→按序落盘）
-  │     graph_seed.py          CH-001 图谱种子数据
-  │     graph_dryrun.py        图谱操作试执行（显式事务回滚）
-  │     permissions.py        统一权限模型（读/写 allow/deny，global+角色）
-  ├── 运行时
-  │     model_runtime.py       模型注册表、context window 追踪
-  │     prompt_runtime.py      Markdown prompt 装配（prompts/agents/ + prompts/sections/）
-  │     mcp_runtime.py         MCP server 子进程管理
-  │     hook_runtime.py        Shell hook（PreToolUse/PostToolUse/SessionStart）
-  │     runtime_logging.py     JSONL 结构化日志
-  │     trace_logging.py       追踪日志（完整请求 payload，用于缓存分析）
-  │     context_compaction.py  上下文窗口压缩
-  │     teammate_policy.py     lead/队友工具边界与写路径限制
-  │     openviking_memory.py   可选会话记忆（语义搜索）
-  │     session_store.py       会话状态持久化
-  │     novel_workspace.py     工作区管理
-  ├── 终稿审阅
-  │     finalization_http_proxy.py  本地 HTTP 代理（viewer 落盘 graph/ledger/card）
-  │     finalization_trial.py  试落盘（隔离临时区真实 apply + file_diff 报告）
-  │     finalization_viewer.html    浏览器审阅 UI（逐条 apply/skip + loading 动画）
-  │     trace_viewer.html           追踪可视化
-  │     log_viewer.html             日志可视化
-  └── REPL
-        repl_commands.py       斜杠命令定义
-        repl_input.py          prompt_toolkit 输入（自动补全）
+src/my_novel_agent/
+├── s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、运行时接线)
+├── cli.py               入口点（novel-agent 命令 / python -m my_novel_agent）
+├── __main__.py          python -m 支持
+├── 领域模块
+│     novel_ledgers.py       三账本（desire/cost/info_gap），Markdown+YAML front matter
+│     novel_outlines.py      大纲路径规范化、ID 校验（CH-###/VOL-###）
+│     character_cards.py     角色卡 CRUD，审阅式更新（old_content/new_content 局部替换）
+│     novel_graph.py         Neo4j 图谱 schema、受控 upsert、old/new 冲突检测
+│     story_time.py          小说内时间运算（日期偏移/比较/算术）
+│     chapter_finalization.py 章节终稿闸门（引用校验→分域草案→按序落盘）
+│     graph_dryrun.py        图谱操作试执行（显式事务回滚）
+│     permissions.py        统一权限模型（读/写 allow/deny，global+角色）
+├── 运行时
+│     model_runtime.py       模型注册表、context window 追踪
+│     prompt_runtime.py      Markdown prompt 装配（prompts/agents/ + prompts/sections/）
+│     mcp_runtime.py         MCP server 子进程管理
+│     hook_runtime.py        Shell hook（PreToolUse/PostToolUse/SessionStart）
+│     runtime_logging.py     JSONL 结构化日志
+│     trace_logging.py       追踪日志（完整请求 payload，用于缓存分析）
+│     context_compaction.py  上下文窗口压缩
+│     teammate_policy.py     lead/队友工具边界与写路径限制
+│     openviking_memory.py   可选会话记忆（语义搜索）
+│     session_store.py       会话状态持久化
+│     novel_workspace.py     工作区管理
+│     checkpoint_manager.py  检查点管理
+├── 终稿审阅
+│     finalization_http_proxy.py  本地 HTTP 代理（viewer 落盘 graph/ledger/card）
+│     finalization_trial.py  试落盘（隔离临时区真实 apply + file_diff 报告）
+│     finalization_viewer.html    浏览器审阅 UI（逐条 apply/skip + loading 动画）
+│     trace_viewer.html           追踪可视化
+│     log_viewer.html             日志可视化
+├── REPL
+│     repl_commands.py       斜杠命令定义
+│     repl_input.py          prompt_toolkit 输入（自动补全）
+├── config/                  权限配置、模型配置（包内默认，workdir 可覆盖）
+├── prompts/                 Markdown prompt 模板（包内默认，workdir 可覆盖）
+├── eval/                    评估子包
+│     run.py, judge.py, scorers.py, trace.py, isolation.py, baseline_capture.py
+└── mcp_server/              MCP 服务器
+      novel_hotspots_server.py  热点数据抓取
 ```
 
 ## 核心不变量
