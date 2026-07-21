@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from checkpoint_manager import CheckpointManager
+from my_novel_agent.checkpoint_manager import CheckpointManager
 
 
 class CheckpointCreateCommandTests(unittest.TestCase):

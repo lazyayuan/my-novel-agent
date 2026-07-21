@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from novel_graph import NODE_KINDS, NovelGraphStore
+from my_novel_agent.novel_graph import NODE_KINDS, NovelGraphStore
 
 LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
 

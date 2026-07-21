@@ -4,10 +4,10 @@ from pathlib import Path
 from prompt_toolkit.completion import Completion
 from prompt_toolkit.document import Document
 
-from repl_commands import REPL_COMMANDS
-from repl_input import SlashCommandCompleter
-from repl_input import accept_selected_completion_or_submit
-from repl_input import create_repl_prompt
+from my_novel_agent.repl_commands import REPL_COMMANDS
+from my_novel_agent.repl_input import SlashCommandCompleter
+from my_novel_agent.repl_input import accept_selected_completion_or_submit
+from my_novel_agent.repl_input import create_repl_prompt
 
 
 class ReplInputTests(unittest.TestCase):

@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from permissions import load_permissions
-from finalization_trial import trial_apply, format_trial_report, _TRIAL_TARGETS
+from my_novel_agent.permissions import load_permissions
+from my_novel_agent.finalization_trial import trial_apply, format_trial_report, _TRIAL_TARGETS
 
 
 def _simulate_write_file_for_member(

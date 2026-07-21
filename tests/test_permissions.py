@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from permissions import (
+from my_novel_agent.permissions import (
     _match_prefix, _match_glob, _match_exact, _classify_and_match,
     PermissionConfigError,
     PermissionDimensions,

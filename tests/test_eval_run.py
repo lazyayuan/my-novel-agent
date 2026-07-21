@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from eval_run import compose_score, RunArtifact, DEFAULT_THRESHOLDS, run_case
+from my_novel_agent.eval.run import compose_score, RunArtifact, DEFAULT_THRESHOLDS, run_case
 
 
 class TestComposeScore(unittest.TestCase):

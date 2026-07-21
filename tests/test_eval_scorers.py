@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_scorers import ArtifactScorer, ArtifactReport, MetricDeltaScorer, MetricDeltaReport
-from eval_trace import TraceSession, TraceRequest, TraceResponse
+from my_novel_agent.eval.scorers import ArtifactScorer, ArtifactReport, MetricDeltaScorer, MetricDeltaReport
+from my_novel_agent.eval.trace import TraceSession, TraceRequest, TraceResponse
 
 
 _DEFAULT_CHECKS = [
@@ -146,7 +146,7 @@ class TestArtifactScorer(unittest.TestCase):
             self.assertTrue(r.complete)
 
 
-from eval_scorers import MetricDeltaScorer, MetricDeltaReport
+from my_novel_agent.eval.scorers import MetricDeltaScorer, MetricDeltaReport
 
 
 def _session_metric(requests):

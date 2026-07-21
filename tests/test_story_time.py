@@ -1,9 +1,9 @@
 import unittest
 
-from story_time import calculate
-from story_time import compare_story_time
-from story_time import shift_story_date
-from story_time import validate_timeline_order
+from my_novel_agent.story_time import calculate
+from my_novel_agent.story_time import compare_story_time
+from my_novel_agent.story_time import shift_story_date
+from my_novel_agent.story_time import validate_timeline_order
 
 
 class StoryTimeTests(unittest.TestCase):

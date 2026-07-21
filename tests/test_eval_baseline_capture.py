@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_baseline_capture import capture_baseline, _load_session_from_transcript, _infer_session_id
+from my_novel_agent.eval.baseline_capture import capture_baseline, _load_session_from_transcript, _infer_session_id
 
 
 def _write_transcript(path: Path, session_id: str):

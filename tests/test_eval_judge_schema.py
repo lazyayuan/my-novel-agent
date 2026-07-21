@@ -1,6 +1,6 @@
 import unittest
 
-from eval_judge import parse_judge_output, JudgeResult, JudgeSchemaError, judge_run, parse_rubric_by_agent, _split_content
+from my_novel_agent.eval.judge import parse_judge_output, JudgeResult, JudgeSchemaError, judge_run, parse_rubric_by_agent, _split_content
 
 
 class TestJudgeSchema(unittest.TestCase):

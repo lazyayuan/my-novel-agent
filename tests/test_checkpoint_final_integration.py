@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
-from checkpoint_manager import CheckpointManager
+from my_novel_agent.checkpoint_manager import CheckpointManager
 
 
 class CheckpointCompleteWorkflowTests(unittest.TestCase):

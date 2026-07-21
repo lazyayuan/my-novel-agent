@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from model_runtime import ModelConfigError
-from model_runtime import ModelRuntime
+from my_novel_agent.model_runtime import ModelConfigError
+from my_novel_agent.model_runtime import ModelRuntime
 
 
 class ModelRuntimeTests(unittest.TestCase):

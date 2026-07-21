@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from file_lock import FileLockManager, get_file_lock_manager
+from my_novel_agent.file_lock import FileLockManager, get_file_lock_manager
 
 
 def test_file_lock_path_normalization():

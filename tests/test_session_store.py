@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from session_store import SessionStore
+from my_novel_agent.session_store import SessionStore
 
 
 class TestSessionStoreCreate(unittest.TestCase):

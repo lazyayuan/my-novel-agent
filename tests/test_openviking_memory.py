@@ -1,6 +1,6 @@
 import unittest
 
-from openviking_memory import OpenVikingMemoryRuntime
+from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
 
 
 class _FakeContext:

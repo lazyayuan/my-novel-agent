@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-from context_compaction import rule_compact_messages, _MIN_COMPRESSION_RATIO
+from my_novel_agent.context_compaction import rule_compact_messages, _MIN_COMPRESSION_RATIO
 
 COMPACT_JSON = Path(__file__).resolve().parent.parent / "request_raw_json_for_compact.json"
 

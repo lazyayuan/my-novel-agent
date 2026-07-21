@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 from unittest import mock
 
-from openviking_memory import OpenVikingMemoryRuntime
+from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
 
 
 LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"

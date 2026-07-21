@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hook_runtime import HookManager
+from my_novel_agent.hook_runtime import HookManager
 
 
 class HookRuntimeTests(unittest.TestCase):

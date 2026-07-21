@@ -1,10 +1,10 @@
 import unittest
 
-from teammate_policy import can_auto_claim_task
-from teammate_policy import can_claim_task
-from teammate_policy import can_update_task
-from teammate_policy import fixed_teammate_tool_names
-from teammate_policy import lead_tool_names
+from my_novel_agent.teammate_policy import can_auto_claim_task
+from my_novel_agent.teammate_policy import can_claim_task
+from my_novel_agent.teammate_policy import can_update_task
+from my_novel_agent.teammate_policy import fixed_teammate_tool_names
+from my_novel_agent.teammate_policy import lead_tool_names
 
 
 class TeammatePolicyTests(unittest.TestCase):

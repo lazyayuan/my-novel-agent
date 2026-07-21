@@ -1,6 +1,6 @@
 import unittest
 
-from model_runtime import ContextUsageTracker
+from my_novel_agent.model_runtime import ContextUsageTracker
 
 
 class ContextUsageTrackerTests(unittest.TestCase):
