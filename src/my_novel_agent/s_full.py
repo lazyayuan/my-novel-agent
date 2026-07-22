@@ -108,7 +108,7 @@ if not os.getenv("NEO4J_PASSWORD"):
     _optional_env.append("NEO4J_PASSWORD（图谱功能需要）")
 
 if _missing_env:
-    print("\n⚠️  以下必需环境变量未设置：")
+    print("\n[!] 以下必需环境变量未设置：")
     for var in _missing_env:
         print(f"  - {var}")
     if _optional_env:
@@ -133,16 +133,16 @@ _ENV_STATUS = [
     ("NEO4J_PASSWORD",        bool(os.getenv("NEO4J_PASSWORD")),         "Neo4j 密码"),
     ("GRAPH_AGENT_DIRECT_APPLY", os.getenv("GRAPH_AGENT_DIRECT_APPLY", ""), "图谱直写"),
 ]
-print("📋 环境变量状态：")
+print("[env] 环境变量状态：")
 for _key, _val, _label in _ENV_STATUS:
     if isinstance(_val, bool):
-        _icon = "✅" if _val else "❌"
+        _icon = "[OK]" if _val else "[--]"
         _display = ""
     elif _val:
-        _icon = "✅"
+        _icon = "[OK]"
         _display = f" {_val}" if _key not in ("NEO4J_PASSWORD", "ANTHROPIC_API_KEY") else ""
     else:
-        _icon = "❌"
+        _icon = "[--]"
         _display = " 未设置"
     print(f"  {_icon} {_label}{_display}")
 print()
@@ -169,7 +169,7 @@ except ModelConfigError as exc:
     raise SystemExit(f"Model configuration error: {exc}") from exc
 
 if not MODEL_RUNTIME.has_model():
-    print("⚠️  未配置模型。请运行 /setup 从 API 获取可用模型并选择。")
+    print("[!] 未配置模型。请运行 /setup 从 API 获取可用模型并选择。")
     print()
 MODEL = MODEL_RUNTIME.active_model_id()
 
@@ -630,7 +630,7 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                     elif event.type == "content_block_delta":
                         if getattr(event.delta, "type", None) == "thinking_delta":
                             if not _thinking_header_printed:
-                                _stream_print("  [thinking] 💭 ")
+                                _stream_print("  [thinking] [think] ")
                                 _thinking_header_printed = True
                             # 思考内容统一缩进 2 格
                             _indented = event.delta.thinking.replace("\n", "\n  ")
@@ -5902,14 +5902,14 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         if not base_url:
             base_url = _ask("ANTHROPIC_BASE_URL（如 https://api.anthropic.com）")
             if not base_url:
-                safe_print_text("❌ ANTHROPIC_BASE_URL 是必需的，已取消。")
+                safe_print_text("[x] ANTHROPIC_BASE_URL 是必需的，已取消。")
                 return "continue"
         else:
             safe_print_text(f"  ANTHROPIC_BASE_URL: {base_url}")
         if not api_key:
             api_key = _ask("ANTHROPIC_API_KEY")
             if not api_key:
-                safe_print_text("❌ ANTHROPIC_API_KEY 是必需的，已取消。")
+                safe_print_text("[x] ANTHROPIC_API_KEY 是必需的，已取消。")
                 return "continue"
         else:
             safe_print_text(f"  ANTHROPIC_API_KEY: {'*' * 8}...{api_key[-4:]}")
@@ -5919,7 +5919,7 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         safe_print_text("正在从 API 获取可用模型列表...")
         result = ModelRuntime.fetch_models_from_api(base_url, api_key)
         if isinstance(result, str):
-            safe_print_text(f"❌ {result}")
+            safe_print_text(f"[x] {result}")
             return "continue"
         model_ids = result
         safe_print_text(f"\n可用模型（共 {len(model_ids)} 个）：")
@@ -5936,7 +5936,7 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         if choice.isdigit():
             idx = int(choice)
             if idx < 1 or idx > len(model_ids):
-                safe_print_text(f"❌ 无效编号，请输入 1-{len(model_ids)}。")
+                safe_print_text(f"[x] 无效编号，请输入 1-{len(model_ids)}。")
                 return "continue"
             selected_model = model_ids[idx - 1]
         else:
@@ -5972,7 +5972,7 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         _env_save(env_updates)
         msg = MODEL_RUNTIME.save_model_from_setup(selected_model)
         MODEL = MODEL_RUNTIME.active_model_id()
-        safe_print_text(f"\n✅ 配置已保存到 {env_path}")
+        safe_print_text(f"\n[v] 配置已保存到 {env_path}")
         safe_print_text(msg)
         safe_print_text("\n\U0001f4a1 提示：重启 novel-agent 以使所有配置生效。")
         log_event("repl_command", "repl", {"command": "/setup", "model": selected_model, "neo4j": do_neo4j})
@@ -6547,11 +6547,11 @@ def main():
     # ── 启动时探测 Neo4j 连接 ──
     graph_status = _check_graph_connectivity()
     if graph_status["ok"]:
-        safe_print_text("\033[32m[graph] Neo4j 图谱连接正常 ✓\033[0m")
+        safe_print_text("[graph] Neo4j 图谱连接正常")
         log_event("graph_connectivity_check", "startup", {"ok": True})
     else:
         safe_print_text(
-            f"\033[33m[graph] ⚠ Neo4j 图谱连接失败: {graph_status.get('error', '未知错误')}\033[0m\n"
+            f"[graph] Neo4j 图谱连接失败: {graph_status.get('error', '未知错误')}\n"
             "  图谱相关功能（update_graph / graph_read_cypher / 章节终稿落盘）将不可用。\n"
             "  请检查 NEO4J_URI / NEO4J_PASSWORD 环境变量或确认 Neo4j 服务已启动。\n"
         )
@@ -6660,7 +6660,7 @@ def main():
                 if command_action == "continue":
                     continue
                 if not MODEL_RUNTIME.has_model():
-                    safe_print_text("⚠️  尚未配置模型，请先运行 /setup 选择模型。")
+                    safe_print_text("[!] 尚未配置模型，请先运行 /setup 选择模型。")
                     continue
                 _sync_openviking_message("user", query)
                 history_len_before = len(history)
