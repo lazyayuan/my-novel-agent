@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
-from novel_ledgers import (
+from my_novel_agent.novel_ledgers import (
     _check_ledger_conflict,
     locate_ledger,
     parse_chapter_id,
@@ -17,7 +17,7 @@ from novel_ledgers import (
     validate_add_action,
     validate_non_add_action,
 )
-from character_cards import (
+from my_novel_agent.character_cards import (
     _validate_content,
     cards_root,
     parse_character_id,
@@ -176,10 +176,10 @@ def trial_apply(
 
         # Phase 4: real apply
         if domain == "ledger":
-            from novel_ledgers import update_ledgers
+            from my_novel_agent.novel_ledgers import update_ledgers
             result = update_ledgers(tmp_ledgers, chapter_id, actions)
         else:
-            from character_cards import update_character_cards
+            from my_novel_agent.character_cards import update_character_cards
             result = update_character_cards(tmp, chapter_id, actions)
 
         # Phase 5: file_diff (what apply would change in real workspace)

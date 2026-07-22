@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
-from eval_trace import aggregate_metrics
+from my_novel_agent.eval.trace import aggregate_metrics
 
 
 _CH_ID_PATTERN = re.compile(r"CH-\d{3}")

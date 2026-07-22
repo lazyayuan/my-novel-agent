@@ -2,10 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from novel_ledgers import get_ledger_brief
-from novel_ledgers import locate_ledger
-from novel_ledgers import update_ledgers
-from novel_ledgers import validate_ledger_updates
+from my_novel_agent.novel_ledgers import get_ledger_brief
+from my_novel_agent.novel_ledgers import locate_ledger
+from my_novel_agent.novel_ledgers import update_ledgers
+from my_novel_agent.novel_ledgers import validate_ledger_updates
 
 
 class NovelLedgerTests(unittest.TestCase):

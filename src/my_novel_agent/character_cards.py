@@ -7,8 +7,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from novel_ledgers import parse_chapter_id
-from edit_tool import replace as edit_replace
+from my_novel_agent.novel_ledgers import parse_chapter_id
+from my_novel_agent.edit_tool import replace as edit_replace
 
 
 CHARACTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")

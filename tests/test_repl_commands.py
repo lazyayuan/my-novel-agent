@@ -1,8 +1,8 @@
 import unittest
 from pathlib import Path
 
-from repl_commands import REPL_COMMANDS
-from repl_commands import render_repl_command_help
+from my_novel_agent.repl_commands import REPL_COMMANDS
+from my_novel_agent.repl_commands import render_repl_command_help
 
 
 class ReplCommandHelpTests(unittest.TestCase):

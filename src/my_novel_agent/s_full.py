@@ -20,103 +20,132 @@ from queue import Empty, Queue
 _CST = timezone(timedelta(hours=8))
 
 from anthropic import Anthropic, BadRequestError
-from character_cards import get_character_cards as build_character_cards
-from character_cards import resolve_character_ids as build_character_id_resolution
-from character_cards import update_character_cards as apply_character_card_updates
-from character_cards import validate_character_card_updates as preview_character_card_updates
-from chapter_finalization import ChapterFinalizationError
-from chapter_finalization import ChapterFinalizationManager
-from context_compaction import CompactionDecision
-from context_compaction import decide_compaction_from_estimate
-from context_compaction import extract_summary_text
-from context_compaction import rule_compact_messages
-from context_compaction import shrink_summary_delta
-from context_compaction import split_messages_for_summary
+from my_novel_agent.character_cards import get_character_cards as build_character_cards
+from my_novel_agent.character_cards import resolve_character_ids as build_character_id_resolution
+from my_novel_agent.character_cards import update_character_cards as apply_character_card_updates
+from my_novel_agent.character_cards import validate_character_card_updates as preview_character_card_updates
+from my_novel_agent.chapter_finalization import ChapterFinalizationError
+from my_novel_agent.chapter_finalization import ChapterFinalizationManager
+from my_novel_agent.context_compaction import CompactionDecision
+from my_novel_agent.context_compaction import decide_compaction_from_estimate
+from my_novel_agent.context_compaction import extract_summary_text
+from my_novel_agent.context_compaction import rule_compact_messages
+from my_novel_agent.context_compaction import shrink_summary_delta
+from my_novel_agent.context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
-from permissions import check_permission, load_permissions
+from my_novel_agent.permissions import check_permission, load_permissions
 
-from hook_runtime import HookManager
-from finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
-from novel_ledgers import get_ledger_brief as build_ledger_brief
-from novel_ledgers import parse_chapter_id
-from novel_ledgers import update_ledgers as apply_ledger_updates
-from novel_graph import GraphConfig
-from novel_graph import NovelGraphStore
-from novel_graph import build_graph_contract
-from graph_dryrun import dryrun_graph_actions
-from checkpoint_manager import CheckpointManager
-from model_runtime import execute_model_command
-from model_runtime import ContextUsageTracker
-from model_runtime import ModelConfigError
-from model_runtime import ModelRuntime
-from mcp_runtime import MCPRuntime
-from openviking_memory import flatten_text_content
-from edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
-from file_lock import get_file_lock_manager
-from openviking_memory import OpenVikingMemoryRuntime
-from prompt_runtime import PromptRuntime
-from repl_commands import render_repl_command_help
-from repl_input import create_repl_prompt
-from repl_input import read_repl_input
-from repl_input import patch_stdout
+from my_novel_agent.hook_runtime import HookManager
+from my_novel_agent.finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
+from my_novel_agent.novel_ledgers import get_ledger_brief as build_ledger_brief
+from my_novel_agent.novel_ledgers import parse_chapter_id
+from my_novel_agent.novel_ledgers import update_ledgers as apply_ledger_updates
+from my_novel_agent.novel_graph import GraphConfig
+from my_novel_agent.novel_graph import NovelGraphStore
+from my_novel_agent.novel_graph import build_graph_contract
+from my_novel_agent.graph_dryrun import dryrun_graph_actions
+from my_novel_agent.checkpoint_manager import CheckpointManager
+from my_novel_agent.model_runtime import execute_model_command
+from my_novel_agent.model_runtime import ContextUsageTracker
+from my_novel_agent.model_runtime import ModelConfigError
+from my_novel_agent.model_runtime import ModelRuntime
+from my_novel_agent.mcp_runtime import MCPRuntime
+from my_novel_agent.openviking_memory import flatten_text_content
+from my_novel_agent.edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
+from my_novel_agent.file_lock import get_file_lock_manager
+from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
+from my_novel_agent.prompt_runtime import PromptRuntime
+from my_novel_agent.repl_commands import render_repl_command_help
+from my_novel_agent.repl_input import create_repl_prompt
+from my_novel_agent.repl_input import read_repl_input
+from my_novel_agent.repl_input import patch_stdout
 from prompt_toolkit import print_formatted_text
 from prompt_toolkit.formatted_text import ANSI
-from novel_workspace import apply_active_novel_graph_project
-from novel_workspace import NovelWorkspaceError
-from novel_workspace import NovelWorkspaceManager
-from runtime_logging import list_session_logs
-from session_store import SessionStore
-from runtime_logging import render_session_view
-from runtime_logging import RuntimeLogger
-from trace_logging import TraceLogger
-from story_time import calculate as story_calculate
-from story_time import compare_story_time as story_compare_story_time
-from story_time import shift_story_date as story_shift_story_date
-from story_time import validate_timeline_order as story_validate_timeline_order
-from teammate_policy import can_auto_claim_task
-from teammate_policy import can_claim_task
-from teammate_policy import can_update_task
+from my_novel_agent.novel_workspace import apply_active_novel_graph_project
+from my_novel_agent.novel_workspace import NovelWorkspaceError
+from my_novel_agent.novel_workspace import NovelWorkspaceManager
+from my_novel_agent.runtime_logging import list_session_logs
+from my_novel_agent.session_store import SessionStore
+from my_novel_agent.runtime_logging import render_session_view
+from my_novel_agent.runtime_logging import RuntimeLogger
+from my_novel_agent.trace_logging import TraceLogger
+from my_novel_agent.story_time import calculate as story_calculate
+from my_novel_agent.story_time import compare_story_time as story_compare_story_time
+from my_novel_agent.story_time import shift_story_date as story_shift_story_date
+from my_novel_agent.story_time import validate_timeline_order as story_validate_timeline_order
+from my_novel_agent.teammate_policy import can_auto_claim_task
+from my_novel_agent.teammate_policy import can_claim_task
+from my_novel_agent.teammate_policy import can_update_task
 
-from teammate_policy import fixed_teammate_names
-from teammate_policy import fixed_teammate_prompt
-from teammate_policy import fixed_teammate_role
-from teammate_policy import fixed_teammate_tool_names
+from my_novel_agent.teammate_policy import fixed_teammate_names
+from my_novel_agent.teammate_policy import fixed_teammate_prompt
+from my_novel_agent.teammate_policy import fixed_teammate_role
+from my_novel_agent.teammate_policy import fixed_teammate_tool_names
 
-from teammate_policy import is_fixed_teammate
-from teammate_policy import lead_tool_names
+from my_novel_agent.teammate_policy import is_fixed_teammate
+from my_novel_agent.teammate_policy import lead_tool_names
 
-load_dotenv(override=True)
+WORKDIR = Path.cwd()
+PKG_DIR = Path(__file__).resolve().parent
 
-# 检测关键环境变量
+# --- 环境变量加载 ---
+# 只从工作目录加载 .env（包内不含 .env，发布时不会有）
+_dotenv_path = WORKDIR / ".env"
+if _dotenv_path.exists():
+    load_dotenv(_dotenv_path, override=True)
+# 不设兜底：用户必须自己在工作目录创建 .env 或设置系统环境变量
+
+# 2. 检测关键环境变量
 _missing_env = []
 _optional_env = []
 if not os.getenv("ANTHROPIC_API_KEY"):
     _missing_env.append("ANTHROPIC_API_KEY（必需，用于调用 Claude API）")
+if not os.getenv("ANTHROPIC_BASE_URL"):
+    _missing_env.append("ANTHROPIC_BASE_URL（必需，API 端点地址）")
 if not os.getenv("NEO4J_URI"):
     _optional_env.append("NEO4J_URI（图谱功能需要）")
 if not os.getenv("NEO4J_PASSWORD"):
     _optional_env.append("NEO4J_PASSWORD（图谱功能需要）")
 
 if _missing_env:
-    print("\n⚠️  以下必需环境变量未设置：")
+    print("\n[!] 以下必需环境变量未设置：")
     for var in _missing_env:
         print(f"  - {var}")
     if _optional_env:
         print("\n以下可选变量也未设置（图谱功能将不可用）：")
         for var in _optional_env:
             print(f"  - {var}")
-    print("\n请通过以下任一方式配置：")
-    print("  1. 在当前目录创建 .env 文件：")
-    print("     ANTHROPIC_API_KEY=sk-xxx")
-    print("     ANTHROPIC_BASE_URL=https://api.anthropic.com  # 可选，代理/自定义端点")
-    print("  2. 设置系统环境变量（export / setx）")
+    print("\n请在当前目录创建 .env 文件，示例：")
+    print("  ANTHROPIC_API_KEY=sk-xxx")
+    print("  ANTHROPIC_BASE_URL=https://api.anthropic.com")
+    print("  NEO4J_URI=bolt://localhost:7687  # 可选，图谱功能需要")
+    print("  NEO4J_PASSWORD=your_password    # 可选，图谱功能需要")
+    raise SystemExit(1)
+
+# 环境变量状态一览
+_ENV_STATUS = [
+    ("ANTHROPIC_API_KEY",     bool(os.getenv("ANTHROPIC_API_KEY")),      "API 密钥"),
+    ("ANTHROPIC_BASE_URL",    os.getenv("ANTHROPIC_BASE_URL", ""),       "API 端点"),
+    ("NEO4J_URI",             os.getenv("NEO4J_URI", ""),                "Neo4j 地址"),
+    ("NEO4J_PASSWORD",        bool(os.getenv("NEO4J_PASSWORD")),         "Neo4j 密码"),
+]
+_env_lines = []
+for _key, _val, _label in _ENV_STATUS:
+    if isinstance(_val, bool):
+        if not _val:
+            _env_lines.append(f"  [--] {_label}")
+    elif not _val:
+        _env_lines.append(f"  [--] {_label} 未设置")
+if _env_lines:
+    print("[env] 以下配置缺失：")
+    for _line in _env_lines:
+        print(_line)
     print()
 
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
-WORKDIR = Path.cwd()
-PERMISSIONS_CONFIG = load_permissions(WORKDIR)
+PERMISSIONS_CONFIG = load_permissions(WORKDIR, package_dir=PKG_DIR)
 
 _READ_DENY_DEFAULT = "没有权限读取该文件"
 _WRITE_DENY_DEFAULT = "没有权限写入该文件"
@@ -127,14 +156,25 @@ ACTIVE_GRAPH_PROJECT_ID = apply_active_novel_graph_project(
 )
 client = Anthropic(base_url=os.getenv("ANTHROPIC_BASE_URL"))
 try:
-    MODEL_RUNTIME = ModelRuntime(WORKDIR, env_model_id=os.getenv("MODEL_ID"))
+    MODEL_RUNTIME = ModelRuntime(
+        WORKDIR,
+        env_model_id=os.getenv("MODEL_ID"),
+    )
 except ModelConfigError as exc:
     raise SystemExit(f"Model configuration error: {exc}") from exc
 
 if not MODEL_RUNTIME.has_model():
-    print("⚠️  未配置模型。请运行 /model setup 从 API 获取可用模型并选择。")
+    print("[!] 未配置模型。请运行 /setup 从 API 获取可用模型并选择。")
     print()
 MODEL = MODEL_RUNTIME.active_model_id()
+
+# 显示 Neo4j 图谱配置
+_neo4j_uri = os.getenv("NEO4J_URI", "")
+_graph_pid = ACTIVE_GRAPH_PROJECT_ID if ACTIVE_GRAPH_PROJECT_ID else ""
+if _neo4j_uri and _graph_pid:
+    print(f"[graph] {_graph_pid}")
+elif _neo4j_uri and not _graph_pid:
+    print("[graph] Neo4j 已连接，未配置 project_id（运行 /novel new 初始化）")
 
 TEAM_DIR = WORKDIR / ".team"
 INBOX_DIR = TEAM_DIR / "inbox"
@@ -435,14 +475,14 @@ def _strip_env_quotes(val: str) -> str:
 
 
 def _resolve_stream_enabled(agent: str) -> bool:
-    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认开启。"""
+    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认仅 lead 开启。"""
     per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
     if per_agent:
         return per_agent not in _STREAM_FALSE_VALUES
     global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
     if global_val:
         return global_val not in _STREAM_FALSE_VALUES
-    return True
+    return agent == "lead"
 
 
 # --- stream_messages_create 重试配置 ---
@@ -593,10 +633,11 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                     elif event.type == "content_block_delta":
                         if getattr(event.delta, "type", None) == "thinking_delta":
                             if not _thinking_header_printed:
-                                prefix = f"  [{agent}] " if agent else "  "
-                                _stream_print(f"{prefix}💭 ")
+                                _stream_print("  [thinking] [think] ")
                                 _thinking_header_printed = True
-                            _stream_print(event.delta.thinking)
+                            # 思考内容统一缩进 2 格
+                            _indented = event.delta.thinking.replace("\n", "\n  ")
+                            _stream_print(_indented)
                         elif getattr(event.delta, "type", None) == "text_delta":
                             if _in_thinking:
                                 _in_thinking = False
@@ -3072,7 +3113,7 @@ class TeammateManager:
         alive_txt = f" still_alive={','.join(still_alive)}" if still_alive else ""
         return f"Teammate restart complete.{shutdown_txt}{alive_txt} | {restarted}"
 
-    def restart_teammate(self, name: str) -> str:
+    def restart_teammate(self, name: str, *, start_in_idle: bool = True) -> str:
         member = self._find(name)
         if member is None:
             return f"Error: teammate '{name}' not found"
@@ -3099,7 +3140,7 @@ class TeammateManager:
         self._append_member_history(name, [restart_msg])
         self._restart_counts[name] = count + 1
         self._set_status(name, "working")
-        started = self._start_loop(name, role, prompt, start_in_idle=False, initial_messages=history)
+        started = self._start_loop(name, role, prompt, start_in_idle=start_in_idle, initial_messages=history)
         if not started:
             return f"Error: teammate '{name}' is currently running"
         return f"Restarted teammate '{name}' with preserved context ({len(history)} messages, restart #{count + 1})"
@@ -3574,6 +3615,7 @@ class TeammateManager:
                                 team_name=team_name,
                                 runtime_context={
                                     "novel_context": _get_novel_context(),
+                                    "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
                                 },
                             )
                             round_index += 1
@@ -4462,7 +4504,7 @@ TOOL_HANDLERS = {
     "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
-    "restart_teammate": lambda **kw: TEAM.restart_teammate(kw["teammate"]),
+    "restart_teammate": lambda **kw: TEAM.restart_teammate(kw["teammate"], start_in_idle=kw.get("start_in_idle", True)),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead entered idle. Turn ended.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
@@ -4604,7 +4646,7 @@ TOOLS = [
     {"name": "shutdown_request", "description": "请求队友关闭。",
      "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
     {"name": "restart_teammate", "description": "重启指定队友并保留其对话上下文。",
-     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
+     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}, "start_in_idle": {"type": "boolean", "description": "是否以空闲模式重启。默认 true（等待新任务）。设为 false 则立即继续之前的工作。"}}, "required": ["teammate"]}},
     {"name": "plan_approval", "description": "审批计划请求。",
      "input_schema": {"type": "object", "properties": {"request_id": {"type": "string", "description": "计划请求 ID。"}, "approve": {"type": "boolean", "description": "是否批准。"}, "feedback": {"type": "string", "description": "可选反馈意见。"}}, "required": ["request_id", "approve"]}},
     {"name": "idle", "description": "结束当前 lead turn（等价 end_turn）。当你已经派发任务/发出消息且当前没有可推进工作时调用此工具，避免空转浪费请求次数。teammate 调用时会进入空闲阶段等待新消息/任务。",
@@ -4856,6 +4898,7 @@ PROMPTS = PromptRuntime(
     skills_provider=SKILLS.metadata,
     model_provider=current_model_id,
     permissions_config=PERMISSIONS_CONFIG,
+    package_dir=PKG_DIR,
 )
 HOOKS = HookManager(workdir=WORKDIR)
 
@@ -4873,7 +4916,7 @@ PROGRESS = ProgressReporter(
     emit_fn=safe_print_text,
 )
 
-from finalization_http_proxy import start_proxy_server
+from my_novel_agent.finalization_http_proxy import start_proxy_server
 start_proxy_server(
     NovelGraphStore.from_env,
     workdir=WORKDIR,
@@ -5289,6 +5332,7 @@ def agent_loop(messages: list, turn_query: str = ""):
             team_name=TEAM.config.get("team_name", "default"),
             runtime_context={
                 "novel_context": _get_novel_context(),
+                "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
             },
         )
         if memory_block:
@@ -5825,51 +5869,51 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         safe_print_text(output)
         log_event("repl_command", "repl", {"command": "/", "output": output})
         return "continue"
-    if cmd.startswith("/model"):
-        # /model setup — interactive model configuration from API
-        if cmd.strip() == "/model setup":
-            base_url = os.getenv("ANTHROPIC_BASE_URL", "")
-            api_key = os.getenv("ANTHROPIC_API_KEY", "")
-            if not base_url or not api_key:
-                safe_print_text("❌ 需要设置 ANTHROPIC_BASE_URL 和 ANTHROPIC_API_KEY 环境变量。")
-                return "continue"
+    # /setup - 模型选择配置
+    if cmd.strip() in ("/setup", "/model setup"):
+        print("[setup] 模型配置", flush=True)
 
-            safe_print_text("正在从 API 获取可用模型列表...")
-            result = ModelRuntime.fetch_models_from_api(base_url, api_key)
-            if isinstance(result, str):
-                safe_print_text(f"❌ {result}")
-                return "continue"
-
-            model_ids = result
-            safe_print_text(f"\n可用模型（共 {len(model_ids)} 个）：")
-            for i, mid in enumerate(model_ids, 1):
-                safe_print_text(f"  {i}. {mid}")
-
-            try:
-                choice = input("\n请输入模型编号（或直接输入模型 ID）: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                safe_print_text("\n已取消。")
-                return "continue"
-
-            if not choice:
-                safe_print_text("已取消。")
-                return "continue"
-
-            if choice.isdigit():
-                idx = int(choice)
-                if idx < 1 or idx > len(model_ids):
-                    safe_print_text(f"❌ 无效编号，请输入 1-{len(model_ids)}。")
-                    return "continue"
-                selected = model_ids[idx - 1]
-            else:
-                selected = choice
-
-            msg = MODEL_RUNTIME.save_model_from_setup(selected)
-            MODEL = MODEL_RUNTIME.active_model_id()
-            safe_print_text(msg)
-            log_event("repl_command", "repl", {"command": cmd, "selected_model": selected})
+        base_url = os.getenv("ANTHROPIC_BASE_URL", "")
+        api_key = os.getenv("ANTHROPIC_API_KEY", "")
+        if not base_url or not api_key:
+            print("[x] 缺少 ANTHROPIC_BASE_URL 或 ANTHROPIC_API_KEY，请先配置 .env。", flush=True)
             return "continue"
 
+        print("正在从 API 获取可用模型列表...", flush=True)
+        result = ModelRuntime.fetch_models_from_api(base_url, api_key)
+        if isinstance(result, str):
+            print(f"[x] {result}", flush=True)
+            return "continue"
+        model_ids = result
+        print(f"可用模型（共 {len(model_ids)} 个）：", flush=True)
+        for i, mid in enumerate(model_ids, 1):
+            print(f"  {i}. {mid}", flush=True)
+        try:
+            choice = input("请输入模型编号（或直接输入模型 ID）: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("已取消。", flush=True)
+            return "continue"
+        if not choice:
+            print("已取消。", flush=True)
+            return "continue"
+        if choice.isdigit():
+            idx = int(choice)
+            if idx < 1 or idx > len(model_ids):
+                print(f"[x] 无效编号，请输入 1-{len(model_ids)}。", flush=True)
+                return "continue"
+            selected_model = model_ids[idx - 1]
+        else:
+            selected_model = choice
+        print(f"已选择: {selected_model}", flush=True)
+
+        msg = MODEL_RUNTIME.save_model_from_setup(selected_model)
+        MODEL = MODEL_RUNTIME.active_model_id()
+        print(msg, flush=True)
+        print("提示：运行 /novel new 初始化小说后，图谱 project_id 会自动配置。", flush=True)
+        log_event("repl_command", "repl", {"command": "/setup", "model": selected_model})
+        return "continue"
+
+    if cmd.startswith("/model"):
         ok, output = execute_model_command(MODEL_RUNTIME, cmd)
         safe_print_text(output)
         log_event(
@@ -5907,12 +5951,18 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
         log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
         return "continue"
     if cmd.startswith("/novel new"):
-        parts = cmd.split(maxsplit=2)
-        name = parts[2] if len(parts) == 3 else ""
+        raw = cmd.removeprefix("/novel new").strip()
+        project_id = ""
+        name = raw
+        if "--pid" in raw:
+            parts = raw.split("--pid", 1)
+            name = parts[0].strip()
+            project_id = parts[1].strip()
         _request_openviking_commit("novel_new", allow_disabled=False)
         try:
             result = NOVEL_WORKSPACE.start_new_novel(
                 name=name,
+                project_id=project_id,
                 current_session_id=_current_session_id(),
                 current_log_path=_current_log_path(),
             )
@@ -6438,11 +6488,11 @@ def main():
     # ── 启动时探测 Neo4j 连接 ──
     graph_status = _check_graph_connectivity()
     if graph_status["ok"]:
-        safe_print_text("\033[32m[graph] Neo4j 图谱连接正常 ✓\033[0m")
+        safe_print_text("[graph] Neo4j 图谱连接正常")
         log_event("graph_connectivity_check", "startup", {"ok": True})
     else:
         safe_print_text(
-            f"\033[33m[graph] ⚠ Neo4j 图谱连接失败: {graph_status.get('error', '未知错误')}\033[0m\n"
+            f"[graph] Neo4j 图谱连接失败: {graph_status.get('error', '未知错误')}\n"
             "  图谱相关功能（update_graph / graph_read_cypher / 章节终稿落盘）将不可用。\n"
             "  请检查 NEO4J_URI / NEO4J_PASSWORD 环境变量或确认 Neo4j 服务已启动。\n"
         )
@@ -6551,7 +6601,7 @@ def main():
                 if command_action == "continue":
                     continue
                 if not MODEL_RUNTIME.has_model():
-                    safe_print_text("⚠️  尚未配置模型，请先运行 /model setup 选择模型。")
+                    safe_print_text("[!] 尚未配置模型，请先运行 /setup 选择模型。")
                     continue
                 _sync_openviking_message("user", query)
                 history_len_before = len(history)

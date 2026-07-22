@@ -3,10 +3,10 @@ import unittest
 from pathlib import Path
 from typing import List, Optional
 
-from character_cards import get_character_cards
-from character_cards import resolve_character_ids
-from character_cards import update_character_cards
-from character_cards import validate_character_card_updates
+from my_novel_agent.character_cards import get_character_cards
+from my_novel_agent.character_cards import resolve_character_ids
+from my_novel_agent.character_cards import update_character_cards
+from my_novel_agent.character_cards import validate_character_card_updates
 
 
 def sample_card_text(name: str, note: str = "baseline") -> str:

@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from novel_outlines import get_outline_brief
-from novel_outlines import safe_workspace_path
+from my_novel_agent.novel_outlines import get_outline_brief
+from my_novel_agent.novel_outlines import safe_workspace_path
 
 
 class NovelOutlinesTests(unittest.TestCase):

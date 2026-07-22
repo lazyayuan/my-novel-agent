@@ -3,11 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from prompt_runtime import DYNAMIC_BOUNDARY
-from prompt_runtime import PromptRuntime
-from prompt_runtime import PromptRuntimeError
-from permissions import load_permissions
-from teammate_policy import lead_tool_names
+from my_novel_agent.prompt_runtime import DYNAMIC_BOUNDARY
+from my_novel_agent.prompt_runtime import PromptRuntime
+from my_novel_agent.prompt_runtime import PromptRuntimeError
+from my_novel_agent.permissions import load_permissions
+from my_novel_agent.teammate_policy import lead_tool_names
 
 
 class PromptRuntimeTests(unittest.TestCase):

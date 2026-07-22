@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcp_runtime import MCPConfigError
-from mcp_runtime import MCPRuntime
+from my_novel_agent.mcp_runtime import MCPConfigError
+from my_novel_agent.mcp_runtime import MCPRuntime
 
 
 class _FakeTool:

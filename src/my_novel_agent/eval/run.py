@@ -18,11 +18,11 @@ import yaml
 from dotenv import load_dotenv
 load_dotenv()
 
-from eval_isolation import WorktreeIsolation, Neo4jIsolation
-from eval_trace import parse_trace_session, aggregate_metrics, render_for_judge, render_for_judge_by_agent
-from eval_scorers import ArtifactScorer, MetricDeltaScorer
-from eval_judge import judge_run
-from eval_baseline_capture import _infer_session_id, _load_session_from_transcript
+from my_novel_agent.eval.isolation import WorktreeIsolation, Neo4jIsolation
+from my_novel_agent.eval.trace import parse_trace_session, aggregate_metrics, render_for_judge, render_for_judge_by_agent
+from my_novel_agent.eval.scorers import ArtifactScorer, MetricDeltaScorer
+from my_novel_agent.eval.judge import judge_run
+from my_novel_agent.eval.baseline_capture import _infer_session_id, _load_session_from_transcript
 
 DEFAULT_THRESHOLDS = {
     "missing_artifact": 33,

@@ -1,6 +1,6 @@
 import sys
 
-from repl_commands import REPL_COMMANDS
+from my_novel_agent.repl_commands import REPL_COMMANDS
 
 try:
     from prompt_toolkit import PromptSession

@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from s_full import _normalize_tool_input
+from my_novel_agent.s_full import _normalize_tool_input
 
 
 class TestNormalizeToolInput(unittest.TestCase):

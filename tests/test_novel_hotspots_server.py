@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from mcp_server import novel_hotspots_server as hotspots
+from my_novel_agent.mcp_server import novel_hotspots_server as hotspots
 
 LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
 

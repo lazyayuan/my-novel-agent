@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
-from finalization_http_proxy import FinalizationProxyHandler, start_proxy_server
+from my_novel_agent.finalization_http_proxy import FinalizationProxyHandler, start_proxy_server
 
 
 def _make_handler():

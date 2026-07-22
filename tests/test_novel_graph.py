@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from novel_graph import NODE_KINDS, NovelGraphStore
+from my_novel_agent.novel_graph import NODE_KINDS, NovelGraphStore
 
 LIVE_SMOKE_ENV = "RUN_LIVE_SMOKE"
 
@@ -475,7 +475,7 @@ class Neo4jTransactionRollbackTests(unittest.TestCase):
 
     def setUp(self):
         from neo4j import GraphDatabase
-        from novel_graph import GraphConfig
+        from my_novel_agent.novel_graph import GraphConfig
         cfg = GraphConfig.from_env()
         self.driver = GraphDatabase.driver(cfg.uri, auth=(cfg.username, cfg.password))
         self.database = cfg.database

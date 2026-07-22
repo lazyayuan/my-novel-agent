@@ -10,7 +10,7 @@ class PollingGuardTests(unittest.TestCase):
         import sys
         from pathlib import Path
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from s_full import should_inject_polling_guard, POLLING_QUERY_TOOLS, POLLING_PROGRESSIVE_TOOLS
+        from my_novel_agent.s_full import should_inject_polling_guard, POLLING_QUERY_TOOLS, POLLING_PROGRESSIVE_TOOLS
         self.check = should_inject_polling_guard
         self.query_tools = POLLING_QUERY_TOOLS
         self.progressive_tools = POLLING_PROGRESSIVE_TOOLS

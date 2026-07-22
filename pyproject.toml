@@ -21,6 +21,14 @@ novel-agent = "my_novel_agent.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+my_novel_agent = [
+    "config/permissions.json",
+    "prompts/**/*.md",
+    "*.html",
+    "mcp_server/*.py",
+]
+
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"

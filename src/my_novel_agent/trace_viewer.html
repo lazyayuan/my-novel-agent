@@ -546,6 +546,40 @@
             }
         }
 
+        // 检查目录句柄中是否存在目标子目录
+        async function hasSubDir(handle, name) {
+            for await (const entry of handle.values()) {
+                if (entry.kind === 'directory' && entry.name === name) return true;
+            }
+            return false;
+        }
+
+        // 自动向上查找目标目录（最多 maxAttempts 次用户选择）
+        async function findDirUpwards(targetName, maxAttempts = 3) {
+            let handle;
+            try {
+                handle = await window.showDirectoryPicker({ mode: 'read', startIn: 'documents' });
+            } catch (e) {
+                if (e.name !== 'AbortError') console.error('选择目录失败:', e);
+                return null;
+            }
+
+            for (let i = 0; i < maxAttempts; i++) {
+                if (await hasSubDir(handle, targetName)) return handle;
+                if (i < maxAttempts - 1) {
+                    const ok = confirm(`在 "${handle.name}" 中未找到 ${targetName}/ 目录。\n请选择其上级目录重试（${i + 1}/${maxAttempts}）。`);
+                    if (!ok) return null;
+                    try {
+                        handle = await window.showDirectoryPicker({ mode: 'read', startIn: 'documents' });
+                    } catch (e) {
+                        if (e.name !== 'AbortError') console.error('选择目录失败:', e);
+                        return null;
+                    }
+                }
+            }
+            return null;
+        }
+
         // 使用 File System Access API 选择项目根目录
         async function selectProjectRootWithAPI() {
             if (!('showDirectoryPicker' in window)) {
@@ -554,10 +588,8 @@
             }
 
             try {
-                const handle = await window.showDirectoryPicker({
-                    mode: 'read',
-                    startIn: 'documents',
-                });
+                const handle = await findDirUpwards('.traces');
+                if (!handle) return;
 
                 state.rootDirHandle = handle;
                 await saveRootDirectoryHandle(handle);

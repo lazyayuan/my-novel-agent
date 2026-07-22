@@ -724,7 +724,21 @@ function getAgentColor(component, agentName) {
 document.getElementById('btnFolder').addEventListener('click', async () => {
   if (window.showDirectoryPicker) {
     try {
-      const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+      let dirHandle;
+      // 向上查找 .logs 目录
+      for (let attempt = 0; attempt < 3; attempt++) {
+        dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        // 检查是否有 .logs 子目录
+        let found = false;
+        for await (const entry of dirHandle.values()) {
+          if (entry.kind === 'directory' && entry.name === '.logs') { found = true; break; }
+        }
+        if (found) break;
+        if (attempt < 2) {
+          const ok = confirm(`在 "${dirHandle.name}" 中未找到 .logs/ 目录。\n请选择其上级目录重试（${attempt + 1}/3）。`);
+          if (!ok) return;
+        }
+      }
       await saveWorkspace(dirHandle);
       await loadDirectoryHandle(dirHandle);
     } catch (e) {

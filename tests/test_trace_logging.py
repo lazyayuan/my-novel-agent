@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from trace_logging import TraceLogger
+from my_novel_agent.trace_logging import TraceLogger
 
 
 class TestTraceLoggerInit(unittest.TestCase):

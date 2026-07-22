@@ -1,10 +1,10 @@
 import unittest
 
-from teammate_policy import can_auto_claim_task
-from teammate_policy import can_claim_task
-from teammate_policy import can_update_task
-from teammate_policy import fixed_teammate_tool_names
-from teammate_policy import lead_tool_names
+from my_novel_agent.teammate_policy import can_auto_claim_task
+from my_novel_agent.teammate_policy import can_claim_task
+from my_novel_agent.teammate_policy import can_update_task
+from my_novel_agent.teammate_policy import fixed_teammate_tool_names
+from my_novel_agent.teammate_policy import lead_tool_names
 
 
 class TeammatePolicyTests(unittest.TestCase):
@@ -125,7 +125,7 @@ class TeammatePolicyTests(unittest.TestCase):
         self.assertTrue(can_claim_task("generic_teammate", ownerless))
 
     def test_can_write_path_and_write_roots_removed(self):
-        import teammate_policy
+        import my_novel_agent.teammate_policy as teammate_policy
         self.assertFalse(hasattr(teammate_policy, "can_write_path"))
         self.assertFalse(hasattr(teammate_policy, "fixed_teammate_write_roots"))
         # write_roots 字段从 policy dict 中移除

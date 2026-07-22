@@ -163,6 +163,7 @@ class NovelWorkspaceManager:
         self,
         *,
         name: str = "",
+        project_id: str = "",
         current_session_id: str = "",
         current_log_path: Optional[Path] = None,
     ) -> dict:
@@ -175,7 +176,7 @@ class NovelWorkspaceManager:
         )
         self._clear_managed_state()
         self._ensure_base_directories()
-        active = self._build_active_novel(name=name)
+        active = self._build_active_novel(name=name, project_id=project_id)
         self._write_current_novel(active)
         return {
             "ok": True,
@@ -243,16 +244,17 @@ class NovelWorkspaceManager:
             "source": {"type": "implicit_env"},
         }
 
-    def _build_active_novel(self, *, name: str) -> dict:
+    def _build_active_novel(self, *, name: str, project_id: str = "") -> dict:
         stamp = _timestamp_text()
         slug = _safe_slug(name or "", "untitled")
         novel_id = f"novel-{stamp}-{slug}"
         display_name = str(name or "").strip() or f"Novel {stamp}"
+        gid = project_id.strip() or novel_id
         return {
             "version": CURRENT_STATE_VERSION,
             "novel_id": novel_id,
             "name": display_name,
-            "graph_project_id": novel_id,
+            "graph_project_id": gid,
             "activated_at": stamp,
             "source": {"type": "new"},
         }

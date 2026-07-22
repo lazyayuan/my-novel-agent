@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from permissions import load_permissions
-from finalization_trial import trial_apply, format_trial_report, _TRIAL_TARGETS
+from my_novel_agent.permissions import load_permissions
+from my_novel_agent.finalization_trial import trial_apply, format_trial_report, _TRIAL_TARGETS
 
 
 def _simulate_write_file_for_member(
@@ -29,7 +29,7 @@ def _simulate_write_file_for_member(
     Uses real run_write (permission check + disk I/O) and real trial_apply.
     """
     # Import here to allow module-level patching of WORKDIR/LEDGER_ROOT/PERMISSIONS_CONFIG
-    import s_full
+    import my_novel_agent.s_full as s_full
     with mock.patch.object(s_full, "WORKDIR", workdir), \
          mock.patch.object(s_full, "LEDGER_ROOT", ledger_root), \
          mock.patch.object(s_full, "PERMISSIONS_CONFIG", permissions_config):

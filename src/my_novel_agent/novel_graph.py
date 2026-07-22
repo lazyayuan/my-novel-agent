@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from story_time import validate_timeline_order
-from story_time import validate_timepoint_fields
+from my_novel_agent.story_time import validate_timeline_order
+from my_novel_agent.story_time import validate_timepoint_fields
 
 try:
     from neo4j import GraphDatabase

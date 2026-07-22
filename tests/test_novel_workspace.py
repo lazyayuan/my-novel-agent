@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from novel_workspace import apply_active_novel_graph_project
-from novel_workspace import NovelWorkspaceManager
+from my_novel_agent.novel_workspace import apply_active_novel_graph_project
+from my_novel_agent.novel_workspace import NovelWorkspaceManager
 
 
 class NovelWorkspaceManagerTests(unittest.TestCase):

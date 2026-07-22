@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_trace import parse_trace_session, TraceSession, TraceRequest, TraceResponse, aggregate_metrics, render_for_judge
+from my_novel_agent.eval.trace import parse_trace_session, TraceSession, TraceRequest, TraceResponse, aggregate_metrics, render_for_judge
 
 
 class TestParseTraceSession(unittest.TestCase):

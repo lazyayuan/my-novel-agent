@@ -1,7 +1,7 @@
 import unittest
 
-from novel_graph import NovelGraphStore
-from graph_dryrun import dryrun_graph_actions, _action_id
+from my_novel_agent.novel_graph import NovelGraphStore
+from my_novel_agent.graph_dryrun import dryrun_graph_actions, _action_id
 
 
 class FakeTransaction:

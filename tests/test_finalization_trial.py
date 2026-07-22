@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from finalization_trial import trial_apply
+from my_novel_agent.finalization_trial import trial_apply
 
 
 class TrialApplyEmptyActions(unittest.TestCase):
@@ -315,7 +315,7 @@ class TrialDomainValidation(unittest.TestCase):
         self.assertTrue(any("Unknown domain" in e for e in result["errors"]))
 
 
-from finalization_trial import format_trial_report
+from my_novel_agent.finalization_trial import format_trial_report
 
 
 class FormatReportTests(unittest.TestCase):
@@ -366,7 +366,7 @@ class FormatReportTests(unittest.TestCase):
         self.assertIn("DES-003", text)
 
 
-from finalization_trial import _TRIAL_TARGETS
+from my_novel_agent.finalization_trial import _TRIAL_TARGETS
 
 
 class TrialTargetsTests(unittest.TestCase):

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from runtime_logging import RuntimeLogger
+from my_novel_agent.runtime_logging import RuntimeLogger
 
 
 def _parse_jsonl_blocks(log_path: Path) -> list[dict]:

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from chapter_finalization import (
+from my_novel_agent.chapter_finalization import (
     ChapterFinalizationManager,
     ChapterFinalizationError,
     FINALIZATION_SCHEMA_VERSION,

@@ -1,1 +1,0 @@
-图谱project_id = my-novel-agent
