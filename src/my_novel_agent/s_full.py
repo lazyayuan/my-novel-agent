@@ -3085,7 +3085,7 @@ class TeammateManager:
         alive_txt = f" still_alive={','.join(still_alive)}" if still_alive else ""
         return f"Teammate restart complete.{shutdown_txt}{alive_txt} | {restarted}"
 
-    def restart_teammate(self, name: str) -> str:
+    def restart_teammate(self, name: str, *, start_in_idle: bool = True) -> str:
         member = self._find(name)
         if member is None:
             return f"Error: teammate '{name}' not found"
@@ -3112,7 +3112,7 @@ class TeammateManager:
         self._append_member_history(name, [restart_msg])
         self._restart_counts[name] = count + 1
         self._set_status(name, "working")
-        started = self._start_loop(name, role, prompt, start_in_idle=True, initial_messages=history)
+        started = self._start_loop(name, role, prompt, start_in_idle=start_in_idle, initial_messages=history)
         if not started:
             return f"Error: teammate '{name}' is currently running"
         return f"Restarted teammate '{name}' with preserved context ({len(history)} messages, restart #{count + 1})"
@@ -4475,7 +4475,7 @@ TOOL_HANDLERS = {
     "read_inbox":       lambda **kw: _handle_read_inbox(),
     "broadcast":        lambda **kw: BUS.broadcast("lead_agent", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
-    "restart_teammate": lambda **kw: TEAM.restart_teammate(kw["teammate"]),
+    "restart_teammate": lambda **kw: TEAM.restart_teammate(kw["teammate"], start_in_idle=kw.get("start_in_idle", True)),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead entered idle. Turn ended.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
@@ -4617,7 +4617,7 @@ TOOLS = [
     {"name": "shutdown_request", "description": "请求队友关闭。",
      "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
     {"name": "restart_teammate", "description": "重启指定队友并保留其对话上下文。",
-     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}}, "required": ["teammate"]}},
+     "input_schema": {"type": "object", "properties": {"teammate": {"type": "string", "description": "目标队友名称。"}, "start_in_idle": {"type": "boolean", "description": "是否以空闲模式重启。默认 true（等待新任务）。设为 false 则立即继续之前的工作。"}}, "required": ["teammate"]}},
     {"name": "plan_approval", "description": "审批计划请求。",
      "input_schema": {"type": "object", "properties": {"request_id": {"type": "string", "description": "计划请求 ID。"}, "approve": {"type": "boolean", "description": "是否批准。"}, "feedback": {"type": "string", "description": "可选反馈意见。"}}, "required": ["request_id", "approve"]}},
     {"name": "idle", "description": "结束当前 lead turn（等价 end_turn）。当你已经派发任务/发出消息且当前没有可推进工作时调用此工具，避免空转浪费请求次数。teammate 调用时会进入空闲阶段等待新消息/任务。",
