@@ -100,13 +100,15 @@ _missing_env = []
 _optional_env = []
 if not os.getenv("ANTHROPIC_API_KEY"):
     _missing_env.append("ANTHROPIC_API_KEY（必需，用于调用 Claude API）")
+if not os.getenv("ANTHROPIC_BASE_URL"):
+    _missing_env.append("ANTHROPIC_BASE_URL（必需，API 端点地址）")
 if not os.getenv("NEO4J_URI"):
     _optional_env.append("NEO4J_URI（图谱功能需要）")
 if not os.getenv("NEO4J_PASSWORD"):
     _optional_env.append("NEO4J_PASSWORD（图谱功能需要）")
 
 if _missing_env:
-    print("\n⚠️  未检测到 .env 文件，以下必需变量未设置：")
+    print("\n⚠️  以下必需环境变量未设置：")
     for var in _missing_env:
         print(f"  - {var}")
     if _optional_env:
@@ -115,10 +117,10 @@ if _missing_env:
             print(f"  - {var}")
     print("\n请在当前目录创建 .env 文件，示例：")
     print("  ANTHROPIC_API_KEY=sk-xxx")
-    print("  ANTHROPIC_BASE_URL=https://api.anthropic.com  # 可选，代理/自定义端点")
+    print("  ANTHROPIC_BASE_URL=https://api.anthropic.com")
     print("  NEO4J_URI=bolt://localhost:7687  # 可选，图谱功能需要")
     print("  NEO4J_PASSWORD=your_password    # 可选，图谱功能需要")
-    print()
+    raise SystemExit(1)
 
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
