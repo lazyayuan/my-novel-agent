@@ -605,10 +605,11 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                     elif event.type == "content_block_delta":
                         if getattr(event.delta, "type", None) == "thinking_delta":
                             if not _thinking_header_printed:
-                                prefix = f"  [{agent}] " if agent else "  "
-                                _stream_print(f"{prefix}💭 ")
+                                _stream_print("  [thinking] 💭 ")
                                 _thinking_header_printed = True
-                            _stream_print(event.delta.thinking)
+                            # 思考内容统一缩进 2 格
+                            _indented = event.delta.thinking.replace("\n", "\n  ")
+                            _stream_print(_indented)
                         elif getattr(event.delta, "type", None) == "text_delta":
                             if _in_thinking:
                                 _in_thinking = False
