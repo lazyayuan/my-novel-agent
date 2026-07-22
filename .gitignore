@@ -103,6 +103,7 @@ characters/
 # Eval runs
 .evals/
 evals/runs/
+evals/baselines/
 
 # Sessions
 .sessions/evals/runs/
