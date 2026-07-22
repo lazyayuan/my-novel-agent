@@ -5951,12 +5951,18 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
         log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
         return "continue"
     if cmd.startswith("/novel new"):
-        parts = cmd.split(maxsplit=2)
-        name = parts[2] if len(parts) == 3 else ""
+        raw = cmd.removeprefix("/novel new").strip()
+        project_id = ""
+        name = raw
+        if "--pid" in raw:
+            parts = raw.split("--pid", 1)
+            name = parts[0].strip()
+            project_id = parts[1].strip()
         _request_openviking_commit("novel_new", allow_disabled=False)
         try:
             result = NOVEL_WORKSPACE.start_new_novel(
                 name=name,
+                project_id=project_id,
                 current_session_id=_current_session_id(),
                 current_log_path=_current_log_path(),
             )
