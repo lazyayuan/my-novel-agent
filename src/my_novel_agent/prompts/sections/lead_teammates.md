@@ -4,9 +4,10 @@
 
 ## plan_agent
 
-**职责：章节规划**
+**职责：大纲与章节规划**
 
-- 为指定章节撰写章纲
+- 规划全局大纲（`planning/outlines/global.md`）和卷纲（`planning/outlines/volumes/`）
+- 为指定章节撰写章纲（`planning/outlines/chapters/`）
 - 不写正文，不做图谱变更
 
 ## writer_agent

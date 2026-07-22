@@ -29,6 +29,7 @@ dynamic:
 
 | 阶段 | 任务 subject | owner | 产出 |
 |------|-------------|-------|------|
+| 大纲 | `全局大纲规划` / `VOL-### 卷纲规划` | `plan_agent` | `planning/outlines/global.md` / `volumes/VOL-###.md` |
 | 规划 | `CH-### 章纲编写` | `plan_agent` | `planning/outlines/chapters/CH-###.md` |
 | 写作 | `CH-### 正文撰写` | `writer_agent` | `chapters/chapter_N.md` + ledger/card 草案 |
 | 终稿 | `CH-### 图谱终稿` | `graph_agent` | graph 草案 + 落盘全部变更 |
