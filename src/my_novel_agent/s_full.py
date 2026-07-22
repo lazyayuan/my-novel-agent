@@ -129,19 +129,18 @@ _ENV_STATUS = [
     ("NEO4J_URI",             os.getenv("NEO4J_URI", ""),                "Neo4j 地址"),
     ("NEO4J_PASSWORD",        bool(os.getenv("NEO4J_PASSWORD")),         "Neo4j 密码"),
 ]
-print("[env] 环境变量状态：")
+_env_lines = []
 for _key, _val, _label in _ENV_STATUS:
     if isinstance(_val, bool):
-        _icon = "[OK]" if _val else "[--]"
-        _display = ""
-    elif _val:
-        _icon = "[OK]"
-        _display = f" {_val}" if _key not in ("NEO4J_PASSWORD", "ANTHROPIC_API_KEY") else ""
-    else:
-        _icon = "[--]"
-        _display = " 未设置"
-    print(f"  {_icon} {_label}{_display}")
-print()
+        if not _val:
+            _env_lines.append(f"  [--] {_label}")
+    elif not _val:
+        _env_lines.append(f"  [--] {_label} 未设置")
+if _env_lines:
+    print("[env] 以下配置缺失：")
+    for _line in _env_lines:
+        print(_line)
+    print()
 
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
