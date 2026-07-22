@@ -89,15 +89,12 @@ WORKDIR = Path.cwd()
 PKG_DIR = Path(__file__).resolve().parent
 
 # --- 环境变量加载 ---
-# 1. 尝试从 workdir 和包目录加载 .env
-_dotenv_loaded = False
-for _dotenv_dir in [WORKDIR, PKG_DIR]:
-    if _dotenv_dir and (_dotenv_dir / ".env").exists():
-        load_dotenv(_dotenv_dir / ".env", override=True)
-        _dotenv_loaded = True
-        break
-if not _dotenv_loaded:
-    load_dotenv(override=True)  # 默认行为兜底
+# 只从工作目录加载 .env（包内不含 .env，发布时不会有）
+_dotenv_path = WORKDIR / ".env"
+if _dotenv_path.exists():
+    load_dotenv(_dotenv_path, override=True)
+else:
+    load_dotenv(override=True)  # 默认行为兜底（向上查找）
 
 # 2. 检测关键环境变量
 _missing_env = []
