@@ -93,8 +93,7 @@ PKG_DIR = Path(__file__).resolve().parent
 _dotenv_path = WORKDIR / ".env"
 if _dotenv_path.exists():
     load_dotenv(_dotenv_path, override=True)
-else:
-    load_dotenv(override=True)  # 默认行为兜底（向上查找）
+# 不设兜底：用户必须自己在工作目录创建 .env 或设置系统环境变量
 
 # 2. 检测关键环境变量
 _missing_env = []
