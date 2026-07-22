@@ -5862,7 +5862,7 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
     # /setup - 全局配置向导（模型 + Neo4j）
     if cmd.strip() in ("/setup", "/model setup"):
         env_path = WORKDIR / ".env"
-        safe_print_text(f"\U0001f527 配置向导（配置将保存到 {env_path}）\n")
+        print(f"[setup] 配置向导（配置将保存到 {env_path}）", flush=True)
 
         def _env_save(updates):
             lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
@@ -5885,91 +5885,88 @@ def _handle_repl_root_commands(cmd: str, query: str, history: list):
         def _ask(prompt, default=""):
             try:
                 s = f" [{default}]" if default else ""
-                val = input(f"{prompt}{s}: ").strip()
+                val = input(f"  {prompt}{s}: ").strip()
                 return val if val else (default or None)
             except (EOFError, KeyboardInterrupt):
                 return None
 
         # Step 1: API
-        safe_print_text("═══ 1. API 连接 ═══")
+        print("=== 1. API 连接 ===", flush=True)
         base_url = os.getenv("ANTHROPIC_BASE_URL", "")
         api_key = os.getenv("ANTHROPIC_API_KEY", "")
         if not base_url:
-            base_url = _ask("ANTHROPIC_BASE_URL（如 https://api.anthropic.com）")
+            base_url = _ask("ANTHROPIC_BASE_URL")
             if not base_url:
-                safe_print_text("[x] ANTHROPIC_BASE_URL 是必需的，已取消。")
+                print("[x] ANTHROPIC_BASE_URL 是必需的，已取消。", flush=True)
                 return "continue"
         else:
-            safe_print_text(f"  ANTHROPIC_BASE_URL: {base_url}")
+            print(f"  ANTHROPIC_BASE_URL: {base_url}", flush=True)
         if not api_key:
             api_key = _ask("ANTHROPIC_API_KEY")
             if not api_key:
-                safe_print_text("[x] ANTHROPIC_API_KEY 是必需的，已取消。")
+                print("[x] ANTHROPIC_API_KEY 是必需的，已取消。", flush=True)
                 return "continue"
         else:
-            safe_print_text(f"  ANTHROPIC_API_KEY: {'*' * 8}...{api_key[-4:]}")
+            print(f"  ANTHROPIC_API_KEY: {'*' * 8}...{api_key[-4:]}", flush=True)
 
         # Step 2: Model
-        safe_print_text("\n═══ 2. 选择模型 ═══")
-        safe_print_text("正在从 API 获取可用模型列表...")
+        print("=== 2. 选择模型 ===", flush=True)
+        print("  正在从 API 获取可用模型列表...", flush=True)
         result = ModelRuntime.fetch_models_from_api(base_url, api_key)
         if isinstance(result, str):
-            safe_print_text(f"[x] {result}")
+            print(f"[x] {result}", flush=True)
             return "continue"
         model_ids = result
-        safe_print_text(f"\n可用模型（共 {len(model_ids)} 个）：")
+        print(f"  可用模型（共 {len(model_ids)} 个）：", flush=True)
         for i, mid in enumerate(model_ids, 1):
-            safe_print_text(f"  {i}. {mid}")
+            print(f"    {i}. {mid}", flush=True)
         try:
-            choice = input("\n请输入模型编号（或直接输入模型 ID）: ").strip()
+            choice = input("  请输入模型编号（或直接输入模型 ID）: ").strip()
         except (EOFError, KeyboardInterrupt):
-            safe_print_text("\n已取消。")
+            print("  已取消。", flush=True)
             return "continue"
         if not choice:
-            safe_print_text("已取消。")
+            print("  已取消。", flush=True)
             return "continue"
         if choice.isdigit():
             idx = int(choice)
             if idx < 1 or idx > len(model_ids):
-                safe_print_text(f"[x] 无效编号，请输入 1-{len(model_ids)}。")
+                print(f"  [x] 无效编号，请输入 1-{len(model_ids)}。", flush=True)
                 return "continue"
             selected_model = model_ids[idx - 1]
         else:
             selected_model = choice
-        safe_print_text(f"  已选择: {selected_model}")
+        print(f"  已选择: {selected_model}", flush=True)
 
         # Step 3: Neo4j
-        safe_print_text("\n═══ 3. Neo4j 图谱（可选，按回车跳过）═══")
+        print("=== 3. Neo4j 图谱（可选，按回车跳过）===", flush=True)
         cur_uri = os.getenv("NEO4J_URI", "")
         cur_user = os.getenv("NEO4J_USERNAME", "neo4j")
         cur_pass = os.getenv("NEO4J_PASSWORD", "")
-        cur_proj = os.getenv("NEO4J_PROJECT_ID", "my-novel-agent")
         if cur_uri:
-            safe_print_text(f"  当前配置: {cur_uri} (user={cur_user})")
-            answer = _ask("是否重新配置？(y/N)", "N")
+            print(f"  当前配置: {cur_uri} (user={cur_user})", flush=True)
+            answer = _ask("是否重新配置 Neo4j 连接？(y/N)", "N")
             do_neo4j = answer and answer.lower() == "y"
         else:
-            answer = _ask("是否配置 Neo4j？(Y/n)", "Y")
+            answer = _ask("是否配置 Neo4j 连接？(Y/n)", "Y")
             do_neo4j = not answer or answer.lower() != "n"
 
         env_updates = {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_API_KEY": api_key}
         if do_neo4j:
-            uri = _ask("  NEO4J_URI", cur_uri or "bolt://localhost:7687")
-            user = _ask("  NEO4J_USERNAME", cur_user or "neo4j")
-            pwd = _ask("  NEO4J_PASSWORD", cur_pass)
-            proj = _ask("  NEO4J_PROJECT_ID", cur_proj or "my-novel-agent")
+            uri = _ask("NEO4J_URI", cur_uri or "bolt://localhost:7687")
+            user = _ask("NEO4J_USERNAME", cur_user or "neo4j")
+            pwd = _ask("NEO4J_PASSWORD", cur_pass)
             if uri: env_updates["NEO4J_URI"] = uri
             if user: env_updates["NEO4J_USERNAME"] = user
             if pwd: env_updates["NEO4J_PASSWORD"] = pwd
-            if proj: env_updates["NEO4J_PROJECT_ID"] = proj
 
         # Save
         _env_save(env_updates)
         msg = MODEL_RUNTIME.save_model_from_setup(selected_model)
         MODEL = MODEL_RUNTIME.active_model_id()
-        safe_print_text(f"\n[v] 配置已保存到 {env_path}")
-        safe_print_text(msg)
-        safe_print_text("\n\U0001f4a1 提示：重启 novel-agent 以使所有配置生效。")
+        print(f"[v] 配置已保存到 {env_path}", flush=True)
+        print(msg, flush=True)
+        print("  提示：重启 novel-agent 以使所有配置生效。", flush=True)
         log_event("repl_command", "repl", {"command": "/setup", "model": selected_model, "neo4j": do_neo4j})
         return "continue"
 
