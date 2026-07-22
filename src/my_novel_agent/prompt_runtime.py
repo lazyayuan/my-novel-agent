@@ -27,6 +27,7 @@ _SUPPORTED_PLACEHOLDERS = {
     "current_date",
     "novel_context",
     "platform",
+    "graph_project_id",
 }
 
 

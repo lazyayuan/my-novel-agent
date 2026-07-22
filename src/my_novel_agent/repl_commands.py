@@ -17,7 +17,7 @@ REPL_COMMANDS = [
     ReplCommand("/", "显示所有可用命令。"),
     ReplCommand("/model", "显示当前模型、默认模型和可用模型。"),
     ReplCommand("/model use <model_id>", "切换后续请求使用的模型，并写回模型配置。", "/model use "),
-    ReplCommand("/setup", "配置向导：模型选择 + Neo4j 图谱配置。", "/setup"),
+    ReplCommand("/setup", "从 API 获取可用模型列表并选择。", "/setup"),
     ReplCommand("/novel status", "显示当前小说工作区状态。"),
     ReplCommand("/novel list", "列出已归档的小说工作区。"),
     ReplCommand("/novel new [name]", "归档当前工作区并创建新小说。"),

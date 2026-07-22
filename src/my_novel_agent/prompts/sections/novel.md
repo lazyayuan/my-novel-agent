@@ -1,1 +1,1 @@
-图谱project_id = my-novel-agent
+图谱 project_id = {{graph_project_id}}
