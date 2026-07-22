@@ -105,7 +105,7 @@ if not os.getenv("NEO4J_URI"):
 if not os.getenv("NEO4J_PASSWORD"):
     _optional_env.append("NEO4J_PASSWORD（图谱功能需要）")
 
-if _missing_env and not _dotenv_loaded:
+if _missing_env:
     print("\n⚠️  未检测到 .env 文件，以下必需变量未设置：")
     for var in _missing_env:
         print(f"  - {var}")
