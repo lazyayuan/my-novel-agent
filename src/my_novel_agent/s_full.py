@@ -447,14 +447,14 @@ def _strip_env_quotes(val: str) -> str:
 
 
 def _resolve_stream_enabled(agent: str) -> bool:
-    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认开启。"""
+    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认仅 lead 开启。"""
     per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
     if per_agent:
         return per_agent not in _STREAM_FALSE_VALUES
     global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
     if global_val:
         return global_val not in _STREAM_FALSE_VALUES
-    return True
+    return agent == "lead"
 
 
 # --- stream_messages_create 重试配置 ---
@@ -3112,7 +3112,7 @@ class TeammateManager:
         self._append_member_history(name, [restart_msg])
         self._restart_counts[name] = count + 1
         self._set_status(name, "working")
-        started = self._start_loop(name, role, prompt, start_in_idle=False, initial_messages=history)
+        started = self._start_loop(name, role, prompt, start_in_idle=True, initial_messages=history)
         if not started:
             return f"Error: teammate '{name}' is currently running"
         return f"Restarted teammate '{name}' with preserved context ({len(history)} messages, restart #{count + 1})"
