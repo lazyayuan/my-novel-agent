@@ -36,9 +36,11 @@ class ModelRuntime:
         *,
         env_model_id: str | None = None,
         config_relpath: str = "config/models.json",
+        package_dir: Path | None = None,
     ):
         self.workdir = Path(workdir)
         self.config_path = self.workdir / config_relpath
+        self._package_config_path = (Path(package_dir) / config_relpath) if package_dir else None
         self._env_model_id = str(env_model_id if env_model_id is not None else os.getenv("MODEL_ID", "")).strip()
         self._has_registry = False
         self._models: dict[str, ModelEntry] = {}
@@ -50,8 +52,13 @@ class ModelRuntime:
         self.reload()
 
     def reload(self):
-        if self.config_path.exists():
-            data = self._load_registry_file(self.config_path)
+        # 双层查找：workdir 优先 → 包目录兜底
+        config_path = self.config_path
+        if not config_path.exists() and self._package_config_path and self._package_config_path.exists():
+            config_path = self._package_config_path
+
+        if config_path.exists():
+            data = self._load_registry_file(config_path)
             self._load_from_registry_data(data)
             self._registry_raw = data
             self._has_registry = True
