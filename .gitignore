@@ -68,6 +68,15 @@ venv.bak/
 .vscode/
 .idea/
 *.swp
+.codegraph/
+.claude/
+.cursor/
+
+# Project docs / design
+design/
+docs/
+.superpowers/
+openspec/
 
 # Novel Agent runtime
 .tasks/

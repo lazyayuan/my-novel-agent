@@ -15,6 +15,9 @@ dependencies = [
     "requests",
 ]
 
+[project.optional-dependencies]
+memory = ["openviking"]
+
 [project.scripts]
 novel-agent = "my_novel_agent.cli:main"
 
