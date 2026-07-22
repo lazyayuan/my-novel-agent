@@ -122,6 +122,31 @@ if _missing_env:
     print("  NEO4J_PASSWORD=your_password    # 可选，图谱功能需要")
     raise SystemExit(1)
 
+# 环境变量状态一览
+_ENV_STATUS = [
+    ("ANTHROPIC_API_KEY",     bool(os.getenv("ANTHROPIC_API_KEY")),      "API 密钥"),
+    ("ANTHROPIC_BASE_URL",    os.getenv("ANTHROPIC_BASE_URL", ""),       "API 端点"),
+    ("MODEL_ID",              os.getenv("MODEL_ID", ""),                 "模型 ID"),
+    ("NOVEL_AGENT_TRACE",     os.getenv("NOVEL_AGENT_TRACE", "0"),       "Trace 日志"),
+    ("NOVEL_AGENT_STREAM",    os.getenv("NOVEL_AGENT_STREAM", ""),       "流式输出"),
+    ("NEO4J_URI",             os.getenv("NEO4J_URI", ""),                "Neo4j 地址"),
+    ("NEO4J_PASSWORD",        bool(os.getenv("NEO4J_PASSWORD")),         "Neo4j 密码"),
+    ("GRAPH_AGENT_DIRECT_APPLY", os.getenv("GRAPH_AGENT_DIRECT_APPLY", ""), "图谱直写"),
+]
+print("📋 环境变量状态：")
+for _key, _val, _label in _ENV_STATUS:
+    if isinstance(_val, bool):
+        _icon = "✅" if _val else "❌"
+        _display = ""
+    elif _val:
+        _icon = "✅"
+        _display = f" {_val}" if _key not in ("NEO4J_PASSWORD", "ANTHROPIC_API_KEY") else ""
+    else:
+        _icon = "❌"
+        _display = " 未设置"
+    print(f"  {_icon} {_label}{_display}")
+print()
+
 if os.getenv("ANTHROPIC_BASE_URL"):
     os.environ.pop("ANTHROPIC_AUTH_TOKEN", None)
 
