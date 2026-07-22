@@ -138,7 +138,6 @@ try:
     MODEL_RUNTIME = ModelRuntime(
         WORKDIR,
         env_model_id=os.getenv("MODEL_ID"),
-        package_dir=PKG_DIR,
     )
 except ModelConfigError as exc:
     raise SystemExit(f"Model configuration error: {exc}") from exc
