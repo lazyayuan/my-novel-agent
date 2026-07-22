@@ -804,7 +804,23 @@ function updateWsIndicator(name) {
 document.getElementById('btnFolder').addEventListener('click', async () => {
   if (window.showDirectoryPicker) {
     try {
-      const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      let dirHandle;
+      // 向上查找 planning/finalizations 目录
+      for (let attempt = 0; attempt < 3; attempt++) {
+        dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        // 检查是否有 planning/finalizations/ 子目录
+        let found = false;
+        try {
+          const planningDir = await dirHandle.getDirectoryHandle('planning');
+          await planningDir.getDirectoryHandle('finalizations');
+          found = true;
+        } catch {}
+        if (found) break;
+        if (attempt < 2) {
+          const ok = confirm(`在 "${dirHandle.name}" 中未找到 planning/finalizations/ 目录。\n请选择其上级目录重试（${attempt + 1}/3）。`);
+          if (!ok) return;
+        }
+      }
       await saveWorkspace(dirHandle);
       dirHandleCache = dirHandle;
       await loadFromDirHandle(dirHandle);
