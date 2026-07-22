@@ -4906,6 +4906,10 @@ HOOKS = HookManager(workdir=WORKDIR)
 
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
 MEMORY_RUNTIME = OpenVikingMemoryRuntime.from_env()
+if MEMORY_RUNTIME.is_configured():
+    print(f"[memory] {'enabled' if MEMORY_RUNTIME.enabled else 'disabled'}")
+else:
+    print("[memory] 未配置 OPENVIKING_PATH")
 MCP_RUNTIME = MCPRuntime(WORKDIR)
 MCP_RUNTIME.initialize()
 NOVEL_WORKSPACE = NovelWorkspaceManager(WORKDIR, env_graph_project_id=ACTIVE_GRAPH_PROJECT_ID)
