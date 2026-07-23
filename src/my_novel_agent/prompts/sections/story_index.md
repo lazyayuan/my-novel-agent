@@ -1,10 +1,15 @@
 章节索引（Chapter Index）：
 
-路径：`chapters/index.md`
+两层结构，控制 token 开销：
+- 顶层：`chapters/index.md` — 每 10 章一条摘要（1-2 行），永远很小
+- 区间：`chapters/index/CH-XXX-YYY.md` — 该区间逐章详细条目（如 `CH-001-010.md`、`CH-011-020.md`）
 
 ## 写入规则（仅writer_agent）
 
-写完章节文件后、写 ledger 草案前，立即向 `chapters/index.md` 追加本章条目。格式：
+写完章节文件后、写 ledger 草案前，执行索引写入：
+
+### 每章必做
+向对应区间文件追加本章条目（如 CH-013 → `chapters/index/CH-011-020.md`）。格式：
 
 ```markdown
 ## CH-### 章节标题
@@ -14,8 +19,16 @@
 ```
 
 - 概览 3-5 行，侧重"发生了什么 + 留下了什么悬念"，不做主题分析。
-- 如果 `chapters/index.md` 不存在，创建它并写入第一个条目。
+- 如果区间文件不存在，创建它。
 - 追加到文件末尾，不修改已有条目。
+
+### 每写满 10 章时额外做
+当写完的章节编号是 10 的倍数（CH-010、CH-020、CH-030...），在顶层 `chapters/index.md` 追加该区间的一句话摘要：
+
+```markdown
+## CH-001-010
+一句话概括这 10 章的整体弧线和关键转折。
+```
 
 ## 探索规则（plan_agent / writer_agent）
 
@@ -25,6 +38,6 @@
 2. 如果图谱信息不够具体（缺少过程、缺少细节），派 sub_agent 探索索引：
    - 使用 `task` + `agent_type="Explore"`。
    - 委派包必须包含：要回答的所有问题（一次性列完，不要分多次派）、已知线索（图谱给的结构化事实）。
-   - sub_agent 工作流：读 `chapters/index.md` → 定位相关章节 → 读对应章节原文 → 返回整理好的事实摘要。
-3. 如果 `chapters/index.md` 不存在或缺少目标章节条目，sub_agent 直接读对应章节原文。
+   - sub_agent 工作流：读 `chapters/index.md`（顶层）→ 定位相关区间 → 读对应区间文件 → 必要时读章节原文 → 返回整理好的事实摘要。
+3. 如果索引文件不存在或缺少目标章节条目，sub_agent 直接读对应章节原文。
 4. sub_agent 的最终回复即为结果，不需要写临时文件。
