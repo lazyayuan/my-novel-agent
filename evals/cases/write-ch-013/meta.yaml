@@ -1,10 +1,10 @@
-# evals/cases/write-ch-012/meta.yaml
-id: write-ch-012
+# evals/cases/write-ch-013/meta.yaml
+id: write-ch-013
 version: 1
 category: end-to-end
 difficulty: medium
 timeout_s: 1800
-chapter_id: CH-012
+chapter_id: CH-013
 
 # 扣分阈值（可调）
 thresholds:

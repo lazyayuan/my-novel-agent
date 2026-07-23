@@ -151,7 +151,7 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         "PYTHONIOENCODING": "utf-8",
     }
     proc = subprocess.Popen(
-        [sys.executable, "s_full.py"],
+        [sys.executable, "-m", "my_novel_agent"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -578,7 +578,7 @@ def resume_case(case_dir: Path, run_dir: Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="评测执行引擎")
-    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-012")
+    parser.add_argument("case_dir", help="题目录路径，如 evals/cases/write-ch-013")
     parser.add_argument("--run-root", default="evals/runs")
     parser.add_argument("--traces-root", default=".traces")
     parser.add_argument("--repo-root", default=".")

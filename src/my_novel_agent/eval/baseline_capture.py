@@ -106,7 +106,7 @@ def capture_baseline(run_dir: Path, case_id: str, baselines_root: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="从一次 pass run 抽取基线指标")
     parser.add_argument("run_dir", help="已 pass 的 run 目录路径")
-    parser.add_argument("--case-id", required=True, help="题目录 id，如 write-ch-012")
+    parser.add_argument("--case-id", required=True, help="题目录 id，如 write-ch-013")
     parser.add_argument("--baselines-root", default="evals/baselines")
     args = parser.parse_args()
     out = capture_baseline(Path(args.run_dir), args.case_id, Path(args.baselines_root))

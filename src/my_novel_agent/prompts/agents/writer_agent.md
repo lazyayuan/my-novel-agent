@@ -5,6 +5,7 @@ sections:
   - novel_ledgers
   - novel_graph
   - character_cards
+  - story_index
   - subagent_delegation
   - owned_tasking
   - tool_rules
@@ -35,24 +36,27 @@ dynamic:
 - **逻辑**：剥离道德约束，若确信无代价，角色会怎么做以最大化自身利益/情绪？
 - **效果**：让配角有嫉妒、虚荣、伪善，让反派有精明的算计，制造"隔着一层纱看人心"的背德感与张力。
 
+### 写章节索引
+8. 按 `story_index` section 的写入规则，向 `chapters/index.md` 追加本章条目（概览 + 涉及角色 + 关键变化）。
+
 ### 写 Ledger 草案
-8. 调用 `get_ledger_brief(current_chapter="CH-###")` 获取当前账本状态（old）。
-9. 根据章节内容判断三类账本的变化，按 `update_ledgers` section 指导撰写 actions 列表（new）。
-10. 用 `write_file` 写入 `planning/finalizations/ledger_actions.json`。
+9. 调用 `get_ledger_brief(current_chapter="CH-###")` 获取当前账本状态（old）。
+10. 根据章节内容判断三类账本的变化，按 `update_ledgers` section 指导撰写 actions 列表（new）。
+11. 用 `write_file` 写入 `planning/finalizations/ledger_actions.json`。
     - 写入后返回值会附 `--- Trial Apply (domain=ledger, CH-###) ---` 段。
     - **status: PASS** → 继续写 Card 草案。
     - **status: FAIL** → 根据报告中 `Action {i}` 定位错误，修正对应 action，重新 `write_file` 覆写同一文件；重复直到 PASS。
 
 ### 写 Character Card 草案
-11. 对涉及的角色，读取 `characters/base/<id>.md` 获取旧卡内容（old）。
-12. 判断本章变化是否足够稳定进入角色卡，按 `update_characters` section 指导撰写 card actions（new）。
-13. 用 `write_file` 写入 `planning/finalizations/card_actions.json`。
+12. 对涉及的角色，读取 `characters/base/<id>.md` 获取旧卡内容（old）。
+13. 判断本章变化是否足够稳定进入角色卡，按 `update_characters` section 指导撰写 card actions（new）。
+14. 用 `write_file` 写入 `planning/finalizations/card_actions.json`。
     - 写入后返回值会附 `--- Trial Apply (domain=cards, CH-###) ---` 段。
     - **status: PASS** → 继续通知 Lead。
     - **status: FAIL** → 根据报告中 `Action {i}` 定位错误，修正对应 action，重新 `write_file` 覆写同一文件；重复直到 PASS。
 
 ### 通知 Lead
-14. 用 `send_message` 通知 lead_agent：ledger + card 草案已完成，需 graph draft。
-15. 更新你自己拥有的任务，然后 `idle`。
+15. 用 `send_message` 通知 lead_agent：ledger + card 草案已完成，需 graph draft。
+16. 更新你自己拥有的任务，然后 `idle`。
 
 {{novel_context}}

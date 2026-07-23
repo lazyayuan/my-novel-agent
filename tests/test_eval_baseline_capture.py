@@ -43,7 +43,7 @@ class TestCaptureBaseline(unittest.TestCase):
     def _make_run(self, root: Path, result: str, sid: str):
         run_dir = root / "run-1"
         run_dir.mkdir(parents=True)
-        (run_dir / "meta.json").write_text(json.dumps({"case_id": "write-ch-012", "workflow_rev": "abc", "started_at": "s", "ended_at": "e"}, ensure_ascii=False), encoding="utf-8")
+        (run_dir / "meta.json").write_text(json.dumps({"case_id": "write-ch-013", "workflow_rev": "abc", "started_at": "s", "ended_at": "e"}, ensure_ascii=False), encoding="utf-8")
         (run_dir / "score.yaml").write_text(f"result: {result}\ntrial_score: 90\n", encoding="utf-8")
         _write_transcript(run_dir / "transcript.jsonl", sid)
         return run_dir
@@ -53,7 +53,7 @@ class TestCaptureBaseline(unittest.TestCase):
             tmp = Path(tmp)
             run_dir = self._make_run(tmp, "pass", "202606231200-abcd")
             baselines = tmp / "baselines"
-            out = capture_baseline(run_dir, "write-ch-012", baselines)
+            out = capture_baseline(run_dir, "write-ch-013", baselines)
             self.assertTrue(out.exists())
             data = json.loads(out.read_text(encoding="utf-8"))
             self.assertIn("session", data)
@@ -61,7 +61,7 @@ class TestCaptureBaseline(unittest.TestCase):
             self.assertEqual(data["session"]["total_output_tokens"], 50)
             self.assertEqual(data["by_agent"]["lead"]["total_output_tokens"], 50)
             self.assertEqual(out.name, "metrics.json")
-            self.assertIn("write-ch-012", str(out))
+            self.assertIn("write-ch-013", str(out))
 
     def test_fail_run_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -69,16 +69,16 @@ class TestCaptureBaseline(unittest.TestCase):
             run_dir = self._make_run(tmp, "fail", "202606231200-abcd")
             baselines = tmp / "baselines"
             with self.assertRaises(ValueError):
-                capture_baseline(run_dir, "write-ch-012", baselines)
-            self.assertFalse((baselines / "write-ch-012" / "metrics.json").exists())
+                capture_baseline(run_dir, "write-ch-013", baselines)
+            self.assertFalse((baselines / "write-ch-013" / "metrics.json").exists())
 
     def test_idempotent_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             run_dir = self._make_run(tmp, "pass", "202606231200-abcd")
             baselines = tmp / "baselines"
-            p1 = capture_baseline(run_dir, "write-ch-012", baselines)
-            p2 = capture_baseline(run_dir, "write-ch-012", baselines)
+            p1 = capture_baseline(run_dir, "write-ch-013", baselines)
+            p2 = capture_baseline(run_dir, "write-ch-013", baselines)
             self.assertEqual(p1, p2)
             self.assertTrue(p2.exists())
 

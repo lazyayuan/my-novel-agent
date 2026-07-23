@@ -39,7 +39,7 @@ class TestRunArtifactPaths(unittest.TestCase):
     def test_run_artifact_creates_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "20260620-120000-abc123"
-            artifact = RunArtifact(run_dir=run_dir, case_id="write-ch-012")
+            artifact = RunArtifact(run_dir=run_dir, case_id="write-ch-013")
             artifact.ensure_dirs()
             self.assertTrue(run_dir.exists())
             self.assertTrue((run_dir / "artifacts").exists())
@@ -50,15 +50,15 @@ class TestRunCase(unittest.TestCase):
         from my_novel_agent.eval.trace import TraceSession
         return TraceSession(session_id="202606201200-abcd", model="test-model")
 
-    @patch("eval_run.Neo4jIsolation")
-    @patch("eval_run.WorktreeIsolation")
-    @patch("eval_run.run_subject")
-    @patch("eval_run.parse_trace_session")
-    @patch("eval_run.render_for_judge")
-    @patch("eval_run.render_for_judge_by_agent")
-    @patch("eval_run.ArtifactScorer")
-    @patch("eval_run.MetricDeltaScorer")
-    @patch("eval_run.judge_run")
+    @patch("my_novel_agent.eval.run.Neo4jIsolation")
+    @patch("my_novel_agent.eval.run.WorktreeIsolation")
+    @patch("my_novel_agent.eval.run.run_subject")
+    @patch("my_novel_agent.eval.run.parse_trace_session")
+    @patch("my_novel_agent.eval.run.render_for_judge")
+    @patch("my_novel_agent.eval.run.render_for_judge_by_agent")
+    @patch("my_novel_agent.eval.run.ArtifactScorer")
+    @patch("my_novel_agent.eval.run.MetricDeltaScorer")
+    @patch("my_novel_agent.eval.run.judge_run")
     def test_run_case_full_flow(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j):
         mock_wt_inst = MagicMock(); mock_wt_inst.setup.return_value = Path("/fake/worktree"); mock_wt.return_value = mock_wt_inst
         mock_n4j_inst = MagicMock(); mock_n4j_inst.setup.return_value = {"NEO4J_URI": "bolt://localhost:1", "NEO4J_PASSWORD": "x"}; mock_n4j.return_value = mock_n4j_inst
@@ -91,8 +91,8 @@ class TestRunCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_root = Path(tmp) / "runs"
             case_dir = Path(tmp) / "case"; case_dir.mkdir()
-            (case_dir / "meta.yaml").write_text("id: write-ch-012\ntimeout_s: 60\n", encoding="utf-8")
-            (case_dir / "task.md").write_text("写第11章", encoding="utf-8")
+            (case_dir / "meta.yaml").write_text("id: write-ch-013\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "task.md").write_text("写第13章", encoding="utf-8")
             (case_dir / "rubric.md").write_text("rubric", encoding="utf-8")
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
             result = run_case(case_dir=case_dir, run_root=run_root, traces_root=Path(tmp) / "traces",
@@ -112,15 +112,15 @@ class TestRunCase(unittest.TestCase):
             mock_wt_inst.teardown.assert_called_once()
             mock_n4j_inst.teardown.assert_called_once()
 
-    @patch("eval_run.Neo4jIsolation")
-    @patch("eval_run.WorktreeIsolation")
-    @patch("eval_run.run_subject")
-    @patch("eval_run.parse_trace_session")
-    @patch("eval_run.render_for_judge")
-    @patch("eval_run.render_for_judge_by_agent")
-    @patch("eval_run.ArtifactScorer")
-    @patch("eval_run.MetricDeltaScorer")
-    @patch("eval_run.judge_run")
+    @patch("my_novel_agent.eval.run.Neo4jIsolation")
+    @patch("my_novel_agent.eval.run.WorktreeIsolation")
+    @patch("my_novel_agent.eval.run.run_subject")
+    @patch("my_novel_agent.eval.run.parse_trace_session")
+    @patch("my_novel_agent.eval.run.render_for_judge")
+    @patch("my_novel_agent.eval.run.render_for_judge_by_agent")
+    @patch("my_novel_agent.eval.run.ArtifactScorer")
+    @patch("my_novel_agent.eval.run.MetricDeltaScorer")
+    @patch("my_novel_agent.eval.run.judge_run")
     def test_run_case_artifact_incomplete_skips_metric(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j):
         mock_wt_inst = MagicMock(); mock_wt_inst.setup.return_value = Path("/fake/wt"); mock_wt.return_value = mock_wt_inst
         mock_n4j_inst = MagicMock(); mock_n4j_inst.setup.return_value = {}; mock_n4j.return_value = mock_n4j_inst
@@ -166,22 +166,22 @@ class TestRunCase(unittest.TestCase):
 
 
 class TestMainCLI(unittest.TestCase):
-    @patch("eval_run.run_case")
-    @patch("eval_run.build_judge_client")
-    @patch("eval_run.load_baseline")
+    @patch("my_novel_agent.eval.run.run_case")
+    @patch("my_novel_agent.eval.run.build_judge_client")
+    @patch("my_novel_agent.eval.run.load_baseline")
     def test_main_invokes_run_case(self, mock_baseline, mock_client, mock_run):
         mock_baseline.return_value = {"session": {}, "by_agent": {}}
         mock_client.return_value = MagicMock()
         mock_run.return_value = {"result": "pass", "trial_score": 90}
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            case_dir = tmp / "cases" / "write-ch-012"
+            case_dir = tmp / "cases" / "write-ch-013"
             case_dir.mkdir(parents=True)
-            (case_dir / "meta.yaml").write_text("id: write-ch-012\ntimeout_s: 60\n", encoding="utf-8")
+            (case_dir / "meta.yaml").write_text("id: write-ch-013\ntimeout_s: 60\n", encoding="utf-8")
             (case_dir / "task.md").write_text("t", encoding="utf-8")
             (case_dir / "rubric.md").write_text("r", encoding="utf-8")
             (case_dir / "env.yaml").write_text("chapter_id: CH-011", encoding="utf-8")
-            argv = ["eval_run.py", str(case_dir), "--run-root", str(tmp / "runs"), "--traces-root", str(tmp / "traces"), "--repo-root", str(tmp), "--worktree-root", str(tmp / "wt"), "--judge-model", "m"]
+            argv = ["my_novel_agent.eval.run", str(case_dir), "--run-root", str(tmp / "runs"), "--traces-root", str(tmp / "traces"), "--repo-root", str(tmp), "--worktree-root", str(tmp / "wt"), "--judge-model", "m"]
             with patch.object(sys, "argv", argv):
                 from my_novel_agent.eval.run import main
                 code = main()

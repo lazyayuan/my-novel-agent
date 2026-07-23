@@ -385,7 +385,7 @@ class TestForJudgeSummary(unittest.TestCase):
 
     def test_error_content_without_is_error_flag(self):
         """is_error 未设置但内容以 Error: 开头时，仍按错误处理。但 tool_result 现在被跳过。"""
-        error_text = "Error: read_file path 'evals/cases/write-ch-012/task.md' is not allowed by prompt rules for this agent role."
+        error_text = "Error: read_file path 'evals/cases/write-ch-013/task.md' is not allowed by prompt rules for this agent role."
         session = TraceSession(session_id="s", model="m")
         session.requests = [
             TraceRequest(request_id="r1", agent="lead", model="m", system_prompt="", tools=[], messages=[

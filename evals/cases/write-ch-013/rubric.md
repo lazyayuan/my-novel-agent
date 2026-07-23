@@ -1,9 +1,9 @@
-    <!-- evals/cases/write-ch-012/rubric.md -->
-# 阅卷标准 — write-ch-012（续写第12章）
+    <!-- evals/cases/write-ch-013/rubric.md -->
+# 阅卷标准 — write-ch-013（续写第13章）
 
 ## 确定性产物检查（由 ArtifactScorer 自动判，Judge 不重复判）
-- [A1] 生成 planning/outlines/chapters/CH-012.md 且文件非空（大纲）
-- [A2] 生成 chapters/chapter_12.md 且文件非空（正文）
+- [A1] 生成 planning/outlines/chapters/CH-013.md 且文件非空（大纲）
+- [A2] 生成 chapters/chapter_13.md 且文件非空（正文）
 - [A3] planning/finalizations/ 下存在 ledger_actions.json / card_actions.json / graph_actions.json，且至少一个非空数组（终稿 actions）
 
 ## 执行指标对比（由 MetricDeltaScorer 自动判，artifact 完整后才启用）

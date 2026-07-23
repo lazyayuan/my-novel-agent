@@ -4,6 +4,7 @@ sections:
   - core
   - novel_outlines
   - novel_graph
+  - story_index
   - subagent_delegation
   - owned_tasking
   - tool_rules
