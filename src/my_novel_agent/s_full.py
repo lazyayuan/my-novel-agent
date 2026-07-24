@@ -55,6 +55,8 @@ from my_novel_agent.edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TO
 from my_novel_agent.file_lock import get_file_lock_manager
 from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
 from my_novel_agent.prompt_runtime import PromptRuntime
+from my_novel_agent.repl_commands import ReplCommand
+from my_novel_agent.repl_commands import REPL_COMMANDS
 from my_novel_agent.repl_commands import render_repl_command_help
 from my_novel_agent.repl_input import create_repl_prompt
 from my_novel_agent.repl_input import read_repl_input
@@ -2205,6 +2207,9 @@ class SkillLoader:
                             meta[k.strip()] = v.strip()
                     body = match.group(2).strip()
                 name = meta.get("name", f.parent.name)
+                # agent_callable 默认 true
+                if "agent_callable" not in meta:
+                    meta["agent_callable"] = "true"
                 self.skills[name] = {"meta": meta, "body": body}
 
     def descriptions(self) -> str:
@@ -2212,10 +2217,18 @@ class SkillLoader:
         return "\n".join(f"  - {n}: {s['meta'].get('description', '-')}" for n, s in self.skills.items())
 
     def metadata(self) -> list:
+        """返回 agent_callable=true 的 skill列表，用于 load_skill 工具。"""
         return [
             {"name": name, "description": skill["meta"].get("description", "-")}
             for name, skill in self.skills.items()
+            if skill["meta"].get("agent_callable", "true").lower() == "true"
         ]
+
+    def get_agent_target(self, name: str) -> str:
+        """获取 skill的目标 agent，未指定返回 None。"""
+        s = self.skills.get(name)
+        if not s: return None
+        return s["meta"].get("agent") or None
 
     def load(self, name: str) -> str:
         s = self.skills.get(name)
@@ -4245,6 +4258,15 @@ BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
 USER_QUESTIONS = UserQuestionManager()
+
+# 动态注册 skill为斜杠命令
+for _skill_name, _skill_info in SKILLS.skills.items():
+    _desc = _skill_info['meta'].get('description', '-')
+    REPL_COMMANDS.append(ReplCommand(
+        usage=f"/{_skill_name}",
+        description=f"加载 skill: {_desc}",
+        insert_text=f"/{_skill_name}"
+    ))
 
 
 def _render_pending_questions() -> str:
@@ -6357,6 +6379,41 @@ def _handle_repl_checkpoint_commands(cmd: str, _query: str, _history: list):
     return "continue"
 
 
+def _handle_repl_skill_commands(cmd: str, _query: str, _history: list):
+    """Handle direct skill name commands (e.g., /graph refinement)."""
+    # 处理直接 skill名称命令（如 /graph refinement）
+    if cmd.startswith("/") and not cmd.startswith("/skill"):
+        skill_name = cmd[1:].strip()  # 去掉前导 /
+        if skill_name in SKILLS.skills:
+            agent_target = SKILLS.get_agent_target(skill_name)
+            if agent_target:
+                # 有 agent 字段：创建任务给指定 agent
+                skill_content = SKILLS.load(skill_name)
+                try:
+                    result_json = TASK_MGR.create(
+                        subject=f"执行 skill: {skill_name}",
+                        context=skill_content,
+                        owner=agent_target,
+                    )
+                    task = json.loads(result_json)
+                    safe_print_text(f"已创建任务 #{task['id']}，{agent_target} 将自动执行 [{skill_name}]")
+                    log_event("repl_command", "skill", {
+                        "command": cmd, "skill_name": skill_name,
+                        "agent": agent_target, "task_id": task["id"],
+                    })
+                except Exception as exc:
+                    safe_print_text(f"创建任务失败：{exc}")
+                    log_event("repl_command_error", "skill", {"command": cmd, "error": str(exc)})
+            else:
+                # 无 agent 字段：打印 skill内容
+                result = SKILLS.load(skill_name)
+                safe_print_text(result)
+                log_event("repl_command", "skill", {"command": cmd, "skill_name": skill_name})
+            return "continue"
+
+    return None
+
+
 def _dispatch_repl_command(query: str, history: list):
     cmd = query.strip()
     handlers = (
@@ -6368,6 +6425,7 @@ def _dispatch_repl_command(query: str, history: list):
         _handle_repl_runtime_commands,
         _handle_repl_finalization_commands,
         _handle_repl_checkpoint_commands,
+        _handle_repl_skill_commands,
     )
     for handler in handlers:
         action = handler(cmd, query, history)

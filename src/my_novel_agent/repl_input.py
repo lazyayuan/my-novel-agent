@@ -27,7 +27,8 @@ if patch_stdout is not None and not sys.stdin.isatty():
 
 class SlashCommandCompleter(Completer):
     def __init__(self, commands=None):
-        self.commands = list(commands or REPL_COMMANDS)
+        # 直接引用 REPL_COMMANDS，而不是创建副本，以便动态添加的命令能被识别
+        self.commands = commands if commands is not None else REPL_COMMANDS
 
     def get_completions(self, document, complete_event):
         if Completion is None:
