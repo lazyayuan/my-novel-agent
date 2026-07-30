@@ -1,325 +1,297 @@
-import ast
-import copy
+"""TeammateManager._loop work 段迁移到 AgentLoop.run() 后的错误恢复回归测试。
+
+harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+stream_messages_create 等模块级依赖；以 object.__new__ 构造真实
+TeammateManager 实例（跳过 __init__ 的文件 I/O），monkeypatch 实例依赖
+（bus/dispatch/status/history/guards）；直接同步调用 tm._loop，
+非 fixed teammate 的 idle phase 以短 POLL_INTERVAL/IDLE_TIMEOUT 超时退出。
+fake 响应为骨架契约形态（属性对象 + dict 化 content 块 + dict 化 usage）。
+"""
 import json
 import types
 import unittest
-from pathlib import Path
+from unittest import mock
+
+from my_novel_agent import s_full
 
 
-class _ToolUseBlock:
-    def __init__(self, block_id: str, name: str, tool_input: dict):
-        self.type = "tool_use"
-        self.id = block_id
-        self.name = name
-        self.input = tool_input
+class _FakeResponse:
+    """骨架契约响应：属性访问 + dict 块 + dict usage。"""
 
-
-class _TextBlock:
-    def __init__(self, text: str):
-        self.type = "text"
-        self.text = text
-
-
-class _Response:
-    def __init__(self, stop_reason: str, content: list):
+    def __init__(self, stop_reason="end_turn", content=None, usage=None):
         self.stop_reason = stop_reason
-        self.content = content
-        self.usage = None
+        self.content = content if content is not None else [{"type": "text", "text": "完成"}]
+        self.usage = usage or {"input_tokens": 10, "output_tokens": 5}
 
 
-class _FakeMessages:
-    def __init__(self, responses: list):
+def _tool_use(name="bash", tool_input=None, tool_id="tool-1"):
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": tool_input or {}}
+
+
+class _FakeStream:
+    """记录调用参数、按序返回预设响应的 stream_messages_create 替身。"""
+
+    def __init__(self, responses):
         self._responses = list(responses)
         self.calls = []
 
-    def create(self, **kwargs):
-        self.calls.append(copy.deepcopy(kwargs))
-        if not self._responses:
-            raise AssertionError("No prepared response left for client.messages.create")
-        return self._responses.pop(0)
-
-
-class _FakeClient:
-    def __init__(self, responses: list):
-        self.messages = _FakeMessages(responses)
+    def __call__(self, *, model, system, messages, tools, max_tokens,
+                 print_stream=True, agent=""):
+        self.calls.append({
+            "model": model,
+            "system": system,
+            "messages": [dict(m) for m in messages],
+            "tools": tools,
+            "max_tokens": max_tokens,
+        })
+        idx = min(len(self.calls) - 1, len(self._responses) - 1)
+        return self._responses[idx]
 
 
 class _FakeBus:
-    def __init__(self, inbox_sequences: list):
+    """MessageBus 替身：read_inbox 按次返回预设序列（耗尽后空列表），send 捕获。"""
+
+    def __init__(self, inbox_sequences):
         self._inbox_sequences = list(inbox_sequences)
         self.sent = []
 
-    def read_inbox(self, name: str):
+    def read_inbox(self, name):
         if self._inbox_sequences:
             return self._inbox_sequences.pop(0)
         return []
 
-    def send(self, sender: str, to: str, content: str, msg_type: str = "message", extra: dict = None, msg_id: str = None):
-        self.sent.append({
-            "from": sender,
-            "to": to,
-            "content": content,
-            "type": msg_type,
-            "extra": extra or {},
-            "msg_id": msg_id,
-        })
-        return f"Sent {msg_type} to {to} [msg_id={msg_id or 'fake'}]"
+    def send(self, sender, to, content, msg_type="message", extra=None, msg_id=None):
+        self.sent.append({"from": sender, "to": to, "content": content, "type": msg_type})
+        return f"Sent {msg_type} to {to}"
+
+    def set_reply_target(self, *args, **kwargs):
+        pass
+
+    def add_pending_incoming(self, *args, **kwargs):
+        pass
+
+    def mark_replied_from_send(self, *args, **kwargs):
+        pass
 
 
-class _FakeTeammateSelf:
-    def __init__(self, bus, dispatch_impl):
-        self.config = {"team_name": "default"}
-        self.bus = bus
-        self._dispatch_impl = dispatch_impl
-        self.status_transitions = []
-        self.appended_history = []
-        self._restart_counts = {}
-
-    def _prompt_name_for(self, name: str) -> str:
-        return "teammate"
-
-    def tools_for_agent(self, name: str) -> list:
-        return [{"name": "bash"}]
-
-    def _set_status(self, name: str, status: str):
-        self.status_transitions.append((name, status))
-
-    def _dispatch_tool(self, name: str, tool_name: str, tool_input: dict) -> str:
-        return self._dispatch_impl(name, tool_name, tool_input)
-
-    def _find_auto_claim_task(self, name: str):
-        return None
-
-    def _append_member_history(self, name: str, messages: list):
-        self.appended_history.extend(messages)
-
-    def _check_exit_guards(self, *args, **kwargs):
-        return False
+def _make_teammate(bus, dispatch):
+    """构造真实 TeammateManager 实例（跳过 __init__）并注入测试依赖。"""
+    tm = object.__new__(s_full.TeammateManager)
+    tm.config = {"team_name": "default", "members": []}
+    tm.bus = bus
+    tm.task_mgr = None
+    tm.threads = {}
+    tm._restart_counts = {}
+    tm.status_transitions = []
+    tm.appended_history = []
+    tm._prompt_name_for = lambda name: "teammate"
+    tm.tools_for_agent = lambda name: [{"name": "bash"}]
+    tm._dispatch_tool = dispatch
+    tm._find_auto_claim_task = lambda name: None
+    tm._check_exit_guards = lambda *args, **kwargs: False
+    tm._set_status = lambda name, status: tm.status_transitions.append((name, status))
+    tm._append_member_history = lambda name, messages: tm.appended_history.extend(messages)
+    return tm
 
 
-class _FakeTodo:
-    def __init__(self, has_open_items: bool):
-        self._has_open_items = has_open_items
-
-    def has_open_items(self, agent_name: str = "unknown") -> bool:
-        return self._has_open_items
-
-
-def _load_teammate_loop_func(globals_dict: dict):
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    teammate_cls = next(
-        node for node in module.body if isinstance(node, ast.ClassDef) and node.name == "TeammateManager"
-    )
-    loop_node = next(
-        node for node in teammate_cls.body if isinstance(node, ast.FunctionDef) and node.name == "_loop"
-    )
-    fragment = ast.Module(body=[loop_node], type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
-    namespace = dict(globals_dict)
-    exec(code, namespace)
-    return namespace["_loop"]
+def _boom(name, tool_name, tool_input):
+    raise RuntimeError("boom")
 
 
 class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
-    def _base_globals(self, client_obj, events: list):
-        def _stream_messages_create(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
-            return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
-        return {
-            "is_fixed_teammate": lambda _name: False,
-            "build_agent_log_context": lambda *args, **kwargs: {"agent_name": "worker-1"},
-            "log_event": lambda event, component, payload: events.append((event, component, payload)),
-            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "teammate system prompt"),
-            "client": client_obj,
-            "MODEL": "test-model",
-            "snapshot_usage": lambda _resp: {},
-            "json": json,
-            "time": __import__("time"),
-            "uuid": __import__("uuid"),
-            "traceback": __import__("traceback"),
-            "run_with_timeout": lambda fn, **kwargs: fn(**kwargs),
-            "POLL_INTERVAL": 0,
-            "IDLE_TIMEOUT": 0,
-            "TODO": _FakeTodo(False),
-            "max_output_tokens_for_model": lambda _mid: 4096,
-            "auto_compact": lambda msgs: msgs,
-            "_get_novel_context": lambda: "",
+    def setUp(self):
+        self.events = []
+        self.stream = _FakeStream([_FakeResponse()])
+        self.summaries = []
+        self.end_scopes = []
+        self.todo = types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False)
+        self.inbox_sequences = []
+        self.dispatch = lambda name, tool_name, tool_input: "ok"
+
+        def _log_event(event, component, payload):
+            self.events.append((event, component, payload))
+
+        self.patches = {
+            "stream_messages_create": self.stream,
+            "PROMPTS": types.SimpleNamespace(build=lambda *a, **k: "teammate system prompt"),
             "TRACE": None,
-            "stream_messages_create": _stream_messages_create,
-            "_resolve_stream_enabled": lambda _name: False,
+            "PROGRESS": None,
+            "MCP_RUNTIME": None,
             "TOOLS": [{"name": "bash", "input_schema": {"properties": {}, "required": []}}],
+            "TODO": self.todo,
+            "ACTIVE_GRAPH_PROJECT_ID": None,
+            "POLL_INTERVAL": 0.001,
+            "IDLE_TIMEOUT": 0.01,
+            "is_fixed_teammate": lambda name: False,
+            "build_agent_log_context": lambda *a, **k: {"agent_name": "worker-1"},
+            "log_event": _log_event,
+            "_get_novel_context": lambda: "",
+            "current_model_id": lambda: "test-model",
+            "max_output_tokens_for_model": lambda model: 4096,
+            "context_window_for_model": lambda model: 100000,
+            "snapshot_usage": lambda resp: dict(getattr(resp, "usage", None) or {}),
+            "observe_context_estimate": lambda *a, **k: {"payload_units": 1},
+            "observe_context_actual": lambda *a, **k: {},
+            "begin_usage_scope": lambda agent: {"agent": agent},
+            "end_usage_scope": lambda scope: self.end_scopes.append(scope),
+            "emit_token_summary": lambda agent, model_id, scope=None: self.summaries.append(
+                (agent, model_id, scope)
+            ),
+            "summarize_log_value": lambda value: {"preview": str(value)[:50]},
+            "tool_output_log_fields": lambda tool_name, output, status: {"output": str(output)[:100]},
+            "_tool_progress_snapshot": lambda tool_name, output, status: (
+                f"{tool_name} 完成", "", str(status) != "ok", "",
+            ),
+            "emit_progress": lambda *a, **k: True,
+            "run_with_timeout": lambda fn, **kw: fn(**kw),
+            "plan_context_compaction": lambda **k: (
+                {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
+                {},
+            ),
+            "rule_compact_messages": lambda messages, **k: types.SimpleNamespace(
+                messages=list(messages), changed=False, tier=0, stats={}, error=None,
+            ),
+            "auto_compact": lambda messages: list(messages),
         }
 
+    def _run(self, name="worker-1"):
+        bus = _FakeBus(self.inbox_sequences)
+        tm = _make_teammate(bus, self.dispatch)
+        with mock.patch.dict(s_full.__dict__, self.patches):
+            tm._loop(name, "writer", "do work")
+        return tm, bus
+
+    def _events(self, name):
+        return [(e, c, p) for (e, c, p) in self.events if e == name]
+
     def test_teammate_tool_error_is_returned_and_work_continues(self):
-        responses = [
-            _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "bad"})]),
-            _Response("end_turn", [_TextBlock("继续完成")]),
-        ]
-        client_obj = _FakeClient(responses)
-        events = []
+        """单个工具异常 → 中文错误内容 + is_error 回给模型，work 继续到 end_turn。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("bash", {"command": "bad"}, tool_id="tool-1")]),
+            _FakeResponse("end_turn", [{"type": "text", "text": "继续完成"}]),
+        ])
+        self.patches["stream_messages_create"] = self.stream
         call_count = {"n": 0}
 
-        def dispatch_impl(_name, _tool_name, _tool_input):
+        def _dispatch(name, tool_name, tool_input):
             call_count["n"] += 1
             if call_count["n"] == 1:
                 raise RuntimeError("boom")
             return "ok"
 
-        bus = _FakeBus(
-            [
-                [],
-                [],
-                [{"type": "shutdown_request", "request_id": "req-1"}],
-            ]
-        )
-        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
-        loop_func = _load_teammate_loop_func(self._base_globals(client_obj, events))
+        self.dispatch = _dispatch
+        self.inbox_sequences = [[], []]
 
-        loop_func(fake_self, "worker-1", "writer", "do work", False)
+        tm, _bus = self._run()
 
-        self.assertEqual(2, len(client_obj.messages.calls))
-        second_call_messages = client_obj.messages.calls[1]["messages"]
-        tool_result_items = second_call_messages[-1]["content"]
-        self.assertEqual(1, len(tool_result_items))
-        self.assertEqual("tool_result", tool_result_items[0]["type"])
-        self.assertEqual("tool-1", tool_result_items[0]["tool_use_id"])
-        self.assertIn("Error: boom", tool_result_items[0]["content"])
-        self.assertTrue(tool_result_items[0].get("is_error"))
-        self.assertFalse(
-            any(
-                event_name == "agent_shutdown" and payload.get("reason") == "tool_error"
-                for event_name, _component, payload in events
-            )
-        )
+        self.assertEqual(2, len(self.stream.calls))
+        tool_result_msg = self.stream.calls[1]["messages"][-1]
+        self.assertEqual("user", tool_result_msg["role"])
+        tool_results = [b for b in tool_result_msg["content"] if b.get("type") == "tool_result"]
+        self.assertEqual(1, len(tool_results))
+        self.assertEqual("tool-1", tool_results[0]["tool_use_id"])
+        self.assertIn("工具 bash 调用失败", tool_results[0]["content"])
+        self.assertTrue(tool_results[0].get("is_error"))
+        # 单次错误不触发 error_limit，work 正常结束后进 idle，最终 idle 超时退出
+        shutdowns = [p for _e, _c, p in self._events("agent_shutdown")]
+        self.assertFalse(any(p.get("reason") == "tool_error_limit_exceeded" for p in shutdowns))
+        self.assertTrue(any(p.get("reason") == "idle_timeout" for p in shutdowns))
+        # work 正常收尾进入 idle phase（而非错误超限直接 shutdown）
+        self.assertIn(("worker-1", "idle"), tm.status_transitions)
 
-    def test_teammate_shutdown_after_more_than_five_tool_errors(self):
+    def test_teammate_shutdown_on_sixth_error_round_counts_per_round(self):
+        """per_round 语义：一轮多个工具失败只计 1 次，第 6 个错误轮 → shutdown 全套副作用。"""
         responses = [
-            _Response("tool_use", [_ToolUseBlock(f"tool-{idx}", "bash", {"command": f"cmd-{idx}"})])
-            for idx in range(1, 7)
+            _FakeResponse("tool_use", [
+                _tool_use("bash", {"command": f"a{i}"}, tool_id=f"t{i}a"),
+                _tool_use("bash", {"command": f"b{i}"}, tool_id=f"t{i}b"),
+            ])
+            for i in range(5)
         ]
-        client_obj = _FakeClient(responses)
-        events = []
+        responses.append(_FakeResponse("tool_use", [_tool_use("bash", {"command": "c"}, tool_id="t5c")]))
+        self.stream = _FakeStream(responses)
+        self.patches["stream_messages_create"] = self.stream
+        self.dispatch = _boom
+        self.inbox_sequences = [[] for _ in range(6)]
 
-        def dispatch_impl(_name, _tool_name, _tool_input):
-            raise RuntimeError("boom")
+        tm, bus = self._run()
 
-        bus = _FakeBus([[] for _ in range(10)])
-        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
-        loop_func = _load_teammate_loop_func(self._base_globals(client_obj, events))
-
-        loop_func(fake_self, "worker-1", "writer", "do work", False)
-
-        self.assertEqual(6, len(client_obj.messages.calls))
-        error_tool_logs = [
-            payload
-            for event_name, _component, payload in events
-            if event_name == "tool_end" and payload.get("status") == "error"
-        ]
-        self.assertEqual(6, len(error_tool_logs))
-        shutdown_events = [
-            payload for event_name, _component, payload in events if event_name == "agent_shutdown"
-        ]
-        self.assertTrue(shutdown_events)
-        self.assertEqual("tool_error_limit_exceeded", shutdown_events[-1]["reason"])
-        lead_notifications = [m for m in bus.sent if m["to"] == "lead_agent" and m["from"] == "worker-1"]
-        self.assertTrue(lead_notifications, "teammate should notify lead on fatal tool error exit")
-        last_notification = json.loads(lead_notifications[-1]["content"])
-        self.assertEqual(last_notification["type"], "teammate_exit")
-        self.assertEqual(last_notification["reason"], "tool_error_limit_exceeded")
+        # 5 轮双失败 + 第 6 轮单失败 = 6 个错误轮（11 次工具失败）→ error_limit=6
+        self.assertEqual(6, len(self.stream.calls))
+        error_tool_logs = [p for _e, _c, p in self._events("tool_end") if p.get("status") == "error"]
+        self.assertEqual(11, len(error_tool_logs))
+        self.assertIn(("worker-1", "shutdown"), tm.status_transitions)
+        self.assertEqual(1, len(self._events("agent_loop_error")))
+        shutdowns = [p for _e, _c, p in self._events("agent_shutdown")]
+        self.assertTrue(shutdowns)
+        self.assertEqual("tool_error_limit_exceeded", shutdowns[-1]["reason"])
+        self.assertEqual(5, shutdowns[-1]["max_tool_errors"])
+        exit_msgs = [m for m in bus.sent if m["to"] == "lead_agent" and m["from"] == "worker-1"]
+        self.assertTrue(exit_msgs, "工具错误超限退出应通知 lead")
+        payload = json.loads(exit_msgs[-1]["content"])
+        self.assertEqual("teammate_exit", payload["type"])
+        self.assertEqual("tool_error_limit_exceeded", payload["reason"])
+        self.assertEqual("work", payload["phase"])
 
     def test_teammate_gets_todo_reminder_after_five_tool_rounds_without_update(self):
-        responses = [
-            _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "step-1"})]),
-            _Response("tool_use", [_ToolUseBlock("tool-2", "bash", {"command": "step-2"})]),
-            _Response("tool_use", [_ToolUseBlock("tool-3", "bash", {"command": "step-3"})]),
-            _Response("tool_use", [_ToolUseBlock("tool-4", "bash", {"command": "step-4"})]),
-            _Response("tool_use", [_ToolUseBlock("tool-5", "bash", {"command": "step-5"})]),
-            _Response("end_turn", [_TextBlock("完成")]),
-        ]
-        client_obj = _FakeClient(responses)
-        events = []
+        """连续 5 个工具轮未 TodoWrite 且有开放 todo → 第 6 轮消息混入 reminder 文本块。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("bash", {"command": f"step-{i}"}, tool_id=f"t{i}")])
+            for i in range(1, 6)
+        ] + [_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
+        self.patches["stream_messages_create"] = self.stream
+        self.patches["TODO"] = types.SimpleNamespace(has_open_items=lambda agent_name="unknown": True)
+        self.inbox_sequences = [[] for _ in range(6)]
 
-        def dispatch_impl(_name, _tool_name, _tool_input):
-            return "ok"
+        self._run()
 
-        bus = _FakeBus(
-            [
-                [],
-                [],
-                [],
-                [],
-                [],
-                [],
-                [{"type": "shutdown_request", "request_id": "req-1"}],
-            ]
-        )
-        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
-        globals_dict = self._base_globals(client_obj, events)
-        globals_dict["TODO"] = _FakeTodo(True)
-        loop_func = _load_teammate_loop_func(globals_dict)
-
-        loop_func(fake_self, "worker-1", "writer", "do work", False)
-
-        self.assertEqual(6, len(client_obj.messages.calls))
-        sixth_call_messages = client_obj.messages.calls[5]["messages"]
-        reminder_payload = sixth_call_messages[-1]["content"]
+        self.assertEqual(6, len(self.stream.calls))
+        sixth_call_tail = self.stream.calls[5]["messages"][-1]["content"]
         self.assertTrue(
-            any(item.get("type") == "text" and "Update your todos" in item.get("text", "") for item in reminder_payload),
-            reminder_payload,
+            any(
+                b.get("type") == "text" and "Update your todos" in b.get("text", "")
+                for b in sixth_call_tail
+            ),
+            sixth_call_tail,
         )
-        self.assertTrue(any(event_name == "todo_reminder" for event_name, _component, _payload in events))
+        reminders = self._events("todo_reminder")
+        self.assertEqual(1, len(reminders))
+        self.assertEqual(5, reminders[0][2]["rounds_without_todo"])
 
     def test_teammate_loop_uses_current_model_id_when_available(self):
-        model_state = {"id": "model-a"}
+        """stream 调用的 model 参数取自 current_model_id。"""
+        self.patches["current_model_id"] = lambda: "custom-model"
+        self.inbox_sequences = [[]]
 
-        def run_once(expected_model: str):
-            responses = [_Response("end_turn", [_TextBlock("完成")])]
-            client_obj = _FakeClient(responses)
-            events = []
+        self._run()
 
-            def dispatch_impl(_name, _tool_name, _tool_input):
-                return "ok"
-
-            bus = _FakeBus([[], [{"type": "shutdown_request", "request_id": "req-1"}]])
-            fake_self = _FakeTeammateSelf(bus, dispatch_impl)
-            globals_dict = self._base_globals(client_obj, events)
-            globals_dict["current_model_id"] = lambda: model_state["id"]
-            loop_func = _load_teammate_loop_func(globals_dict)
-
-            loop_func(fake_self, "worker-1", "writer", "do work", False)
-
-            self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
-
-        run_once("model-a")
-        model_state["id"] = "model-b"
-        run_once("model-b")
+        self.assertEqual("custom-model", self.stream.calls[0]["model"])
 
     def test_teammate_loop_emits_token_summary_when_work_segment_ends(self):
-        responses = [_Response("end_turn", [_TextBlock("完成")])]
-        client_obj = _FakeClient(responses)
-        events = []
-        summary_calls = []
-        end_scope_calls = []
+        """work 段 end_turn 后进 idle phase，reset_usage_scope 触发 emit_token_summary。"""
+        self.inbox_sequences = [[]]
 
-        def dispatch_impl(_name, _tool_name, _tool_input):
-            return "ok"
+        self._run()
 
-        bus = _FakeBus([[], [{"type": "shutdown_request", "request_id": "req-1"}]])
-        fake_self = _FakeTeammateSelf(bus, dispatch_impl)
-        globals_dict = self._base_globals(client_obj, events)
-        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "worker-1"}
-        globals_dict["emit_token_summary"] = (
-            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
-        )
-        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
-        loop_func = _load_teammate_loop_func(globals_dict)
+        self.assertGreaterEqual(len(self.summaries), 1)
+        self.assertEqual("worker-1", self.summaries[0][0])
+        self.assertGreaterEqual(len(self.end_scopes), 1)
 
-        loop_func(fake_self, "worker-1", "writer", "do work", False)
+    def test_teammate_shutdown_request_in_work_phase_stops_loop(self):
+        """work 段 inbox 读到 shutdown_request → agent_shutdown + 立即 return。"""
+        self.inbox_sequences = [[{"type": "shutdown_request", "request_id": "req-1"}]]
 
-        self.assertGreaterEqual(len(summary_calls), 1)
-        self.assertEqual("worker-1", summary_calls[0][0])
-        self.assertGreaterEqual(len(end_scope_calls), 1)
+        tm, bus = self._run()
+
+        # LoopExit 在 stream 调用前抛出，不应产生模型请求
+        self.assertEqual(0, len(self.stream.calls))
+        self.assertIn(("worker-1", "shutdown"), tm.status_transitions)
+        shutdowns = [p for _e, _c, p in self._events("agent_shutdown")]
+        self.assertEqual(1, len(shutdowns))
+        self.assertEqual("shutdown_request", shutdowns[0]["reason"])
+        self.assertEqual("work", shutdowns[0]["phase"])
+        self.assertEqual("req-1", shutdowns[0]["request_id"])
+        self.assertEqual([], bus.sent)
 
 
 if __name__ == "__main__":
