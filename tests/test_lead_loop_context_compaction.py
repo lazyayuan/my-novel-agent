@@ -1,300 +1,226 @@
-import ast
+"""lead agent_loop 迁移到 AgentLoop 后的上下文压缩回归测试。
+
+harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+stream_messages_create 等模块级依赖；fake 响应为骨架契约形态
+（属性对象 + dict 化 content 块 + dict 化 usage）。
+"""
 import copy
 import types
 import unittest
-from pathlib import Path
+from unittest import mock
+
+from my_novel_agent import s_full
 
 
-class _TextBlock:
-    def __init__(self, text: str):
-        self.type = "text"
-        self.text = text
+class _FakeResponse:
+    """骨架契约响应：属性访问 + dict 块 + dict usage。"""
 
-
-class _ToolUseBlock:
-    def __init__(self, block_id: str, name: str, tool_input: dict):
-        self.type = "tool_use"
-        self.id = block_id
-        self.name = name
-        self.input = tool_input
-
-
-class _Response:
-    def __init__(self, stop_reason: str, content: list):
+    def __init__(self, stop_reason="end_turn", content=None, usage=None):
         self.stop_reason = stop_reason
-        self.content = content
-        self.usage = None
+        self.content = content if content is not None else [{"type": "text", "text": "done"}]
+        self.usage = usage or {"input_tokens": 10, "output_tokens": 5}
 
 
-class _FakeMessages:
-    def __init__(self, responses: list):
+def _tool_use(name="noop", tool_input=None, tool_id="tool-1"):
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": tool_input or {}}
+
+
+class _FakeStream:
+    """记录调用参数、按序返回预设响应的 stream_messages_create 替身。
+
+    响应耗尽后再次调用直接失败，便于抓住"多请求了一轮"的回归。
+    """
+
+    def __init__(self, responses):
         self._responses = list(responses)
         self.calls = []
 
-    def create(self, **kwargs):
-        self.calls.append(copy.deepcopy(kwargs))
-        if not self._responses:
-            raise AssertionError("No prepared response left for client.messages.create")
-        return self._responses.pop(0)
+    def __call__(self, *, model, system, messages, tools, max_tokens,
+                 print_stream=True, agent=""):
+        if len(self.calls) >= len(self._responses):
+            raise AssertionError("stream_messages_create 调用次数超出预设响应数")
+        self.calls.append({
+            "model": model,
+            "system": system,
+            "messages": copy.deepcopy(messages),
+            "tools": tools,
+            "max_tokens": max_tokens,
+        })
+        return self._responses[len(self.calls) - 1]
 
 
-class _FakeClient:
-    def __init__(self, responses: list):
-        self.messages = _FakeMessages(responses)
-
-
-def _load_agent_loop_func(globals_dict: dict):
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    loop_node = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "agent_loop")
-    fragment = ast.Module(body=[loop_node], type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
-    namespace = dict(globals_dict)
-    # Inject module-level polling guard symbols required by agent_loop
-    from my_novel_agent.s_full import POLLING_QUERY_TOOLS, POLLING_PROGRESSIVE_TOOLS, should_inject_polling_guard
-    namespace.setdefault("POLLING_QUERY_TOOLS", POLLING_QUERY_TOOLS)
-    namespace.setdefault("POLLING_PROGRESSIVE_TOOLS", POLLING_PROGRESSIVE_TOOLS)
-    namespace.setdefault("should_inject_polling_guard", should_inject_polling_guard)
-    exec(code, namespace)
-    return namespace["agent_loop"]
+def _plan_decision(tier, input_estimate):
+    """构造 plan_context_compaction 的 (decision, estimate) 二元返回。"""
+    return (
+        types.SimpleNamespace(
+            tier=tier,
+            projected_ratio=0.8,
+            estimated_input_tokens=input_estimate,
+            context_window=200000,
+        ),
+        {"input_estimate": input_estimate},
+    )
 
 
 class LeadLoopContextCompactionTests(unittest.TestCase):
-    def test_lead_loop_applies_rule_compaction_before_model_call(self):
-        events = []
-        progress_calls = []
-        observed_payloads = []
-        responses = [_Response("end_turn", [_TextBlock("完成")])]
-        client_obj = _FakeClient(responses)
+    def setUp(self):
+        self.events = []
+        self.progress_calls = []
+        self.observed_payloads = []
+        self.tool_handlers = {"noop": lambda **_kw: "done"}
+        self.stream = _FakeStream([_FakeResponse()])
+        self.patch_overrides = {}
 
-        globals_dict = {
-            "_callable_or_default": lambda c, d: c if callable(c) else d,
-            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
-            "_prepare_turn_memory_block": lambda _rt, _qt: "",
-            "_resolve_stream_enabled": lambda _agent: False,
-            "max_output_tokens_for_model": lambda _model: 4096,
-            "_get_novel_context": lambda: "",
-            "_render_todo_progress": lambda output: str(output),
-            "safe_print_text": lambda text: None,
-            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
-            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
-            "uuid": __import__("uuid"),
-            "estimate_tokens": lambda _messages: 0,
-            "TOKEN_THRESHOLD": 100000,
-            "auto_compact": lambda messages: list(messages),
-            "BG": types.SimpleNamespace(drain=lambda: []),
-            "BUS": types.SimpleNamespace(read_inbox=lambda _name: []),
-            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "lead system prompt"),
+    def _base_patches(self):
+        def _log_event(event, component, payload):
+            self.events.append((event, component, payload))
+
+        def _observe(agent, model_id, payload, max_tokens, scope=None):
+            self.observed_payloads.append(copy.deepcopy(payload))
+            return {"input_estimate": 1000, "payload_units": 1}
+
+        patches = {
+            "stream_messages_create": self.stream,
+            "PROMPTS": types.SimpleNamespace(build=lambda *a, **k: "lead system prompt"),
             "TEAM": types.SimpleNamespace(config={"team_name": "default"}),
-            "lead_tools": lambda: [{"name": "read_file"}],
-            "log_event": lambda event, component, payload: events.append((event, component, payload)),
-            "client": client_obj,
-            "MODEL": "test-model",
-            "snapshot_usage": lambda _resp: {},
-            "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
-            "TOOL_HANDLERS": {},
-            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
+            "BG": types.SimpleNamespace(drain=lambda: []),
+            "BUS": types.SimpleNamespace(read_inbox=lambda name: [], set_reply_target=lambda *a: None),
+            "TODO": types.SimpleNamespace(
+                update=lambda todos, agent_name="": "ok",
+                has_open_items=lambda agent_name="": False,
+            ),
+            "HOOKS": types.SimpleNamespace(run_hooks=lambda kind, ctx: {"blocked": False, "messages": []}),
+            "PROGRESS": None,
             "TRACE": None,
-            "time": __import__("time"),
-            "begin_usage_scope": lambda _agent: {"agent": "lead"},
-            "end_usage_scope": lambda _scope: None,
-            "emit_token_summary": lambda *_args, **_kwargs: None,
-            "observe_context_estimate": lambda _agent, _model_id, payload, _max_tokens, scope=None: (
-                observed_payloads.append(copy.deepcopy(payload)) or {"payload_units": 1}
+            "TOOLS": [],
+            "TOOL_HANDLERS": dict(self.tool_handlers),
+            "MCP_RUNTIME": None,
+            "MEMORY_RUNTIME": None,
+            "log_event": _log_event,
+            "emit_progress": lambda *a, **k: self.progress_calls.append((a, k)),
+            "plan_context_compaction": lambda **kw: _plan_decision(0, 1000),
+            "rule_compact_messages": lambda messages, **kw: types.SimpleNamespace(
+                messages=list(messages), changed=False, tier=0, stats={}, error=None,
             ),
-            "observe_context_actual": lambda *_args, **_kwargs: {},
-            "plan_context_compaction": lambda **_kwargs: (
-                types.SimpleNamespace(
-                    tier=2,
-                    projected_ratio=0.81,
-                    estimated_input_tokens=120000,
-                    context_window=200000,
-                ),
-                {"input_estimate": 120000},
+            "auto_compact": lambda messages: list(messages),
+            "observe_context_estimate": _observe,
+            "observe_context_actual": lambda *a, **k: None,
+            "begin_usage_scope": lambda agent: {"agent": agent},
+            "end_usage_scope": lambda scope: None,
+            "emit_token_summary": lambda *a, **k: None,
+            "snapshot_usage": lambda resp: dict(getattr(resp, "usage", None) or {}),
+            "current_model_id": lambda: "test-model",
+            "max_output_tokens_for_model": lambda model: 16000,
+            "context_window_for_model": lambda model: 100000,
+            "summarize_log_value": lambda value: {"preview": str(value)[:50]},
+            "tool_output_log_fields": lambda name, output, status: {"output": str(output)[:100]},
+            "_tool_progress_snapshot": lambda name, output, status: (
+                f"{name} done", str(output)[:120], status != "ok", str(output),
             ),
-            "rule_compact_messages": lambda messages, **_kwargs: types.SimpleNamespace(
-                messages=[{"role": "user", "content": "[compacted]"}],
-                changed=True,
-                tier=2,
-                stats={
-                    "protected_messages": 1,
-                    "graph_evidence_preserved": 2,
-                    "coordination_state_preserved": 1,
-                    "story_source_compacted": 1,
-                    "read_file_compacted": 1,
-                    "assistant_compacted": 0,
-                },
-                error=None,
-            ),
-            "emit_progress": lambda *args, **kwargs: progress_calls.append((args, kwargs)) or True,
+            "_resolve_stream_enabled": lambda agent: False,
+            "lead_tools": lambda: [],
+            "_get_novel_context": lambda: "ctx",
+            "ACTIVE_GRAPH_PROJECT_ID": "test-project",
+            "safe_print_text": lambda text: None,
+            "_render_todo_progress": lambda out: str(out),
+            "run_with_timeout": lambda fn, **kw: fn(**kw),
         }
+        patches.update(self.patch_overrides)
+        return patches
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        loop_func([{"role": "user", "content": "hello"}])
+    def _run(self, messages=None, turn_query=""):
+        msgs = messages if messages is not None else [{"role": "user", "content": "hello"}]
+        with mock.patch.dict(s_full.__dict__, self._base_patches()):
+            s_full.agent_loop(msgs, turn_query)
+        return msgs
 
-        self.assertEqual("[compacted]", client_obj.messages.calls[0]["messages"][0]["content"])
-        self.assertEqual("[compacted]", observed_payloads[0]["messages"][0]["content"])
-        compaction_events = [payload for event, _component, payload in events if event == "context_compaction"]
-        self.assertEqual(1, len(compaction_events))
-        self.assertEqual(2, compaction_events[0]["tier"])
-        self.assertFalse(compaction_events[0]["summary_called"])
-        self.assertTrue(
-            any(args[1] == "上下文整理" and "Tier 2" in args[2] for args, _kwargs in progress_calls),
-            progress_calls,
+    def _events(self, name):
+        return [p for (e, _c, p) in self.events if e == name]
+
+    def test_rule_compaction_applied_before_model_call(self):
+        """tier=2 → 规则压缩先于模型调用，stream 与观测 payload 均为压缩后消息。"""
+        self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
+        self.patch_overrides["plan_context_compaction"] = lambda **kw: _plan_decision(2, 120000)
+        self.patch_overrides["rule_compact_messages"] = lambda messages, **kw: types.SimpleNamespace(
+            messages=[{"role": "user", "content": "[compacted]"}],
+            changed=True,
+            tier=2,
+            stats={
+                "protected_messages": 1,
+                "graph_evidence_preserved": 2,
+                "coordination_state_preserved": 1,
+                "story_source_compacted": 1,
+                "read_file_compacted": 1,
+                "assistant_compacted": 0,
+            },
+            error=None,
         )
 
-    def test_lead_loop_uses_auto_compact_when_tier3_is_requested(self):
-        events = []
-        progress_calls = []
-        responses = [_Response("end_turn", [_TextBlock("完成")])]
-        client_obj = _FakeClient(responses)
+        self._run()
 
-        globals_dict = {
-            "_callable_or_default": lambda c, d: c if callable(c) else d,
-            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
-            "_prepare_turn_memory_block": lambda _rt, _qt: "",
-            "_resolve_stream_enabled": lambda _agent: False,
-            "max_output_tokens_for_model": lambda _model: 4096,
-            "_get_novel_context": lambda: "",
-            "_render_todo_progress": lambda output: str(output),
-            "safe_print_text": lambda text: None,
-            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
-            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
-            "uuid": __import__("uuid"),
-            "estimate_tokens": lambda _messages: 0,
-            "TOKEN_THRESHOLD": 100000,
-            "auto_compact": lambda messages, **_kwargs: [{"role": "user", "content": "<compressed_context>handoff</compressed_context>"}],
-            "BG": types.SimpleNamespace(drain=lambda: []),
-            "BUS": types.SimpleNamespace(read_inbox=lambda _name: []),
-            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "lead system prompt"),
-            "TEAM": types.SimpleNamespace(config={"team_name": "default"}),
-            "lead_tools": lambda: [{"name": "read_file"}],
-            "log_event": lambda event, component, payload: events.append((event, component, payload)),
-            "client": client_obj,
-            "MODEL": "test-model",
-            "snapshot_usage": lambda _resp: {},
-            "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
-            "TOOL_HANDLERS": {},
-            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
-            "TRACE": None,
-            "time": __import__("time"),
-            "begin_usage_scope": lambda _agent: {"agent": "lead"},
-            "end_usage_scope": lambda _scope: None,
-            "emit_token_summary": lambda *_args, **_kwargs: None,
-            "observe_context_estimate": lambda _agent, _model_id, payload, _max_tokens, scope=None: {"payload_units": 1},
-            "observe_context_actual": lambda *_args, **_kwargs: {},
-            "plan_context_compaction": lambda **_kwargs: (
-                types.SimpleNamespace(
-                    tier=3,
-                    projected_ratio=0.97,
-                    estimated_input_tokens=180000,
-                    context_window=200000,
-                ),
-                {"input_estimate": 180000},
-            ),
-            "rule_compact_messages": lambda messages, **_kwargs: types.SimpleNamespace(
-                messages=list(messages),
-                changed=False,
-                tier=2,
-                stats={},
-                error=None,
-            ),
-            "emit_progress": lambda *args, **kwargs: progress_calls.append((args, kwargs)) or True,
-        }
+        self.assertEqual("[compacted]", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("[compacted]", self.observed_payloads[0]["messages"][0]["content"])
+        compaction = self._events("context_compaction")
+        self.assertEqual(1, len(compaction))
+        self.assertEqual(2, compaction[0]["tier"])
+        self.assertFalse(compaction[0]["summary_called"])
+        self.assertEqual(2, compaction[0]["graph_evidence_preserved"])
+        self.assertTrue(
+            any(args[1] == "上下文整理" and "Tier 2" in args[2] for args, _kwargs in self.progress_calls),
+            self.progress_calls,
+        )
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        loop_func([{"role": "user", "content": "hello"}])
+    def test_auto_compact_used_when_tier3_is_requested(self):
+        """tier=3 → 调用 auto_compact（summary_called=True），压缩后消息进请求。"""
+        self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
+        auto_calls = []
 
+        def auto_compact(messages):
+            auto_calls.append(len(messages))
+            return [{"role": "user", "content": "<compressed_context>handoff</compressed_context>"}]
+
+        self.patch_overrides["plan_context_compaction"] = lambda **kw: _plan_decision(3, 180000)
+        self.patch_overrides["auto_compact"] = auto_compact
+
+        self._run()
+
+        self.assertEqual(1, len(auto_calls))
         self.assertEqual(
             "<compressed_context>handoff</compressed_context>",
-            client_obj.messages.calls[0]["messages"][0]["content"],
+            self.stream.calls[0]["messages"][0]["content"],
         )
-        compaction_events = [payload for event, _component, payload in events if event == "context_compaction"]
-        self.assertEqual(1, len(compaction_events))
-        self.assertEqual(3, compaction_events[0]["tier"])
-        self.assertTrue(compaction_events[0]["summary_called"])
+        compaction = self._events("context_compaction")
+        self.assertEqual(1, len(compaction))
+        self.assertEqual(3, compaction[0]["tier"])
+        self.assertTrue(compaction[0]["summary_called"])
         self.assertTrue(
-            any(args[1] == "上下文压缩" and "Tier3" in args[2] for args, _kwargs in progress_calls),
-            progress_calls,
+            any(args[1] == "上下文压缩" and "Tier3" in args[2] for args, _kwargs in self.progress_calls),
+            self.progress_calls,
         )
 
-    def test_lead_loop_disables_auto_tier3_after_three_failures(self):
-        events = []
+    def test_auto_tier3_circuit_opens_after_three_consecutive_failures(self):
+        """tier3 连续 3 次 auto_compact 异常 → 熔断，第 4 轮不再压缩但照常请求。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("noop", {}, f"tool-{i}")]) for i in range(1, 4)
+        ] + [_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
         auto_calls = []
-        responses = [
-            _Response("tool_use", [_ToolUseBlock("tool-1", "noop", {})]),
-            _Response("tool_use", [_ToolUseBlock("tool-2", "noop", {})]),
-            _Response("tool_use", [_ToolUseBlock("tool-3", "noop", {})]),
-            _Response("end_turn", [_TextBlock("完成")]),
-        ]
-        client_obj = _FakeClient(responses)
 
-        def failing_auto_compact(_messages, **_kwargs):
+        def failing_auto_compact(messages):
             auto_calls.append("call")
             raise RuntimeError("summary failed")
 
-        globals_dict = {
-            "_callable_or_default": lambda c, d: c if callable(c) else d,
-            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
-            "_prepare_turn_memory_block": lambda _rt, _qt: "",
-            "_resolve_stream_enabled": lambda _agent: False,
-            "max_output_tokens_for_model": lambda _model: 4096,
-            "_get_novel_context": lambda: "",
-            "_render_todo_progress": lambda output: str(output),
-            "safe_print_text": lambda text: None,
-            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
-            "stream_messages_create": lambda **kwargs: client_obj.messages.create(**{k: v for k, v in kwargs.items() if k != "print_stream"}),
-            "uuid": __import__("uuid"),
-            "estimate_tokens": lambda _messages: 0,
-            "TOKEN_THRESHOLD": 100000,
-            "auto_compact": failing_auto_compact,
-            "BG": types.SimpleNamespace(drain=lambda: []),
-            "BUS": types.SimpleNamespace(read_inbox=lambda _name: []),
-            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "lead system prompt"),
-            "TEAM": types.SimpleNamespace(config={"team_name": "default"}),
-            "lead_tools": lambda: [{"name": "noop"}],
-            "log_event": lambda event, component, payload: events.append((event, component, payload)),
-            "client": client_obj,
-            "MODEL": "test-model",
-            "snapshot_usage": lambda _resp: {},
-            "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
-            "TOOL_HANDLERS": {},
-            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
-            "TRACE": None,
-            "time": __import__("time"),
-            "begin_usage_scope": lambda _agent: {"agent": "lead"},
-            "end_usage_scope": lambda _scope: None,
-            "emit_token_summary": lambda *_args, **_kwargs: None,
-            "observe_context_estimate": lambda _agent, _model_id, payload, _max_tokens, scope=None: {"payload_units": 1},
-            "observe_context_actual": lambda *_args, **_kwargs: {},
-            "plan_context_compaction": lambda **_kwargs: (
-                types.SimpleNamespace(
-                    tier=3,
-                    projected_ratio=0.98,
-                    estimated_input_tokens=190000,
-                    context_window=200000,
-                ),
-                {"input_estimate": 190000},
-            ),
-            "rule_compact_messages": lambda messages, **_kwargs: types.SimpleNamespace(
-                messages=list(messages),
-                changed=False,
-                tier=2,
-                stats={},
-                error=None,
-            ),
-            "emit_progress": lambda *args, **kwargs: True,
-        }
+        self.patch_overrides["plan_context_compaction"] = lambda **kw: _plan_decision(3, 190000)
+        self.patch_overrides["auto_compact"] = failing_auto_compact
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        loop_func([{"role": "user", "content": "hello"}])
+        self._run()
 
         self.assertEqual(3, len(auto_calls))
-        compaction_events = [payload for event, _component, payload in events if event == "context_compaction"]
-        self.assertTrue(compaction_events)
-        self.assertTrue(compaction_events[-1]["circuit_open"])
-        self.assertEqual(4, len(client_obj.messages.calls))
+        compaction = self._events("context_compaction")
+        self.assertEqual(3, len(compaction))
+        self.assertTrue(compaction[-1]["circuit_open"])
+        self.assertEqual(3, compaction[-1]["consecutive_failures"])
+        # 第 4 轮（熔断后）不再尝试压缩，但 stream 照常发出
+        self.assertEqual(4, len(self.stream.calls))
 
 
 if __name__ == "__main__":

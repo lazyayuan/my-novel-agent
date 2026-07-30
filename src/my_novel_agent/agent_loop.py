@@ -158,7 +158,7 @@ class AgentLoop:
             for block in tool_blocks:
                 tool_name = block["name"]
                 if config.on_event:
-                    config.on_event("tool_start", {"tool_name": tool_name})
+                    config.on_event("tool_start", {"tool_name": tool_name, "tool_use_id": block["id"]})
                 tr = config.tool_dispatch(tool_name, block.get("input", {}))
                 tool_result = {
                     "type": "tool_result",

@@ -1849,6 +1849,15 @@ class _CallbackModelClient:
         )
 
 
+class TeammateInfraError(Exception):
+    """teammate work 段的基建异常（PROMPTS/observe/TRACE/log_event 等）。
+
+    与模型调用失败区分路由：基建异常走 model_error shutdown 路径，
+    模型失败（stream 返回 None → RuntimeError）穿透到外层 except 递归自重启——
+    与 legacy 中 try 块内/外异常的不同落点一致。
+    """
+
+
 def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = "") -> str:
     summarize_log_fn = globals().get("summarize_log_value")
     if not callable(summarize_log_fn):
@@ -3623,6 +3632,425 @@ class TeammateManager:
             usage_scope = begin_usage_scope_fn(name)
             usage_scope_closed = False
 
+        # -- AgentLoop 闭包共享状态（teammate work 段） --
+        seg_state = {
+            "idle_requested": False,
+            "used_todo": False,
+            "round_tool_details": [],
+            "round_tool_total_ms": 0,
+            "round_log_ctx": base_log_ctx,
+            "trace_request_id": "",
+            "shutdown_request_id": None,
+            "phase": "model",  # "model" | "dispatch" | "round_end"
+        }
+        persisted_cursor = len(messages)
+
+        def _persist_new_messages(current_messages):
+            """游标式增量落盘 current_messages 中的新增消息。
+
+            压缩导致列表缩短时视既存部分为已落盘（legacy 日志本就不记压缩）。
+            """
+            nonlocal persisted_cursor
+            if len(current_messages) < persisted_cursor:
+                persisted_cursor = len(current_messages)
+            new_msgs = current_messages[persisted_cursor:]
+            if new_msgs:
+                self._append_member_history(name, new_msgs)
+            persisted_cursor = len(current_messages)
+
+        def _model_call(*, model, system, messages, tools, max_tokens):
+            """每轮：inbox 注入 / prompt 重建 / 压缩 / 观测 / trace + stream 调用 + 归一化。"""
+            nonlocal round_index, auto_tier3_failures, auto_tier3_disabled
+            seg_state["phase"] = "model"
+            inbox = self.bus.read_inbox(name)
+            if inbox:
+                log_event(
+                    "agent_inbox_messages",
+                    "team",
+                    {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
+                )
+            for msg in inbox:
+                incoming_msg_id = msg.get("_msg_id")
+                if incoming_msg_id:
+                    self.bus.set_reply_target(name, incoming_msg_id)
+                    if msg.get("type") != "shutdown_request":
+                        self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""), msg.get("type", "message"))
+                if msg.get("type") == "shutdown_request":
+                    seg_state["shutdown_request_id"] = msg.get("request_id")
+                    raise LoopExit("shutdown_request")
+                messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+            if inbox:
+                progress_emit_fn(
+                    name,
+                    "消息",
+                    f"收到 {len(inbox)} 条消息",
+                    "",
+                )
+            try:
+                sys_prompt = PROMPTS.build(
+                    prompt_name,
+                    agent_name=name,
+                    agent_role=role,
+                    team_name=team_name,
+                    runtime_context={
+                        "novel_context": _get_novel_context(),
+                        "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
+                    },
+                )
+                round_index += 1
+                round_log_ctx = {**base_log_ctx, "round_index": round_index}
+                seg_state["round_log_ctx"] = round_log_ctx
+                log_event(
+                    "model_request",
+                    "team",
+                    {
+                        **round_log_ctx,
+                        "model": current_model_id_fn(),
+                        "message_count": len(messages),
+                        "recent_message_count": min(2, len(messages)),
+                        "recent_messages_meta": summarize_log_fn(messages[-2:]),
+                        "system_prompt_len": len(sys_prompt),
+                        "tool_count": len(tools),
+                    },
+                )
+                model_id = current_model_id_fn()
+                _mot = max_output_tokens_for_model(model_id)
+                request_payload = {
+                    "system": sys_prompt,
+                    "messages": messages,
+                    "tools": tools,
+                    "max_tokens": _mot,
+                }
+                if fixed_teammate:
+                    compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
+                        model_id=model_id,
+                        payload=request_payload,
+                        max_output_tokens=_mot,
+                        scope=usage_scope,
+                    )
+                    requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
+                    if requested_tier >= 3 and not auto_tier3_disabled:
+                        try:
+                            compacted_messages = auto_compact(messages)
+                        except Exception as exc:
+                            auto_tier3_failures += 1
+                            if auto_tier3_failures >= 3:
+                                auto_tier3_disabled = True
+                            log_event(
+                                "context_compaction",
+                                "team",
+                                {
+                                    **round_log_ctx,
+                                    "agent": name,
+                                    "tier": 3,
+                                    "requested_tier": requested_tier,
+                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                    "error": str(exc),
+                                    "summary_called": True,
+                                    "changed": False,
+                                    "circuit_open": auto_tier3_disabled,
+                                    "consecutive_failures": auto_tier3_failures,
+                                },
+                            )
+                            progress_emit_fn(
+                                name,
+                                "上下文压缩",
+                                f"Tier3 失败 ({auto_tier3_failures}次)",
+                                "保留原上下文继续",
+                                is_error=True,
+                                error_text=str(exc),
+                            )
+                        else:
+                            auto_tier3_failures = 0
+                            if compacted_messages != messages:
+                                messages[:] = list(compacted_messages)
+                                request_payload = {
+                                    "system": sys_prompt,
+                                    "messages": messages,
+                                    "tools": tools,
+                                    "max_tokens": _mot,
+                                }
+                                _, after_compaction_estimate = plan_context_compaction_fn(
+                                    model_id=model_id,
+                                    payload=request_payload,
+                                    max_output_tokens=_mot,
+                                    scope=usage_scope,
+                                )
+                                log_event(
+                                    "context_compaction",
+                                    "team",
+                                    {
+                                        **round_log_ctx,
+                                        "agent": name,
+                                        "tier": 3,
+                                        "requested_tier": requested_tier,
+                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                        "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                                        "summary_called": True,
+                                        "circuit_open": False,
+                                    },
+                                )
+                                before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
+                                after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
+                                progress_emit_fn(
+                                    name,
+                                    "上下文压缩",
+                                    f"Tier3: {before_k}k→{after_k}k",
+                                    "继续请求模型",
+                                )
+                    applied_tier = min(requested_tier, 2)
+                    if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
+                        try:
+                            compaction_result = rule_compact_messages_fn(
+                                messages,
+                                tier=applied_tier,
+                                protected_tail_messages=8,
+                            )
+                        except Exception as exc:
+                            log_event(
+                                "context_compaction",
+                                "team",
+                                {
+                                    **round_log_ctx,
+                                    "agent": name,
+                                    "tier": applied_tier,
+                                    "requested_tier": requested_tier,
+                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                    "error": str(exc),
+                                    "summary_called": False,
+                                    "changed": False,
+                                },
+                            )
+                        else:
+                            if bool(result_value(compaction_result, "changed", False)):
+                                messages[:] = list(result_value(compaction_result, "messages", messages))
+                                stats = dict(result_value(compaction_result, "stats", {}) or {})
+                                request_payload = {
+                                    "system": sys_prompt,
+                                    "messages": messages,
+                                    "tools": tools,
+                                    "max_tokens": _mot,
+                                }
+                                _, after_compaction_estimate = plan_context_compaction_fn(
+                                    model_id=model_id,
+                                    payload=request_payload,
+                                    max_output_tokens=_mot,
+                                    scope=usage_scope,
+                                )
+                                graph_hits = int(stats.get("graph_evidence_preserved") or 0)
+                                log_event(
+                                    "context_compaction",
+                                    "team",
+                                    {
+                                        **round_log_ctx,
+                                        "agent": name,
+                                        "tier": applied_tier,
+                                        "requested_tier": requested_tier,
+                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                        "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
+                                        "summary_called": False,
+                                        **stats,
+                                    },
+                                )
+                                progress_emit_fn(
+                                    name,
+                                    "上下文整理",
+                                    f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
+                                    "继续请求模型",
+                                )
+                            else:
+                                log_event(
+                                    "context_compaction",
+                                    "team",
+                                    {
+                                        **round_log_ctx,
+                                        "agent": name,
+                                        "tier": applied_tier,
+                                        "requested_tier": requested_tier,
+                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
+                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
+                                        "summary_called": False,
+                                        "changed": False,
+                                        "reason": "no_compactable_messages",
+                                    },
+                                )
+                estimate_meta = observe_context_estimate_fn(
+                    name,
+                    model_id,
+                    request_payload,
+                    _mot,
+                    scope=usage_scope,
+                )
+                # Trace: 记录 teammate 请求
+                trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+                seg_state["trace_request_id"] = trace_request_id
+                if TRACE and TRACE.enabled:
+                    TRACE.log_request(
+                        agent=name,
+                        request_id=trace_request_id,
+                        payload={
+                            "model": model_id,
+                            "system_prompt": sys_prompt,
+                            "tools": tools,
+                            "messages": messages,
+                            "metadata": {
+                                "system_prompt_len": len(sys_prompt),
+                                "tool_count": len(tools),
+                                "message_count": len(messages),
+                            },
+                        },
+                    )
+                trace_start_time = time.time()
+
+                raw = stream_messages_create(
+                    model=model_id, system=sys_prompt, messages=messages,
+                    tools=tools, max_tokens=_mot, print_stream=_resolve_stream_enabled(name),
+                    agent=name)
+                if raw is None:
+                    # legacy：None 在 try 外炸（AttributeError）→ 外层 except 递归重启；
+                    # 此处抛普通 RuntimeError 穿透骨架（on_model_error="raise"），
+                    # 绕过 _loop 的 TeammateInfraError 窄捕获 → 走同样的重启路径
+                    raise RuntimeError("模型调用失败：未获得有效响应（重试耗尽或被中断）")
+
+                # Trace: 记录 teammate 响应
+                if TRACE and TRACE.enabled:
+                    elapsed_ms = int((time.time() - trace_start_time) * 1000)
+                    TRACE.log_response(
+                        agent=name,
+                        request_id=trace_request_id,
+                        response={
+                            "stop_reason": getattr(raw, "stop_reason", "unknown"),
+                            "usage": {
+                                "input_tokens": getattr(raw.usage, "input_tokens", 0),
+                                "output_tokens": getattr(raw.usage, "output_tokens", 0),
+                                "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
+                                "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
+                            },
+                            "content_summary": {
+                                "text_blocks": sum(1 for b in raw.content if b.type == "text"),
+                                "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
+                                "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
+                            },
+                            "content": raw.content,
+                            "duration_ms": elapsed_ms,
+                        },
+                    )
+
+                usage_snapshot = snapshot_usage(raw)
+                observe_context_actual_fn(
+                    name,
+                    model_id,
+                    int(estimate_meta.get("payload_units") or 1),
+                    usage_snapshot,
+                    scope=usage_scope,
+                )
+                log_event(
+                    "model_response",
+                    "team",
+                    {
+                        **round_log_ctx,
+                        "model": model_id,
+                        "stop_reason": getattr(raw, "stop_reason", None),
+                        "usage": usage_snapshot,
+                        "content": getattr(raw, "content", None),
+                    },
+                )
+            except (KeyboardInterrupt, LoopExit):
+                raise
+            except RuntimeError:
+                raise  # 模型失败 → 外层 except 递归重启路径
+            except Exception as exc:
+                raise TeammateInfraError(str(exc)) from exc
+            return _normalize_model_response(raw)
+
+        def _team_dispatch(tool_name, tool_input):
+            seg_state["phase"] = "dispatch"
+            tool_started_at = time.time()
+            tool_input = dict(tool_input or {})
+            tool_log_ctx = {**seg_state["round_log_ctx"], "tool_name": tool_name, "tool_input": tool_input}
+            progress_reporter = globals().get("PROGRESS")
+            if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and tool_name != "ask_user":
+                progress_reporter.emit_tool_start(name, tool_name, tool_input)
+            log_event("tool_start", "team", tool_log_ctx)
+            status = "ok"
+            if tool_name == "idle":
+                seg_state["idle_requested"] = True
+                output = "Entering idle phase."
+            else:
+                try:
+                    output = run_with_timeout(self._dispatch_tool, name=name, tool_name=tool_name, tool_input=tool_input)
+                    if tool_name == "send_message":
+                        self.bus.mark_replied_from_send(name, tool_input.get("to", ""))
+                except Exception as exc:
+                    status = "error"
+                    _err_lines = [f"工具 {tool_name} 调用失败: {type(exc).__name__}: {exc}"]
+                    _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
+                    _tool_def = next((t for t in TOOLS if t["name"] == tool_name), None)
+                    if _tool_def:
+                        _props = _tool_def.get("input_schema", {}).get("properties", {})
+                        _req = _tool_def.get("input_schema", {}).get("required", [])
+                        _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
+                        _err_lines.append(f"必填参数: {_req}")
+                    _err_lines.append("请根据上述信息修正参数后重试。")
+                    output = "\n".join(_err_lines)
+            log_event(
+                "tool_end",
+                "team",
+                {
+                    **tool_log_ctx,
+                    "status": status,
+                    "duration_ms": int((time.time() - tool_started_at) * 1000),
+                    **tool_output_log_fields_fn(tool_name, output, status),
+                },
+            )
+            _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
+            seg_state["round_tool_total_ms"] += _tool_dur_ms
+            seg_state["round_tool_details"].append({"name": tool_name, "duration_ms": _tool_dur_ms, "status": status})
+            if status != "ok":
+                summary, next_step, snap_is_error, detail = tool_progress_snapshot_fn(
+                    tool_name,
+                    output,
+                    status,
+                )
+                progress_emit_fn(
+                    name,
+                    "阻塞",
+                    summary,
+                    next_step,
+                    is_error=snap_is_error,
+                    error_text=detail,
+                )
+            if tool_name == "TodoWrite":
+                seg_state["used_todo"] = True
+            return ToolResult(output=str(output), is_error=True if status == "error" else None)
+
+        def _on_round_end(round_messages):
+            """轮末：trace 汇总 / todo 提醒 / 增量落盘 / idle 出口。"""
+            nonlocal rounds_without_todo
+            seg_state["phase"] = "round_end"
+            _details = seg_state["round_tool_details"]
+            if TRACE and TRACE.enabled and _details:
+                TRACE.log_tool_summary(
+                    agent=name,
+                    request_id=seg_state["trace_request_id"],
+                    total_duration_ms=seg_state["round_tool_total_ms"],
+                    tool_count=len(_details),
+                    tools=_details,
+                )
+            rounds_without_todo = 0 if seg_state["used_todo"] else rounds_without_todo + 1
+            if TODO.has_open_items(agent_name=name) and rounds_without_todo >= 5:
+                round_messages[-1]["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
+                log_event("todo_reminder", "team", {**seg_state["round_log_ctx"], "rounds_without_todo": rounds_without_todo})
+            _persist_new_messages(round_messages)
+            seg_state["round_tool_details"] = []
+            seg_state["round_tool_total_ms"] = 0
+            seg_state["used_todo"] = False
+            # idle 请求：整轮结果落盘后才退出（同构 legacy 轮末 idle 检查）
+            if seg_state["idle_requested"]:
+                raise LoopExit("idle")
+
         log_event(
             "agent_loop_start",
             "team",
@@ -3645,316 +4073,34 @@ class TeammateManager:
                             force=True,
                         )
                     started_emitted = True
-                # -- WORK PHASE --
+                # -- WORK PHASE（单个 work 段 = 一次 AgentLoop.run；守卫拦截后重跑） --
                 if not skip_work_once:
-                    for _ in range(100):
-                        inbox = self.bus.read_inbox(name)
-                        if inbox:
-                            log_event(
-                                "agent_inbox_messages",
-                                "team",
-                                {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
-                            )
-                        for msg in inbox:
-                            incoming_msg_id = msg.get("_msg_id")
-                            if incoming_msg_id:
-                                self.bus.set_reply_target(name, incoming_msg_id)
-                                if msg.get("type") != "shutdown_request":
-                                    self.bus.add_pending_incoming(name, incoming_msg_id, msg.get("from", ""), msg.get("content", ""), msg.get("type", "message"))
-                            if msg.get("type") == "shutdown_request":
-                                self._set_status(name, "shutdown")
-                                progress_emit_fn(
-                                    name,
-                                    "阻塞",
-                                    "收到关闭请求",
-                                    "停止当前 teammate 循环",
-                                    force=True,
-                                )
-                                log_event(
-                                    "agent_shutdown",
-                                    "team",
-                                    {
-                                        **base_log_ctx,
-                                        "reason": "shutdown_request",
-                                        "phase": "work",
-                                        "request_id": msg.get("request_id"),
-                                    },
-                                )
-                                close_usage_scope()
-                                return
-                            append_message({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
-                        if inbox:
-                            progress_emit_fn(
-                                name,
-                                "消息",
-                                f"收到 {len(inbox)} 条消息",
-                                "",
-                            )
+                    while True:
+                        # 每次 run() 前重置闭包状态（守卫拦截重跑时勿误触发 idle）
+                        seg_state["idle_requested"] = False
+                        seg_state["phase"] = "model"
                         try:
-                            sys_prompt = PROMPTS.build(
-                                prompt_name,
-                                agent_name=name,
-                                agent_role=role,
-                                team_name=team_name,
-                                runtime_context={
-                                    "novel_context": _get_novel_context(),
-                                    "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
-                                },
-                            )
-                            round_index += 1
-                            round_log_ctx = {**base_log_ctx, "round_index": round_index}
-                            log_event(
-                                "model_request",
-                                "team",
-                                {
-                                    **round_log_ctx,
-                                    "model": current_model_id_fn(),
-                                    "message_count": len(messages),
-                                    "recent_message_count": min(2, len(messages)),
-                                    "recent_messages_meta": summarize_log_fn(messages[-2:]),
-                                    "system_prompt_len": len(sys_prompt),
-                                    "tool_count": len(tools),
-                                },
-                            )
-                            model_id = current_model_id_fn()
-                            _mot = max_output_tokens_for_model(model_id)
-                            request_payload = {
-                                "system": sys_prompt,
-                                "messages": messages,
-                                "tools": tools,
-                                "max_tokens": _mot,
-                            }
-                            if fixed_teammate:
-                                compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
-                                    model_id=model_id,
-                                    payload=request_payload,
-                                    max_output_tokens=_mot,
-                                    scope=usage_scope,
-                                )
-                                requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
-                                if requested_tier >= 3 and not auto_tier3_disabled:
-                                    try:
-                                        compacted_messages = auto_compact(messages)
-                                    except Exception as exc:
-                                        auto_tier3_failures += 1
-                                        if auto_tier3_failures >= 3:
-                                            auto_tier3_disabled = True
-                                        log_event(
-                                            "context_compaction",
-                                            "team",
-                                            {
-                                                **round_log_ctx,
-                                                "agent": name,
-                                                "tier": 3,
-                                                "requested_tier": requested_tier,
-                                                "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                                "error": str(exc),
-                                                "summary_called": True,
-                                                "changed": False,
-                                                "circuit_open": auto_tier3_disabled,
-                                                "consecutive_failures": auto_tier3_failures,
-                                            },
-                                        )
-                                        progress_emit_fn(
-                                            name,
-                                            "上下文压缩",
-                                            f"Tier3 失败 ({auto_tier3_failures}次)",
-                                            "保留原上下文继续",
-                                            is_error=True,
-                                            error_text=str(exc),
-                                        )
-                                    else:
-                                        auto_tier3_failures = 0
-                                        if compacted_messages != messages:
-                                            messages[:] = list(compacted_messages)
-                                            request_payload = {
-                                                "system": sys_prompt,
-                                                "messages": messages,
-                                                "tools": tools,
-                                                "max_tokens": _mot,
-                                            }
-                                            _, after_compaction_estimate = plan_context_compaction_fn(
-                                                model_id=model_id,
-                                                payload=request_payload,
-                                                max_output_tokens=_mot,
-                                                scope=usage_scope,
-                                            )
-                                            log_event(
-                                                "context_compaction",
-                                                "team",
-                                                {
-                                                    **round_log_ctx,
-                                                    "agent": name,
-                                                    "tier": 3,
-                                                    "requested_tier": requested_tier,
-                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                                    "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                                                    "summary_called": True,
-                                                    "circuit_open": False,
-                                                },
-                                            )
-                                            before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                                            after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                                            progress_emit_fn(
-                                                name,
-                                                "上下文压缩",
-                                                f"Tier3: {before_k}k→{after_k}k",
-                                                "继续请求模型",
-                                            )
-                                applied_tier = min(requested_tier, 2)
-                                if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
-                                    try:
-                                        compaction_result = rule_compact_messages_fn(
-                                            messages,
-                                            tier=applied_tier,
-                                            protected_tail_messages=8,
-                                        )
-                                    except Exception as exc:
-                                        log_event(
-                                            "context_compaction",
-                                            "team",
-                                            {
-                                                **round_log_ctx,
-                                                "agent": name,
-                                                "tier": applied_tier,
-                                                "requested_tier": requested_tier,
-                                                "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                                "error": str(exc),
-                                                "summary_called": False,
-                                                "changed": False,
-                                            },
-                                        )
-                                    else:
-                                        if bool(result_value(compaction_result, "changed", False)):
-                                            messages[:] = list(result_value(compaction_result, "messages", messages))
-                                            stats = dict(result_value(compaction_result, "stats", {}) or {})
-                                            request_payload = {
-                                                "system": sys_prompt,
-                                                "messages": messages,
-                                                "tools": tools,
-                                                "max_tokens": _mot,
-                                            }
-                                            _, after_compaction_estimate = plan_context_compaction_fn(
-                                                model_id=model_id,
-                                                payload=request_payload,
-                                                max_output_tokens=_mot,
-                                                scope=usage_scope,
-                                            )
-                                            graph_hits = int(stats.get("graph_evidence_preserved") or 0)
-                                            log_event(
-                                                "context_compaction",
-                                                "team",
-                                                {
-                                                    **round_log_ctx,
-                                                    "agent": name,
-                                                    "tier": applied_tier,
-                                                    "requested_tier": requested_tier,
-                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                                    "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                                                    "summary_called": False,
-                                                    **stats,
-                                                },
-                                            )
-                                            progress_emit_fn(
-                                                name,
-                                                "上下文整理",
-                                                f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
-                                                "继续请求模型",
-                                            )
-                                        else:
-                                            log_event(
-                                                "context_compaction",
-                                                "team",
-                                                {
-                                                    **round_log_ctx,
-                                                    "agent": name,
-                                                    "tier": applied_tier,
-                                                    "requested_tier": requested_tier,
-                                                    "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                                    "summary_called": False,
-                                                    "changed": False,
-                                                    "reason": "no_compactable_messages",
-                                                },
-                                            )
-                            estimate_meta = observe_context_estimate_fn(
-                                name,
-                                model_id,
-                                request_payload,
-                                _mot,
-                                scope=usage_scope,
-                            )
-                            # Trace: 记录 teammate 请求
-                            trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
-                            if TRACE and TRACE.enabled:
-                                TRACE.log_request(
-                                    agent=name,
-                                    request_id=trace_request_id,
-                                    payload={
-                                        "model": model_id,
-                                        "system_prompt": sys_prompt,
-                                        "tools": tools,
-                                        "messages": messages,
-                                        "metadata": {
-                                            "system_prompt_len": len(sys_prompt),
-                                            "tool_count": len(tools),
-                                            "message_count": len(messages),
-                                        },
-                                    },
-                                )
-                            trace_start_time = time.time()
-
-                            response = stream_messages_create(
-                                model=model_id, system=sys_prompt, messages=messages,
-                                tools=tools, max_tokens=_mot, print_stream=_resolve_stream_enabled(name),
-                                agent=name)
-
-                            # Trace: 记录 teammate 响应
-                            if TRACE and TRACE.enabled:
-                                elapsed_ms = int((time.time() - trace_start_time) * 1000)
-                                TRACE.log_response(
-                                    agent=name,
-                                    request_id=trace_request_id,
-                                    response={
-                                        "stop_reason": getattr(response, "stop_reason", "unknown"),
-                                        "usage": {
-                                            "input_tokens": getattr(response.usage, "input_tokens", 0),
-                                            "output_tokens": getattr(response.usage, "output_tokens", 0),
-                                            "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0),
-                                            "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0),
-                                        },
-                                        "content_summary": {
-                                            "text_blocks": sum(1 for b in response.content if b.type == "text"),
-                                            "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
-                                            "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
-                                        },
-                                        "content": response.content,
-                                        "duration_ms": elapsed_ms,
-                                    },
-                                )
-
-                            usage_snapshot = snapshot_usage(response)
-                            observe_context_actual_fn(
-                                name,
-                                model_id,
-                                int(estimate_meta.get("payload_units") or 1),
-                                usage_snapshot,
-                                scope=usage_scope,
-                            )
-                            log_event(
-                                "model_response",
-                                "team",
-                                {
-                                    **round_log_ctx,
-                                    "model": model_id,
-                                    "stop_reason": getattr(response, "stop_reason", None),
-                                    "usage": usage_snapshot,
-                                    "content": getattr(response, "content", None),
-                                },
-                            )
-                        except Exception as exc:
+                            result = AgentLoop.run(AgentLoopConfig(
+                                system_prompt="",  # _model_call 每轮重建
+                                messages=messages,
+                                tools=tools,
+                                tool_dispatch=_team_dispatch,
+                                model_client=_CallbackModelClient(_model_call),
+                                model_id=current_model_id_fn(),
+                                context_window=context_window_for_model(current_model_id_fn()) or 0,
+                                max_output_tokens=max_output_tokens_for_model(current_model_id_fn()),
+                                # per_round 与 legacy 精确匹配（每轮至多 1 次、跨轮累计、
+                                # 不重置）；骨架 >=6 ⇔ legacy >5（第 6 个错误轮触发）
+                                loop_policy=LoopPolicy(
+                                    max_rounds=100,
+                                    error_count_mode="per_round",
+                                    error_limit=6,
+                                    on_error_limit="return",
+                                    on_model_error="raise",
+                                ),
+                                on_messages_changed=_on_round_end,
+                            ))
+                        except TeammateInfraError as exc:
                             self._set_status(name, "shutdown")
                             progress_emit_fn(
                                 name,
@@ -3992,168 +4138,91 @@ class TeammateManager:
                             )
                             close_usage_scope()
                             return
-                        append_message({"role": "assistant", "content": response.content})
-                        # -- 退出守卫：end_turn 检查 --
-                        if response.stop_reason != "tool_use":
+                        messages[:] = result.messages
+                        _persist_new_messages(result.messages)
+                        if result.reason in ("end_turn", "idle"):
+                            # -- 退出守卫：end_turn / idle 检查 --
                             guard_blocked = self._check_exit_guards(
                                 name, messages, round_index, base_log_ctx,
                                 progress_emit_fn, log_event,
                                 rounds_without_todo=rounds_without_todo,
                             )
                             if guard_blocked:
-                                idle_requested = False
+                                # 守卫提醒不落盘（legacy 裸 append）；推进游标避免下轮增量落盘重复写入
+                                persisted_cursor = len(messages)
                                 continue
-                        if response.stop_reason != "tool_use":
-                            break
-                        results = []
-                        idle_requested = False
-                        used_todo = False
-                        _round_tool_total_ms = 0
-                        _round_tool_details = []
-                        _round_has_error = False
-                        for block in response.content:
-                            if block.type != "tool_use":
-                                continue
-                            progress_reporter = globals().get("PROGRESS")
-                            if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name != "ask_user":
-                                progress_reporter.emit_tool_start(name, block.name, dict(block.input or {}))
-                            tool_started_at = time.time()
-                            tool_input = dict(block.input or {})
-                            tool_log_ctx = {**round_log_ctx, "tool_name": block.name, "tool_input": tool_input}
-                            log_event("tool_start", "team", tool_log_ctx)
-                            status = "ok"
-                            tool_exc = None
-                            if block.name == "idle":
-                                idle_requested = True
-                                output = "Entering idle phase."
-                            else:
-                                try:
-                                    output = run_with_timeout(self._dispatch_tool, name=name, tool_name=block.name, tool_input=tool_input)
-                                    if block.name == "send_message":
-                                        self.bus.mark_replied_from_send(name, tool_input.get("to", ""))
-                                except Exception as exc:
-                                    status = "error"
-                                    _round_has_error = True
-                                    tool_exc = exc
-                                    _err_lines = [f"工具 {block.name} 调用失败: {type(exc).__name__}: {exc}"]
-                                    _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
-                                    _tool_def = next((t for t in TOOLS if t["name"] == block.name), None)
-                                    if _tool_def:
-                                        _props = _tool_def.get("input_schema", {}).get("properties", {})
-                                        _req = _tool_def.get("input_schema", {}).get("required", [])
-                                        _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
-                                        _err_lines.append(f"必填参数: {_req}")
-                                    _err_lines.append("请根据上述信息修正参数后重试。")
-                                    output = "\n".join(_err_lines)
+                            break  # → IDLE PHASE
+                        if result.reason == "max_rounds":
+                            break  # legacy for range(100) 耗尽跌穿 → IDLE PHASE（无守卫检查）
+                        if result.reason == "shutdown_request":
+                            self._set_status(name, "shutdown")
+                            progress_emit_fn(
+                                name,
+                                "阻塞",
+                                "收到关闭请求",
+                                "停止当前 teammate 循环",
+                                force=True,
+                            )
                             log_event(
-                                "tool_end",
+                                "agent_shutdown",
                                 "team",
                                 {
-                                    **tool_log_ctx,
-                                    "status": status,
-                                    "duration_ms": int((time.time() - tool_started_at) * 1000),
-                                    **tool_output_log_fields_fn(block.name, output, status),
+                                    **base_log_ctx,
+                                    "reason": "shutdown_request",
+                                    "phase": "work",
+                                    "request_id": seg_state["shutdown_request_id"],
                                 },
                             )
-                            _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
-                            _round_tool_total_ms += _tool_dur_ms
-                            _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": status})
-                            if status != "ok":
-                                summary, next_step, is_error, detail = tool_progress_snapshot_fn(
-                                    block.name,
-                                    output,
-                                    status,
-                                )
-                                progress_emit_fn(
-                                    name,
-                                    "阻塞",
-                                    summary,
-                                    next_step,
-                                    is_error=is_error,
-                                    error_text=detail,
-                                )
-                            tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
-                            if status == "error":
-                                tool_result["is_error"] = True
-                            results.append(tool_result)
-                            if block.name == "TodoWrite":
-                                used_todo = True
-                        # Trace: 记录本轮工具调用总耗时
-                        if TRACE and TRACE.enabled and _round_tool_details:
-                            TRACE.log_tool_summary(
-                                agent=name,
-                                request_id=trace_request_id,
-                                total_duration_ms=_round_tool_total_ms,
-                                tool_count=len(_round_tool_details),
-                                tools=_round_tool_details,
+                            close_usage_scope()
+                            return
+                        if result.reason == "error_limit":
+                            self._set_status(name, "shutdown")
+                            progress_emit_fn(
+                                name,
+                                "阻塞",
+                                "工具连续失败超过阈值",
+                                "停止当前 teammate 循环",
+                                is_error=True,
+                                force=True,
                             )
-                        # 每轮只计 1 次错误，避免批量工具调用时单轮计数过多
-                        if _round_has_error:
-                            tool_error_count += 1
-                            if tool_error_count > max_tool_errors:
-                                self._set_status(name, "shutdown")
-                                progress_emit_fn(
-                                    name,
-                                    "阻塞",
-                                    "工具连续失败超过阈值",
-                                    "停止当前 teammate 循环",
-                                    is_error=True,
-                                    force=True,
-                                )
-                                log_event(
-                                    "agent_loop_error",
-                                    "team",
+                            log_event(
+                                "agent_loop_error",
+                                "team",
+                                {
+                                    **base_log_ctx,
+                                    "phase": "work",
+                                    "error": f"per-round tool errors reached error_limit (error_limit=6, max_tool_errors={max_tool_errors})",
+                                    "max_tool_errors": max_tool_errors,
+                                },
+                            )
+                            log_event(
+                                "agent_shutdown",
+                                "team",
+                                {
+                                    **base_log_ctx,
+                                    "reason": "tool_error_limit_exceeded",
+                                    "max_tool_errors": max_tool_errors,
+                                },
+                            )
+                            self.bus.send(
+                                name,
+                                "lead_agent",
+                                json.dumps(
                                     {
-                                        **base_log_ctx,
+                                        "type": "teammate_exit",
+                                        "teammate": name,
                                         "phase": "work",
-                                        "error": f"tool_error_count={tool_error_count} > max_tool_errors={max_tool_errors}",
-                                        "tool_error_count": tool_error_count,
-                                        "max_tool_errors": max_tool_errors,
-                                    },
-                                )
-                                log_event(
-                                    "agent_shutdown",
-                                    "team",
-                                    {
-                                        **base_log_ctx,
                                         "reason": "tool_error_limit_exceeded",
-                                        "tool_error_count": tool_error_count,
                                         "max_tool_errors": max_tool_errors,
                                     },
-                                )
-                                self.bus.send(
-                                    name,
-                                    "lead_agent",
-                                    json.dumps(
-                                        {
-                                            "type": "teammate_exit",
-                                            "teammate": name,
-                                            "phase": "work",
-                                            "reason": "tool_error_limit_exceeded",
-                                            "tool_error_count": tool_error_count,
-                                            "max_tool_errors": max_tool_errors,
-                                        },
-                                        ensure_ascii=False,
-                                    ),
-                                    msg_type="message",
-                                )
-                                close_usage_scope()
-                                return
-                        rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
-                        if TODO.has_open_items(agent_name=name) and rounds_without_todo >= 5:
-                            results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
-                            log_event("todo_reminder", "team", {**round_log_ctx, "rounds_without_todo": rounds_without_todo})
-                        append_message({"role": "user", "content": results})
-                        if idle_requested:
-                            guard_blocked = self._check_exit_guards(
-                                name, messages, round_index, base_log_ctx,
-                                progress_emit_fn, log_event,
-                                rounds_without_todo=rounds_without_todo,
+                                    ensure_ascii=False,
+                                ),
+                                msg_type="message",
                             )
-                            if guard_blocked:
-                                idle_requested = False
-                                continue
-                            break
+                            close_usage_scope()
+                            return
+                        # 其余 reason（interrupted 等）在 teammate 场景不应出现；容错进 idle
+                        break
                 else:
                     skip_work_once = False
                 # -- IDLE PHASE: poll for messages and unclaimed tasks --
@@ -5381,9 +5450,29 @@ def agent_loop(messages: list, turn_query: str = ""):
     memory_runtime = globals().get("MEMORY_RUNTIME")
     turn_query_text = _resolve_turn_query_text(messages, turn_query)
     memory_block = _prepare_turn_memory_block(memory_runtime, turn_query_text)
-    _interrupt_results = []
-    try:
-      while True:
+    # 跨闭包共享的轮次状态
+    loop_state = {
+        "tool_error_limit_exceeded": False,
+        "idle_requested": False,
+        "manual_compress": False,
+        "last_stop_reason": None,
+        "phase": "model",  # "model" | "dispatch" | "round_end"
+        "current_tool_id": None,
+        "partial_results": [],
+        "round_tool_details": [],
+        "round_tool_total_ms": 0,
+        "used_todo": False,
+        "trace_request_id": "",
+    }
+
+    def _model_call(*, model, system, messages, tools, max_tokens):
+        """lead 轮次 pre-stage：注入/重建/压缩/观测/trace + 流式调用 + 响应归一化。"""
+        nonlocal started_emitted, auto_tier3_failures, auto_tier3_disabled
+        loop_state["phase"] = "model"
+        loop_state["partial_results"] = []
+        loop_state["round_tool_details"] = []
+        loop_state["round_tool_total_ms"] = 0
+        loop_state["used_todo"] = False
         if not started_emitted:
             progress_emit_fn(
                 "lead",
@@ -5612,6 +5701,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         )
         # Trace: 记录请求
         trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+        loop_state["trace_request_id"] = trace_request_id
         if TRACE and TRACE.enabled:
             TRACE.log_request(
                 agent="lead",
@@ -5630,15 +5720,16 @@ def agent_loop(messages: list, turn_query: str = ""):
             )
         trace_start_time = time.time()
 
-        response = stream_messages_create(
+        raw = stream_messages_create(
             model=model_id, system=system_prompt, messages=messages,
             tools=lead_tool_schemas, max_tokens=_mot, print_stream=_resolve_stream_enabled("lead"),
             agent="lead",
         )
 
-        if response is None:
+        if raw is None:
             raise KeyboardInterrupt
 
+        loop_state["last_stop_reason"] = getattr(raw, "stop_reason", None)
         # Trace: 记录响应
         if TRACE and TRACE.enabled:
             elapsed_ms = int((time.time() - trace_start_time) * 1000)
@@ -5646,24 +5737,24 @@ def agent_loop(messages: list, turn_query: str = ""):
                 agent="lead",
                 request_id=trace_request_id,
                 response={
-                    "stop_reason": getattr(response, "stop_reason", "unknown"),
+                    "stop_reason": getattr(raw, "stop_reason", "unknown"),
                     "usage": {
-                        "input_tokens": getattr(response.usage, "input_tokens", 0),
-                        "output_tokens": getattr(response.usage, "output_tokens", 0),
-                        "cache_creation_input_tokens": getattr(response.usage, "cache_creation_input_tokens", 0),
-                        "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0),
+                        "input_tokens": getattr(raw.usage, "input_tokens", 0),
+                        "output_tokens": getattr(raw.usage, "output_tokens", 0),
+                        "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
+                        "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
                     },
                     "content_summary": {
-                        "text_blocks": sum(1 for b in response.content if b.type == "text"),
-                        "thinking_blocks": sum(1 for b in response.content if b.type == "thinking"),
-                        "tool_use_blocks": sum(1 for b in response.content if b.type == "tool_use"),
+                        "text_blocks": sum(1 for b in raw.content if b.type == "text"),
+                        "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
+                        "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
                     },
-                    "content": response.content,
+                    "content": raw.content,
                     "duration_ms": elapsed_ms,
                 },
             )
 
-        usage_snapshot = snapshot_usage(response)
+        usage_snapshot = snapshot_usage(raw)
         observe_context_actual_fn(
             "lead",
             model_id,
@@ -5676,219 +5767,229 @@ def agent_loop(messages: list, turn_query: str = ""):
             "lead_loop",
             {
                 "model": model_id,
-                "stop_reason": getattr(response, "stop_reason", None),
+                "stop_reason": getattr(raw, "stop_reason", None),
                 "usage": usage_snapshot,
-                "content": getattr(response, "content", None),
+                "content": getattr(raw, "content", None),
             },
         )
-        messages.append({"role": "assistant", "content": response.content})
-        if response.stop_reason != "tool_use":
-            log_event("turn_complete", "lead_loop", {"stop_reason": response.stop_reason})
-            close_usage_scope()
-            return
-        # Tool execution
-        results = []
-        used_todo = False
-        manual_compress = False
-        tool_error_limit_exceeded = False
-        idle_requested = False
-        _round_tool_total_ms = 0
-        _round_tool_details = []
-        for block in response.content:
-            if block.type == "tool_use":
-                progress_reporter = globals().get("PROGRESS")
-                if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and block.name not in ("ask_user", "TodoWrite"):
-                    progress_reporter.emit_tool_start("lead", block.name, dict(block.input or {}))
-                tool_started_at = time.time()
-                tool_input = dict(block.input or {})
-                log_event("tool_start", "tool", {"tool_name": block.name, "tool_input": tool_input})
-                hook_context = {
-                    "agent_name": "lead",
-                    "agent_kind": "lead",
-                    "tool_name": block.name,
-                    "tool_input": tool_input,
-                }
-                pre_result = HOOKS.run_hooks("PreToolUse", hook_context)
-                hook_notes = [f"[Hook message]: {msg}" for msg in pre_result.get("messages", [])]
-                log_event(
-                    "pre_tool_hook",
-                    "hook",
-                    {"tool_name": block.name, "hook_result": pre_result, "tool_input": hook_context["tool_input"]},
-                )
-                if pre_result.get("blocked"):
-                    reason = pre_result.get("block_reason", "Blocked by hook")
-                    blocked_output = f"Tool blocked by PreToolUse hook: {reason}"
-                    if hook_notes:
-                        blocked_output = blocked_output + "\n" + "\n".join(hook_notes)
-                    results.append(
-                        {"type": "tool_result", "tool_use_id": block.id, "content": blocked_output}
-                    )
-                    log_event(
-                        "tool_end",
-                        "tool",
-                        {
-                            "tool_name": block.name,
-                            "status": "blocked",
-                            "duration_ms": int((time.time() - tool_started_at) * 1000),
-                            **tool_output_log_fields_fn(block.name, blocked_output, "blocked"),
-                            "hook_notes": hook_notes,
-                        },
-                    )
-                    _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
-                    _round_tool_total_ms += _tool_dur_ms
-                    _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": "blocked"})
-                    blocked_summary, blocked_next, blocked_is_error, blocked_detail = tool_progress_snapshot_fn(
-                        block.name,
-                        blocked_output,
-                        "blocked",
-                    )
-                    progress_emit_fn(
-                        "lead",
-                        "阻塞",
-                        blocked_summary,
-                        blocked_next,
-                        is_error=blocked_is_error,
-                        error_text=blocked_detail,
-                    )
-                    continue
-                if block.name == "compress":
-                    manual_compress = True
-                if block.name == "idle":
-                    # lead 调用 idle 视为主动结束 turn（避免派发任务后空转、浪费请求次数）
-                    idle_requested = True
-                    idle_dur_ms = int((time.time() - tool_started_at) * 1000)
-                    _round_tool_total_ms += idle_dur_ms
-                    _round_tool_details.append({"name": block.name, "duration_ms": idle_dur_ms, "status": "ok"})
-                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": "Lead entered idle. Turn ended."})
-                    log_event("tool_end", "tool", {
-                        "tool_name": block.name,
-                        "status": "ok",
-                        "duration_ms": idle_dur_ms,
-                        "tool_input": tool_input,
-                    })
-                    progress_emit_fn("lead", "空闲", "lead 主动 idle，结束本轮", "")
-                    break
-                # TodoWrite 特殊处理：注入 agent_name 区分 lead 的 todo
-                if block.name == "TodoWrite":
-                    tool_status = "ok"
-                    tool_exc = None
-                    try:
-                        output = TODO.update(tool_input["todos"], agent_name="lead")
-                    except Exception as e:
-                        tool_status = "error"
-                        output = f"Error: {e}"
+        return _normalize_model_response(raw)
+
+    def _on_event(event_type, payload):
+        # tool_start 携带 tool_use_id，供中断时重建部分结果；
+        # token_summary 统一由 close_usage_scope 发，此处忽略避免双发。
+        if event_type == "tool_start":
+            loop_state["current_tool_id"] = (payload or {}).get("tool_use_id")
+
+    def _dispatch(tool_name, tool_input):
+        nonlocal tool_error_count, _polling_guard_injected
+        loop_state["phase"] = "dispatch"
+        tool_started_at = time.time()
+        tool_input = dict(tool_input or {})
+        progress_reporter = globals().get("PROGRESS")
+        if progress_reporter and hasattr(progress_reporter, "emit_tool_start") and tool_name not in ("ask_user", "TodoWrite"):
+            progress_reporter.emit_tool_start("lead", tool_name, tool_input)
+        log_event("tool_start", "tool", {"tool_name": tool_name, "tool_input": tool_input})
+        hook_context = {
+            "agent_name": "lead",
+            "agent_kind": "lead",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+        }
+        pre_result = HOOKS.run_hooks("PreToolUse", hook_context)
+        hook_notes = [f"[Hook message]: {msg}" for msg in pre_result.get("messages", [])]
+        log_event(
+            "pre_tool_hook",
+            "hook",
+            {"tool_name": tool_name, "hook_result": pre_result, "tool_input": hook_context["tool_input"]},
+        )
+        if pre_result.get("blocked"):
+            reason = pre_result.get("block_reason", "Blocked by hook")
+            blocked_output = f"Tool blocked by PreToolUse hook: {reason}"
+            if hook_notes:
+                blocked_output = blocked_output + "\n" + "\n".join(hook_notes)
+            _blocked_dur_ms = int((time.time() - tool_started_at) * 1000)
+            log_event(
+                "tool_end",
+                "tool",
+                {
+                    "tool_name": tool_name,
+                    "status": "blocked",
+                    "duration_ms": _blocked_dur_ms,
+                    **tool_output_log_fields_fn(tool_name, blocked_output, "blocked"),
+                    "hook_notes": hook_notes,
+                },
+            )
+            loop_state["round_tool_total_ms"] += _blocked_dur_ms
+            loop_state["round_tool_details"].append({"name": tool_name, "duration_ms": _blocked_dur_ms, "status": "blocked"})
+            blocked_summary, blocked_next, blocked_is_error, blocked_detail = tool_progress_snapshot_fn(
+                tool_name,
+                blocked_output,
+                "blocked",
+            )
+            progress_emit_fn(
+                "lead",
+                "阻塞",
+                blocked_summary,
+                blocked_next,
+                is_error=blocked_is_error,
+                error_text=blocked_detail,
+            )
+            blocked_partial = {"type": "tool_result", "tool_use_id": loop_state["current_tool_id"], "content": blocked_output}
+            loop_state["partial_results"].append(blocked_partial)
+            # legacy: blocked 走 continue，不计错误、不更新轮询窗口
+            return ToolResult(output=blocked_output)
+        if tool_name == "compress":
+            loop_state["manual_compress"] = True
+        if tool_name == "idle":
+            # lead 调用 idle 视为主动结束 turn（避免派发任务后空转、浪费请求次数）
+            loop_state["idle_requested"] = True
+            idle_output = "Lead entered idle. Turn ended."
+            idle_dur_ms = int((time.time() - tool_started_at) * 1000)
+            loop_state["round_tool_total_ms"] += idle_dur_ms
+            loop_state["round_tool_details"].append({"name": tool_name, "duration_ms": idle_dur_ms, "status": "ok"})
+            loop_state["partial_results"].append(
+                {"type": "tool_result", "tool_use_id": loop_state["current_tool_id"], "content": idle_output}
+            )
+            log_event("tool_end", "tool", {
+                "tool_name": tool_name,
+                "status": "ok",
+                "duration_ms": idle_dur_ms,
+                "tool_input": tool_input,
+            })
+            progress_emit_fn("lead", "空闲", "lead 主动 idle，结束本轮", "")
+            # legacy 在此 break 工具循环：control="stop" 同构（后续块不再派发）
+            return ToolResult(output=idle_output, control="stop")
+        # TodoWrite 特殊处理：注入 agent_name 区分 lead 的 todo
+        if tool_name == "TodoWrite":
+            tool_status = "ok"
+            tool_exc = None
+            try:
+                output = TODO.update(tool_input["todos"], agent_name="lead")
+            except Exception as e:
+                tool_status = "error"
+                output = f"Error: {e}"
+        else:
+            handler = TOOL_HANDLERS.get(tool_name)
+            tool_status = "ok"
+            tool_exc = None
+            try:
+                if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(tool_name):
+                    output = MCP_RUNTIME.call_tool(tool_name, hook_context["tool_input"], agent_name="lead")
                 else:
-                    handler = TOOL_HANDLERS.get(block.name)
-                    tool_status = "ok"
-                    tool_exc = None
-                    try:
-                        if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(block.name):
-                            output = MCP_RUNTIME.call_tool(block.name, hook_context["tool_input"], agent_name="lead")
-                        else:
-                            output = run_with_timeout(handler, **hook_context["tool_input"]) if handler else f"Unknown tool: {block.name}"
-                    except Exception as e:
-                        tool_status = "error"
-                        tool_error_count += 1
-                        tool_exc = e
-                        output = f"Error: {e}"
-                hook_context["tool_output"] = output
-                post_result = HOOKS.run_hooks("PostToolUse", hook_context)
-                hook_notes.extend(f"[Hook note]: {msg}" for msg in post_result.get("messages", []))
-                log_event(
-                    "post_tool_hook",
-                    "hook",
-                    {"tool_name": block.name, "hook_result": post_result},
-                )
-                if hook_notes:
-                    output = str(output) + "\n" + "\n".join(hook_notes)
-                if tool_status != "ok":
-                    snapshot_summary, snapshot_next, snapshot_is_error, snapshot_detail = tool_progress_snapshot_fn(
-                        block.name,
-                        output,
-                        tool_status,
-                    )
-                    progress_emit_fn(
-                        "lead",
-                        "阻塞",
-                        snapshot_summary,
-                        snapshot_next,
-                        is_error=snapshot_is_error,
-                        error_text=snapshot_detail,
-                    )
-                tool_result = {"type": "tool_result", "tool_use_id": block.id, "content": str(output)}
-                if tool_status == "error":
-                    tool_result["is_error"] = True
-                results.append(tool_result)
-                _interrupt_results = results
-                # 成功的 TodoWrite 打印格式化任务列表
-                if block.name == "TodoWrite" and tool_status == "ok":
-                    safe_print_text(f"[lead] 更新待办\n{_render_todo_progress(output)}")
-                log_event(
-                    "tool_end",
-                    "tool",
-                    {
-                        "tool_name": block.name,
-                        "status": tool_status,
-                        "duration_ms": int((time.time() - tool_started_at) * 1000),
-                        "tool_input": hook_context["tool_input"],
-                        **tool_output_log_fields_fn(block.name, output, tool_status),
-                        "hook_notes": hook_notes,
-                    },
-                )
-                _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
-                _round_tool_total_ms += _tool_dur_ms
-                _round_tool_details.append({"name": block.name, "duration_ms": _tool_dur_ms, "status": tool_status})
-                if tool_exc is not None and tool_error_count > max_tool_errors:
-                    tool_error_limit_exceeded = True
-                    progress_emit_fn(
-                        "lead",
-                        "阻塞",
-                        f"{block.name} 连续失败超过阈值",
-                        "停止当前轮次并等待人工处理",
-                        is_error=True,
-                        error_text=str(tool_exc),
-                        force=True,
-                    )
-                    log_event(
-                        "agent_loop_error",
-                        "lead_loop",
-                        {
-                            "phase": "tool_use",
-                            "tool_name": block.name,
-                            "error": str(tool_exc),
-                            "error_type": type(tool_exc).__name__,
-                            "traceback": traceback.format_exc(),
-                            "tool_error_count": tool_error_count,
-                            "max_tool_errors": max_tool_errors,
-                        },
-                    )
-                    break
-                if block.name == "TodoWrite":
-                    used_todo = True
-                # Polling guard: track tool calls
-                if block.name in POLLING_PROGRESSIVE_TOOLS:
-                    _polling_guard_window.clear()
-                    _polling_guard_injected = False
-                else:
-                    _polling_guard_window.append(block.name)
+                    output = run_with_timeout(handler, **hook_context["tool_input"]) if handler else f"Unknown tool: {tool_name}"
+            except Exception as e:
+                tool_status = "error"
+                tool_error_count += 1
+                tool_exc = e
+                output = f"Error: {e}"
+        hook_context["tool_output"] = output
+        post_result = HOOKS.run_hooks("PostToolUse", hook_context)
+        hook_notes.extend(f"[Hook note]: {msg}" for msg in post_result.get("messages", []))
+        log_event(
+            "post_tool_hook",
+            "hook",
+            {"tool_name": tool_name, "hook_result": post_result},
+        )
+        if hook_notes:
+            output = str(output) + "\n" + "\n".join(hook_notes)
+        if tool_status != "ok":
+            snapshot_summary, snapshot_next, snapshot_is_error, snapshot_detail = tool_progress_snapshot_fn(
+                tool_name,
+                output,
+                tool_status,
+            )
+            progress_emit_fn(
+                "lead",
+                "阻塞",
+                snapshot_summary,
+                snapshot_next,
+                is_error=snapshot_is_error,
+                error_text=snapshot_detail,
+            )
+        output_content = str(output)
+        # 成功的 TodoWrite 打印格式化任务列表
+        if tool_name == "TodoWrite" and tool_status == "ok":
+            safe_print_text(f"[lead] 更新待办\n{_render_todo_progress(output)}")
+        _tool_dur_ms = int((time.time() - tool_started_at) * 1000)
+        log_event(
+            "tool_end",
+            "tool",
+            {
+                "tool_name": tool_name,
+                "status": tool_status,
+                "duration_ms": _tool_dur_ms,
+                "tool_input": hook_context["tool_input"],
+                **tool_output_log_fields_fn(tool_name, output, tool_status),
+                "hook_notes": hook_notes,
+            },
+        )
+        loop_state["round_tool_total_ms"] += _tool_dur_ms
+        loop_state["round_tool_details"].append({"name": tool_name, "duration_ms": _tool_dur_ms, "status": tool_status})
+        is_err = True if tool_status == "error" else None
+        partial = {"type": "tool_result", "tool_use_id": loop_state["current_tool_id"], "content": output_content}
+        if is_err:
+            partial["is_error"] = True
+        loop_state["partial_results"].append(partial)
+        if tool_exc is not None and tool_error_count > max_tool_errors:
+            loop_state["tool_error_limit_exceeded"] = True
+            progress_emit_fn(
+                "lead",
+                "阻塞",
+                f"{tool_name} 连续失败超过阈值",
+                "停止当前轮次并等待人工处理",
+                is_error=True,
+                error_text=str(tool_exc),
+                force=True,
+            )
+            log_event(
+                "agent_loop_error",
+                "lead_loop",
+                {
+                    "phase": "tool_use",
+                    "tool_name": tool_name,
+                    "error": str(tool_exc),
+                    "error_type": type(tool_exc).__name__,
+                    "traceback": traceback.format_exc(),
+                    "tool_error_count": tool_error_count,
+                    "max_tool_errors": max_tool_errors,
+                },
+            )
+            # legacy 在此 break 工具循环：control="stop" 同构（本轮已累积结果照常落盘）
+            return ToolResult(output=output_content, is_error=True, control="stop")
+        if tool_name == "TodoWrite":
+            loop_state["used_todo"] = True
+        # Polling guard: track tool calls
+        if tool_name in POLLING_PROGRESSIVE_TOOLS:
+            _polling_guard_window.clear()
+            _polling_guard_injected = False
+        else:
+            _polling_guard_window.append(tool_name)
+        return ToolResult(output=output_content, is_error=is_err)
+
+    def _on_round_end(round_messages):
+        """轮末：trace 汇总 / todo 提醒 / 轮询护栏 / 同步调用方 / 手动压缩。"""
+        nonlocal rounds_without_todo, _polling_guard_injected
+        loop_state["phase"] = "round_end"
         # Trace: 记录本轮工具调用总耗时
-        if TRACE and TRACE.enabled and _round_tool_details:
+        _details = loop_state["round_tool_details"]
+        if TRACE and TRACE.enabled and _details:
             TRACE.log_tool_summary(
                 agent="lead",
-                request_id=trace_request_id,
-                total_duration_ms=_round_tool_total_ms,
-                tool_count=len(_round_tool_details),
-                tools=_round_tool_details,
+                request_id=loop_state["trace_request_id"],
+                total_duration_ms=loop_state["round_tool_total_ms"],
+                tool_count=len(_details),
+                tools=_details,
             )
         # s03: nag reminder (only when todo workflow is active)
-        rounds_without_todo = 0 if used_todo else rounds_without_todo + 1
+        rounds_without_todo = 0 if loop_state["used_todo"] else rounds_without_todo + 1
+        _last_msg = round_messages[-1]
         if TODO.has_open_items(agent_name="lead") and rounds_without_todo >= 5:
-            results.append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
+            _last_msg["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         # s03b: polling guard — detect consecutive query-only rounds
         if (not _polling_guard_injected
                 and should_inject_polling_guard(_polling_guard_window)):
-            results.append({"type": "text", "text": (
+            _last_msg["content"].append({"type": "text", "text": (
                 "<polling_guard>检测到连续轮次只在查询任务状态而无推进动作。"
                 "任务进度会通过队友 TodoWrite 自动推送到你的 inbox，不需要主动轮询，若暂时没有可推进任务,end_turn即可。"
                 "</polling_guard>"
@@ -5902,31 +6003,17 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "检测到轮询空转，已注入提醒",
                 "",
             )
-        messages.append({"role": "user", "content": results})
-        log_event("tool_results_appended", "lead_loop", {"result_count": len(results)})
-        if idle_requested:
-            log_event("turn_complete", "lead_loop", {"stop_reason": "idle", "via_tool": "idle"})
-            close_usage_scope()
-            return
-        if tool_error_limit_exceeded:
-            log_event(
-                "turn_complete",
-                "lead_loop",
-                {
-                    "stop_reason": "tool_error_limit_exceeded",
-                    "tool_error_count": tool_error_count,
-                    "max_tool_errors": max_tool_errors,
-                },
-            )
-            close_usage_scope()
-            return
-        # s06: manual compress
-        if manual_compress:
+        # 同步回调用方列表（legacy 为原地实时追加；此处保持 REPL 可见性与异常路径下的进度保留）
+        messages[:] = round_messages
+        log_event("tool_results_appended", "lead_loop", {"result_count": len(_last_msg["content"])})
+        # s06: manual compress（legacy 时序：轮末、idle/错误熔断检查之后；
+        # idle/熔断出口由 control_stop 先返回，此处不会触发）
+        if loop_state["manual_compress"]:
             print("[manual compact]")
             try:
-                messages[:] = auto_compact(messages)
+                round_messages[:] = auto_compact(round_messages)
             except Exception as exc:
-                log_event("manual_compact_error", "lead_loop", {"error": str(exc), "message_count": len(messages)})
+                log_event("manual_compact_error", "lead_loop", {"error": str(exc), "message_count": len(round_messages)})
                 progress_emit_fn(
                     "lead",
                     "阻塞",
@@ -5937,7 +6024,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                     force=True,
                 )
             else:
-                log_event("manual_compact", "lead_loop", {"message_count": len(messages)})
+                log_event("manual_compact", "lead_loop", {"message_count": len(round_messages)})
                 progress_emit_fn(
                     "lead",
                     "上下文整理",
@@ -5945,17 +6032,55 @@ def agent_loop(messages: list, turn_query: str = ""):
                     "压缩完成后结束本轮",
                     force=True,
                 )
-            close_usage_scope()
-            return
-    except KeyboardInterrupt:
-        if _interrupt_results:
-            messages.append({"role": "user", "content": _interrupt_results})
-        safe_print_text("\n[lead] 已中断当前 turn")
-        log_event("turn_interrupted", "lead_loop", {
-            "message_count": len(messages),
-        })
+            messages[:] = round_messages
+            raise LoopExit("manual_compress")
+
+    try:
+        result = AgentLoop.run(AgentLoopConfig(
+            system_prompt="",  # _model_call 每轮重建（novel_context/memory 可变）
+            messages=messages,
+            tools=[],  # _model_call 每轮重取 lead_tools()（MCP 动态工具）
+            tool_dispatch=_dispatch,
+            model_client=_CallbackModelClient(_model_call),
+            model_id=current_model_id_fn(),
+            context_window=context_window_for_model(current_model_id_fn()) or 0,
+            max_output_tokens=max_output_tokens_for_model(current_model_id_fn()),
+            # 错误熔断由 _dispatch 闭包自管（累计第 6 次 → control stop，
+            # 保持 legacy 语义）；骨架限流禁用。on_model_error="raise"：
+            # 基建异常照 legacy 冒泡给 REPL（不被 model_error 吞掉）。
+            loop_policy=LoopPolicy(max_rounds=None, error_limit=9999, on_model_error="raise"),
+            on_event=_on_event,
+            on_messages_changed=_on_round_end,
+        ))
+        messages[:] = result.messages
+        if result.reason == "end_turn":
+            log_event("turn_complete", "lead_loop", {"stop_reason": loop_state["last_stop_reason"]})
+        elif result.reason == "control_stop":
+            if loop_state["idle_requested"]:
+                log_event("turn_complete", "lead_loop", {"stop_reason": "idle", "via_tool": "idle"})
+            elif loop_state["tool_error_limit_exceeded"]:
+                log_event(
+                    "turn_complete",
+                    "lead_loop",
+                    {
+                        "stop_reason": "tool_error_limit_exceeded",
+                        "tool_error_count": tool_error_count,
+                        "max_tool_errors": max_tool_errors,
+                    },
+                )
+        elif result.reason == "manual_compress":
+            pass  # manual_compact / manual_compact_error 已在 _on_round_end 记录
+        elif result.reason == "interrupted":
+            # 仅 dispatch 期间中断才补部分结果——修复 legacy 两轮之间中断时
+            # _interrupt_results 仍指向上轮已落盘 results 导致重复追加的问题
+            if loop_state["phase"] == "dispatch" and loop_state["partial_results"]:
+                messages.append({"role": "user", "content": list(loop_state["partial_results"])})
+            safe_print_text("\n[lead] 已中断当前 turn")
+            log_event("turn_interrupted", "lead_loop", {
+                "message_count": len(messages),
+            })
+    finally:
         close_usage_scope()
-        return
 
 
 def _handle_repl_root_commands(cmd: str, query: str, history: list):

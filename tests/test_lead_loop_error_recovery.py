@@ -1,293 +1,268 @@
-import ast
+"""lead agent_loop 迁移到 AgentLoop 后的工具错误与中断恢复回归测试。
+
+harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+stream_messages_create 等模块级依赖；fake 响应为骨架契约形态
+（属性对象 + dict 化 content 块 + dict 化 usage）。
+"""
 import copy
 import types
 import unittest
-import uuid
-from pathlib import Path
+from unittest import mock
+
+from my_novel_agent import s_full
 
 
-def _make_stream_func(client_obj):
-    """Create a mock stream_messages_create that delegates to client.messages.create."""
-    def stream_messages_create(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
-        if not print_stream:
-            try:
-                return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
-            except KeyboardInterrupt:
-                return None
-        try:
-            return client_obj.messages.create(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
-        except KeyboardInterrupt:
-            return None
-    return stream_messages_create
+class _FakeResponse:
+    """骨架契约响应：属性访问 + dict 块 + dict usage。"""
 
-
-class _ToolUseBlock:
-    def __init__(self, block_id: str, name: str, tool_input: dict):
-        self.type = "tool_use"
-        self.id = block_id
-        self.name = name
-        self.input = tool_input
-
-
-class _TextBlock:
-    def __init__(self, text: str):
-        self.type = "text"
-        self.text = text
-
-
-class _Response:
-    def __init__(self, stop_reason: str, content: list):
+    def __init__(self, stop_reason="end_turn", content=None, usage=None):
         self.stop_reason = stop_reason
-        self.content = content
-        self.usage = None
+        self.content = content if content is not None else [{"type": "text", "text": "done"}]
+        self.usage = usage or {"input_tokens": 10, "output_tokens": 5}
 
 
-class _FakeMessages:
-    def __init__(self, responses: list):
+def _tool_use(name="bash", tool_input=None, tool_id="tool-1"):
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": tool_input or {}}
+
+
+class _FakeStream:
+    """记录调用参数、按序返回预设响应的 stream_messages_create 替身。
+
+    响应耗尽后再次调用直接失败，便于抓住"多请求了一轮"的回归。
+    """
+
+    def __init__(self, responses):
         self._responses = list(responses)
         self.calls = []
 
-    def create(self, **kwargs):
-        self.calls.append(copy.deepcopy(kwargs))
-        if not self._responses:
-            raise AssertionError("No prepared response left for client.messages.create")
-        return self._responses.pop(0)
-
-
-class _FakeClient:
-    def __init__(self, responses: list):
-        self.messages = _FakeMessages(responses)
-
-
-def _load_agent_loop_func(globals_dict: dict):
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    loop_node = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "agent_loop")
-    fragment = ast.Module(body=[loop_node], type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
-    namespace = dict(globals_dict)
-    from my_novel_agent.s_full import POLLING_QUERY_TOOLS, POLLING_PROGRESSIVE_TOOLS, should_inject_polling_guard
-    namespace.setdefault("POLLING_QUERY_TOOLS", POLLING_QUERY_TOOLS)
-    namespace.setdefault("POLLING_PROGRESSIVE_TOOLS", POLLING_PROGRESSIVE_TOOLS)
-    namespace.setdefault("should_inject_polling_guard", should_inject_polling_guard)
-    exec(code, namespace)
-    return namespace["agent_loop"]
+    def __call__(self, *, model, system, messages, tools, max_tokens,
+                 print_stream=True, agent=""):
+        if len(self.calls) >= len(self._responses):
+            raise AssertionError("stream_messages_create 调用次数超出预设响应数")
+        self.calls.append({
+            "model": model,
+            "system": system,
+            "messages": copy.deepcopy(messages),
+            "tools": tools,
+            "max_tokens": max_tokens,
+        })
+        return self._responses[len(self.calls) - 1]
 
 
 class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
-    def _base_globals(self, client_obj, events: list, tool_handlers: dict):
+    def setUp(self):
+        self.events = []
+        self.progress_calls = []
+        self.emit_token_summary_calls = []
+        self.end_scope_calls = []
+        self.safe_prints = []
+        self.model_id = "test-model"
+        self.tool_handlers = {}
+        self.stream = _FakeStream([_FakeResponse()])
+
+    def _base_patches(self):
+        def _log_event(event, component, payload):
+            self.events.append((event, component, payload))
+
         return {
-            "_callable_or_default": lambda c, d: c if callable(c) else d,
-            "_resolve_turn_query_text": lambda msgs, q: str(q or ""),
-            "_prepare_turn_memory_block": lambda _rt, _qt: "",
-            "_resolve_stream_enabled": lambda _agent: False,
-            "max_output_tokens_for_model": lambda _model: 4096,
-            "_get_novel_context": lambda: "",
-            "_render_todo_progress": lambda output: str(output),
-            "safe_print_text": lambda text: None,
-            "_tool_progress_snapshot": lambda name, output, status: (f"{name} done", str(output)[:120], status != "ok", str(output)),
-            "estimate_tokens": lambda _messages: 0,
-            "TOKEN_THRESHOLD": 100000,
-            "auto_compact": lambda messages: list(messages),
-            "BG": types.SimpleNamespace(drain=lambda: []),
-            "BUS": types.SimpleNamespace(read_inbox=lambda _name: []),
-            "PROMPTS": types.SimpleNamespace(build=lambda *args, **kwargs: "lead system prompt"),
+            "stream_messages_create": self.stream,
+            "PROMPTS": types.SimpleNamespace(build=lambda *a, **k: "lead system prompt"),
             "TEAM": types.SimpleNamespace(config={"team_name": "default"}),
-            "lead_tools": lambda: [{"name": "bash"}],
-            "log_event": lambda event, component, payload: events.append((event, component, payload)),
-            "client": client_obj,
-            "stream_messages_create": _make_stream_func(client_obj),
-            "MODEL": "test-model",
-            "snapshot_usage": lambda _resp: {},
-            "HOOKS": types.SimpleNamespace(run_hooks=lambda _event, _ctx: {"messages": []}),
-            "TOOL_HANDLERS": tool_handlers,
-            "TODO": types.SimpleNamespace(has_open_items=lambda agent_name="unknown": False),
+            "BG": types.SimpleNamespace(drain=lambda: []),
+            "BUS": types.SimpleNamespace(read_inbox=lambda name: [], set_reply_target=lambda *a: None),
+            "TODO": types.SimpleNamespace(
+                update=lambda todos, agent_name="": "ok",
+                has_open_items=lambda agent_name="": False,
+            ),
+            "HOOKS": types.SimpleNamespace(run_hooks=lambda kind, ctx: {"blocked": False, "messages": []}),
+            "PROGRESS": None,
             "TRACE": None,
-            "uuid": uuid,
-            "time": __import__("time"),
+            "TOOLS": [],
+            "TOOL_HANDLERS": dict(self.tool_handlers),
+            "MCP_RUNTIME": None,
+            "MEMORY_RUNTIME": None,
+            "log_event": _log_event,
+            "emit_progress": lambda *a, **k: self.progress_calls.append((a, k)),
+            "plan_context_compaction": lambda **kw: (
+                types.SimpleNamespace(tier=0, projected_ratio=0.1, estimated_input_tokens=1000, context_window=100000),
+                {"input_estimate": 1000},
+            ),
+            "rule_compact_messages": lambda messages, **kw: types.SimpleNamespace(
+                messages=list(messages), changed=False, tier=0, stats={}, error=None,
+            ),
+            "auto_compact": lambda messages: list(messages),
+            "observe_context_estimate": lambda *a, **k: {"input_estimate": 1000, "payload_units": 1},
+            "observe_context_actual": lambda *a, **k: None,
+            "begin_usage_scope": lambda agent: {"agent": agent},
+            "end_usage_scope": lambda scope: self.end_scope_calls.append(scope),
+            "emit_token_summary": lambda *a, **k: self.emit_token_summary_calls.append((a, k)),
+            "snapshot_usage": lambda resp: dict(getattr(resp, "usage", None) or {}),
+            "current_model_id": lambda: self.model_id,
+            "max_output_tokens_for_model": lambda model: 16000,
+            "context_window_for_model": lambda model: 100000,
+            "summarize_log_value": lambda value: {"preview": str(value)[:50]},
+            "tool_output_log_fields": lambda name, output, status: {"output": str(output)[:100]},
+            "_tool_progress_snapshot": lambda name, output, status: (
+                f"{name} done", str(output)[:120], status != "ok", str(output),
+            ),
+            "_resolve_stream_enabled": lambda agent: False,
+            "lead_tools": lambda: [],
+            "_get_novel_context": lambda: "ctx",
+            "ACTIVE_GRAPH_PROJECT_ID": "test-project",
+            "safe_print_text": lambda text: self.safe_prints.append(text),
+            "_render_todo_progress": lambda out: str(out),
+            # 直通而非真实线程超时：真实实现在线程里跑工具，handler 抛的
+            # KeyboardInterrupt 无法传播回主线程，中断语义测不到。
+            "run_with_timeout": lambda fn, **kw: fn(**kw),
         }
 
-    def test_lead_tool_error_is_returned_and_loop_continues(self):
-        responses = [
-            _Response("tool_use", [_ToolUseBlock("tool-1", "bash", {"command": "bad"})]),
-            _Response("end_turn", [_TextBlock("完成")]),
-        ]
-        client_obj = _FakeClient(responses)
-        events = []
+    def _run(self, messages=None, turn_query=""):
+        msgs = messages if messages is not None else [{"role": "user", "content": "hello"}]
+        with mock.patch.dict(s_full.__dict__, self._base_patches()):
+            s_full.agent_loop(msgs, turn_query)
+        return msgs
 
-        def bash_handler(**_kw):
-            raise RuntimeError("boom")
+    def _events(self, name):
+        return [p for (e, _c, p) in self.events if e == name]
 
-        loop_func = _load_agent_loop_func(self._base_globals(client_obj, events, {"bash": bash_handler}))
-        messages = [{"role": "user", "content": "hello"}]
-        loop_func(messages)
+    def test_tool_error_is_returned_to_model_and_loop_continues(self):
+        """工具异常 → "Error: boom" + is_error 回给模型，循环继续到 end_turn。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("bash", {"command": "bad"}, "tool-1")]),
+            _FakeResponse("end_turn", [{"type": "text", "text": "完成"}]),
+        ])
+        self.tool_handlers["bash"] = lambda **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
 
-        self.assertEqual(2, len(client_obj.messages.calls))
-        second_call_messages = client_obj.messages.calls[1]["messages"]
-        tool_result_items = second_call_messages[-1]["content"]
-        self.assertEqual(1, len(tool_result_items))
-        self.assertEqual("tool_result", tool_result_items[0]["type"])
-        self.assertEqual("tool-1", tool_result_items[0]["tool_use_id"])
-        self.assertIn("Error: boom", tool_result_items[0]["content"])
-        self.assertTrue(tool_result_items[0].get("is_error"))
+        messages = self._run()
 
-    def test_lead_loop_stops_after_more_than_five_tool_errors(self):
-        responses = [
-            _Response("tool_use", [_ToolUseBlock(f"tool-{idx}", "bash", {"command": f"bad-{idx}"})])
-            for idx in range(1, 7)
-        ] + [_Response("end_turn", [_TextBlock("should not be used")])]
-        client_obj = _FakeClient(responses)
-        events = []
+        self.assertEqual(2, len(self.stream.calls))
+        last_user = self.stream.calls[1]["messages"][-1]
+        self.assertEqual("user", last_user["role"])
+        tool_results = [b for b in last_user["content"] if b.get("type") == "tool_result"]
+        self.assertEqual(1, len(tool_results))
+        self.assertEqual("tool-1", tool_results[0]["tool_use_id"])
+        self.assertIn("Error: boom", tool_results[0]["content"])
+        self.assertTrue(tool_results[0].get("is_error"))
+        # 循环没有中断：assistant 文本已落盘，turn_complete 记录 end_turn
+        self.assertEqual("assistant", messages[-1]["role"])
+        complete = self._events("turn_complete")
+        self.assertEqual(1, len(complete))
+        self.assertEqual("end_turn", complete[0]["stop_reason"])
 
-        def bash_handler(**_kw):
-            raise RuntimeError("boom")
+    def test_loop_stops_after_sixth_cumulative_tool_error(self):
+        """累计第 6 次工具异常 → turn 结束（闭包错误计数累计不重置）。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("bash", {"command": f"bad-{i}"}, f"tool-{i}")])
+            for i in range(1, 7)
+        ])
+        self.tool_handlers["bash"] = lambda **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
 
-        loop_func = _load_agent_loop_func(self._base_globals(client_obj, events, {"bash": bash_handler}))
-        messages = [{"role": "user", "content": "hello"}]
-        loop_func(messages)
+        self._run()
 
-        self.assertEqual(6, len(client_obj.messages.calls))
-        turn_complete_events = [
-            payload for event_name, _component, payload in events if event_name == "turn_complete"
-        ]
-        self.assertTrue(turn_complete_events)
-        self.assertEqual("tool_error_limit_exceeded", turn_complete_events[-1]["stop_reason"])
+        self.assertEqual(6, len(self.stream.calls))
+        complete = self._events("turn_complete")
+        self.assertTrue(complete)
+        self.assertEqual("tool_error_limit_exceeded", complete[-1]["stop_reason"])
+        self.assertEqual(6, complete[-1]["tool_error_count"])
+        self.assertEqual(5, complete[-1]["max_tool_errors"])
 
-    def test_lead_loop_uses_current_model_id_when_available(self):
-        events = []
-        model_state = {"id": "model-a"}
+    def test_loop_uses_current_model_id_when_available(self):
+        """stream 调用的 model 参数取自 current_model_id()（每轮动态解析）。"""
+        def run_once():
+            self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
+            self._run()
+            return self.stream.calls[0]["model"]
 
-        def run_once(expected_model: str):
-            client_obj = _FakeClient([_Response("end_turn", [_TextBlock("完成")])])
-            globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
-            globals_dict["current_model_id"] = lambda: model_state["id"]
-            loop_func = _load_agent_loop_func(globals_dict)
-            loop_func([{"role": "user", "content": "hello"}])
-            self.assertEqual(expected_model, client_obj.messages.calls[0]["model"])
+        self.model_id = "model-a"
+        self.assertEqual("model-a", run_once())
+        self.model_id = "model-b"
+        self.assertEqual("model-b", run_once())
 
-        run_once("model-a")
-        model_state["id"] = "model-b"
-        run_once("model-b")
+    def test_loop_emits_token_summary_once_at_turn_end(self):
+        """turn 结束 → emit_token_summary（agent "lead"）与 end_usage_scope 各一次。"""
+        self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
 
-    def test_lead_loop_emits_token_summary_at_task_end(self):
-        responses = [_Response("end_turn", [_TextBlock("完成")])]
-        client_obj = _FakeClient(responses)
-        events = []
-        summary_calls = []
-        end_scope_calls = []
+        self._run()
 
-        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
-        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "lead"}
-        globals_dict["emit_token_summary"] = (
-            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
-        )
-        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
-        loop_func = _load_agent_loop_func(globals_dict)
-        loop_func([{"role": "user", "content": "hello"}])
+        self.assertEqual(1, len(self.emit_token_summary_calls))
+        args, kwargs = self.emit_token_summary_calls[0]
+        self.assertEqual("lead", args[0])
+        self.assertEqual({"agent": "lead"}, kwargs.get("scope"))
+        self.assertEqual(1, len(self.end_scope_calls))
 
-        self.assertEqual(1, len(summary_calls))
-        self.assertEqual("lead", summary_calls[0][0])
-        self.assertEqual(1, len(end_scope_calls))
+    def test_stream_none_interrupts_without_assistant_append(self):
+        """stream 返回 None → turn_interrupted，不追加 assistant；finally 仍关账。"""
+        self.stream = _FakeStream([None])
 
-    def test_lead_loop_interrupt_returns_none_from_llm(self):
-        """stream_messages_create 返回 None → 中断，messages 不追加 assistant message。"""
-        client_obj = _FakeClient([])  # No responses needed
-        events = []
-        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
+        messages = self._run()
 
-        # Make stream_messages_create return None (simulates Ctrl+C during LLM call)
-        def interrupted_stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
-            return None
-        globals_dict["stream_messages_create"] = interrupted_stream
+        self.assertEqual([{"role": "user", "content": "hello"}], messages)
+        self.assertEqual(1, len(self._events("turn_interrupted")))
+        # 旧用例（中断关账）移植：中断路径同样走 finally 的 close_usage_scope
+        self.assertEqual(1, len(self.emit_token_summary_calls))
+        self.assertEqual(1, len(self.end_scope_calls))
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        messages = [{"role": "user", "content": "hello"}]
-        loop_func(messages)
-
-        # Should have user message only, no assistant message appended
-        self.assertEqual(1, len(messages))
-        self.assertEqual("user", messages[0]["role"])
-
-        # Should have turn_interrupted event
-        interrupted_events = [p for e, _, p in events if e == "turn_interrupted"]
-        self.assertEqual(1, len(interrupted_events))
-
-    def test_lead_loop_interrupt_preserves_partial_tool_results(self):
-        """工具执行期间中断 → 已完成的工具结果被保留到 messages。"""
-        # First response has 2 tool calls; we'll interrupt after the first tool
-        call_count = {"n": 0}
-
-        class _SlowFakeMessages:
-            def __init__(self):
-                self.calls = []
-
-            def create(self, **kwargs):
-                self.calls.append(copy.deepcopy(kwargs))
-                call_count["n"] += 1
-                if call_count["n"] == 1:
-                    return _Response("tool_use", [
-                        _ToolUseBlock("tool-1", "bash", {"command": "ok"}),
-                        _ToolUseBlock("tool-2", "bash", {"command": "ok"}),
-                    ])
-                return _Response("end_turn", [_TextBlock("done")])
-
-        class _SlowFakeClient:
-            def __init__(self):
-                self.messages = _SlowFakeMessages()
-
-        client_obj = _SlowFakeClient()
-        events = []
+    def test_dispatch_interrupt_preserves_partial_tool_results(self):
+        """工具分发期间中断 → 已完成工具的部分结果保留进 messages。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [
+                _tool_use("bash", {"command": "ok"}, "tool-1"),
+                _tool_use("bash", {"command": "ok"}, "tool-2"),
+            ]),
+        ])
         tool_call_count = {"n": 0}
 
         def bash_handler(**_kw):
             tool_call_count["n"] += 1
             if tool_call_count["n"] == 1:
                 return "first tool done"
-            raise KeyboardInterrupt  # Simulate interrupt during second tool
+            raise KeyboardInterrupt
 
-        globals_dict = self._base_globals(client_obj, events, {"bash": bash_handler})
-        globals_dict["stream_messages_create"] = _make_stream_func(client_obj)
+        self.tool_handlers["bash"] = bash_handler
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        messages = [{"role": "user", "content": "hello"}]
-        loop_func(messages)
+        messages = self._run()
 
-        # messages should have: user, assistant (tool_use), user (partial tool results)
+        # user + assistant(两个 tool_use 块) + 部分结果 user
         self.assertEqual(3, len(messages))
-        # The partial results should contain the first tool's result
-        tool_results = messages[2]["content"]
-        self.assertTrue(any(r.get("tool_use_id") == "tool-1" for r in tool_results))
+        self.assertEqual("assistant", messages[1]["role"])
+        last_user = messages[-1]
+        self.assertEqual("user", last_user["role"])
+        tool_results = [b for b in last_user["content"] if b.get("type") == "tool_result"]
+        self.assertEqual(1, len(tool_results))
+        self.assertEqual("tool-1", tool_results[0]["tool_use_id"])
+        self.assertIn("first tool done", tool_results[0]["content"])
+        self.assertEqual(1, len(self._events("turn_interrupted")))
 
-        # Should have turn_interrupted event
-        interrupted_events = [p for e, _, p in events if e == "turn_interrupted"]
-        self.assertEqual(1, len(interrupted_events))
+    def test_interrupt_between_rounds_does_not_duplicate_tool_results(self):
+        """两轮之间中断（修复验证）：上轮已落盘的 tool_result 不再重复追加。
 
-    def test_lead_loop_interrupt_calls_close_usage_scope(self):
-        """中断时 close_usage_scope 被调用。"""
-        client_obj = _FakeClient([])
-        events = []
-        summary_calls = []
-        end_scope_calls = []
+        第一轮正常完成工具轮（tool_result 已由轮末回调落盘）；第二轮
+        stream 抛 KeyboardInterrupt。legacy 实现中 _interrupt_results 仍指向
+        上轮结果会重复追加一份，新实现按 phase 判断跳过。
+        """
+        first = _FakeResponse("tool_use", [_tool_use("bash", {"command": "ok"}, "tool-1")])
+        calls = []
 
-        globals_dict = self._base_globals(client_obj, events, {"bash": lambda **_kw: "ok"})
-        globals_dict["begin_usage_scope"] = lambda _agent: {"agent": "lead"}
-        globals_dict["emit_token_summary"] = (
-            lambda agent, model_id, scope=None: summary_calls.append((agent, model_id, scope))
-        )
-        globals_dict["end_usage_scope"] = lambda scope: end_scope_calls.append(scope)
+        def stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+            calls.append({"model": model, "messages": copy.deepcopy(messages)})
+            if len(calls) == 1:
+                return first
+            raise KeyboardInterrupt
 
-        def interrupted_stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
-            return None
-        globals_dict["stream_messages_create"] = interrupted_stream
+        self.stream = stream
+        self.tool_handlers["bash"] = lambda **_kw: "ok output"
 
-        loop_func = _load_agent_loop_func(globals_dict)
-        messages = [{"role": "user", "content": "hello"}]
-        loop_func(messages)
+        messages = self._run()
 
-        # close_usage_scope should have been called
-        self.assertEqual(1, len(summary_calls))
-        self.assertEqual(1, len(end_scope_calls))
+        tool_result_users = [
+            m for m in messages
+            if m.get("role") == "user"
+            and isinstance(m.get("content"), list)
+            and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"])
+        ]
+        self.assertEqual(1, len(tool_result_users))
+        self.assertEqual(3, len(messages))  # user + assistant + tool_result user（无重复）
+        self.assertEqual(1, len(self._events("turn_interrupted")))
 
 
 if __name__ == "__main__":
