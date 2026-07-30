@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -20,6 +21,11 @@ from queue import Empty, Queue
 _CST = timezone(timedelta(hours=8))
 
 from anthropic import Anthropic, BadRequestError
+from my_novel_agent.agent_loop import AgentLoop
+from my_novel_agent.agent_loop import AgentLoopConfig
+from my_novel_agent.agent_loop import LoopExit
+from my_novel_agent.agent_loop import LoopPolicy
+from my_novel_agent.agent_loop import ToolResult
 from my_novel_agent.character_cards import get_character_cards as build_character_cards
 from my_novel_agent.character_cards import resolve_character_ids as build_character_id_resolution
 from my_novel_agent.character_cards import update_character_cards as apply_character_card_updates
@@ -1806,6 +1812,43 @@ def _subagent_profile_for_prompt_agent(agent_name: str):
     return _subagent_profile(key)
 
 
+def _normalize_model_response(response):
+    """SDK Message → AgentLoop 契约：属性对象、dict 化 content 块与 usage。
+
+    AgentLoop 以 getattr 访问 response（stop_reason/content/usage），且要求
+    content 块为 dict（tool_use 需 id/name/input，thinking 需 signature）、
+    usage 为 dict（_merge_usage 调 .get()）。SDK 对象必须 model_dump；
+    测试 fake 可直接传属性对象。
+    """
+    if hasattr(response, "model_dump"):
+        return types.SimpleNamespace(**response.model_dump())
+    return response
+
+
+def _final_response_text(response) -> str:
+    """提取响应中的文本块（兼容 dict 块与 SDK 属性块）。"""
+    parts = []
+    for block in getattr(response, "content", None) or []:
+        if isinstance(block, dict):
+            if block.get("type") == "text":
+                parts.append(str(block.get("text") or ""))
+        elif hasattr(block, "text"):
+            parts.append(str(block.text))
+    return "".join(parts)
+
+
+class _CallbackModelClient:
+    """通用 model client 适配器：把 call 闭包适配为 AgentLoop 的 model_client.call 契约。"""
+
+    def __init__(self, call_fn):
+        self._call_fn = call_fn
+
+    def call(self, *, model, system, messages, tools, max_tokens):
+        return self._call_fn(
+            model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens,
+        )
+
+
 def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = "") -> str:
     summarize_log_fn = globals().get("summarize_log_value")
     if not callable(summarize_log_fn):
@@ -1910,258 +1953,285 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
     )
     sub_msgs = [{"role": "user", "content": prompt}]
     resp = None
-    termination_reason = "no_response"
     tool_error_count = 0
     max_tool_errors = 5
+    round_ctx = {"round_index": 0, "log_ctx": base_log_ctx, "trace_request_id": "", "tool_details": []}
     log_event(
         "agent_loop_start",
         "subagent",
         {**base_log_ctx, "tool_count": len(sub_tools), "max_rounds": 30, "budget_limit": budget_limit},
     )
-    try:
-        for round_index in range(1, 31):
-            round_log_ctx = {**base_log_ctx, "round_index": round_index}
-            request_max_tokens = default_max_tokens
-            if budget_limit is not None:
-                remaining_budget = max(0, int(budget_limit) - int(budget_used))
-                if remaining_budget <= 0:
-                    termination_reason = "budget_exhausted"
-                    budget_block_message = (
-                        f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}. "
-                        f"Stopped before another model request."
-                    )
-                    log_event(
-                        "subagent_budget_exceeded",
-                        "subagent",
-                        {
-                            **round_log_ctx,
-                            "budget_limit": budget_limit,
-                            "budget_used": budget_used,
-                            "remaining_budget": remaining_budget,
-                            "request_skipped": True,
-                        },
-                    )
-                    break
-                request_max_tokens = min(default_max_tokens, remaining_budget)
 
-            system_prompt = PROMPTS.build(
-                prompt_name,
-                agent_name=agent_name,
-                agent_role=agent_role,
-                team_name=TEAM.config.get("team_name", "default"),
-                runtime_context={
-                    "subagent_caller_name": caller,
-                    "subagent_caller_is_fixed": caller_is_fixed,
-                    "subagent_requested_profile": agent_role,
-                },
-            )
-            log_event(
-                "model_request",
-                "subagent",
-                {
-                    **round_log_ctx,
-                    "model": current_model_id_fn(),
-                    "message_count": len(sub_msgs),
-                    "recent_message_count": min(2, len(sub_msgs)),
-                    "recent_messages_meta": summarize_log_fn(sub_msgs[-2:]),
-                    "system_prompt_len": len(system_prompt),
-                    "tool_count": len(sub_tools),
-                    "max_tokens": request_max_tokens,
-                },
-            )
-            model_id = current_model_id_fn()
-            request_payload = {
-                "system": system_prompt,
-                "messages": sub_msgs,
-                "tools": sub_tools,
-                "max_tokens": request_max_tokens,
-            }
-            estimate_meta = observe_context_estimate_fn(
-                agent_name,
-                model_id,
-                request_payload,
-                request_max_tokens,
-                scope=usage_scope,
-            )
-            input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
-            if budget_limit is not None:
-                projected_budget = int(budget_used) + int(input_estimate) + int(request_max_tokens)
-                if projected_budget > int(budget_limit):
-                    termination_reason = "budget_exceeded"
-                    budget_block_message = (
-                        f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}, "
-                        f"next_input_estimate={input_estimate}, reserved_output={request_max_tokens}. "
-                        f"Request blocked before model call."
-                    )
-                    log_event(
-                        "subagent_budget_exceeded",
-                        "subagent",
-                        {
-                            **round_log_ctx,
-                            "budget_limit": budget_limit,
-                            "budget_used": budget_used,
-                            "next_input_estimate": input_estimate,
-                            "reserved_output": request_max_tokens,
-                            "request_skipped": True,
-                        },
-                    )
-                    break
-
-            # Trace: 记录 subagent 请求
-            trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
-            if TRACE and TRACE.enabled:
-                TRACE.log_request(
-                    agent=agent_name,
-                    request_id=trace_request_id,
-                    payload={
-                        "model": model_id,
-                        "system_prompt": system_prompt,
-                        "tools": sub_tools,
-                        "messages": sub_msgs,
-                        "metadata": {
-                            "system_prompt_len": len(system_prompt),
-                            "tool_count": len(sub_tools),
-                            "message_count": len(sub_msgs),
-                        },
-                    },
+    def _model_call(*, model, system, messages, tools, max_tokens):
+        """每轮 pre-round 组装 + 委托 stream 包装 + 响应归一化。"""
+        nonlocal budget_used, budget_block_message, resp
+        round_ctx["round_index"] += 1
+        round_log_ctx = {**base_log_ctx, "round_index": round_ctx["round_index"]}
+        round_ctx["log_ctx"] = round_log_ctx
+        request_max_tokens = default_max_tokens
+        if budget_limit is not None:
+            remaining_budget = max(0, int(budget_limit) - int(budget_used))
+            if remaining_budget <= 0:
+                budget_block_message = (
+                    f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}. "
+                    f"Stopped before another model request."
                 )
-            trace_start_time = time.time()
-
-            resp = stream_messages_create(
-                model=model_id,
-                system=system_prompt,
-                messages=sub_msgs,
-                tools=sub_tools,
-                max_tokens=request_max_tokens,
-                print_stream=_resolve_stream_enabled(agent_name),
-                agent=agent_name,
-            )
-
-            # Trace: 记录 subagent 响应
-            if TRACE and TRACE.enabled:
-                elapsed_ms = int((time.time() - trace_start_time) * 1000)
-                TRACE.log_response(
-                    agent=agent_name,
-                    request_id=trace_request_id,
-                    response={
-                        "stop_reason": getattr(resp, "stop_reason", "unknown"),
-                        "usage": {
-                            "input_tokens": getattr(resp.usage, "input_tokens", 0),
-                            "output_tokens": getattr(resp.usage, "output_tokens", 0),
-                            "cache_creation_input_tokens": getattr(resp.usage, "cache_creation_input_tokens", 0),
-                            "cache_read_input_tokens": getattr(resp.usage, "cache_read_input_tokens", 0),
-                        },
-                        "content_summary": {
-                            "text_blocks": sum(1 for b in resp.content if b.type == "text"),
-                            "thinking_blocks": sum(1 for b in resp.content if b.type == "thinking"),
-                            "tool_use_blocks": sum(1 for b in resp.content if b.type == "tool_use"),
-                        },
-                        "content": resp.content,
-                        "duration_ms": elapsed_ms,
-                    },
-                )
-
-            usage_snapshot = snapshot_usage(resp)
-            observe_context_actual_fn(
-                agent_name,
-                model_id,
-                int(estimate_meta.get("payload_units") or 1),
-                usage_snapshot,
-                scope=usage_scope,
-            )
-            log_event(
-                "model_response",
-                "subagent",
-                {
-                    **round_log_ctx,
-                    "model": model_id,
-                    "stop_reason": getattr(resp, "stop_reason", None),
-                    "usage": usage_snapshot,
-                    "content": getattr(resp, "content", None),
-                },
-            )
-            if budget_limit is not None:
-                usage_input = _token_int((usage_snapshot or {}).get("input_tokens"))
-                usage_output = _token_int((usage_snapshot or {}).get("output_tokens"))
-                consumed_input = usage_input if usage_input > 0 else input_estimate
-                consumed_output = usage_output if usage_output > 0 else int(request_max_tokens)
-                budget_used += int(consumed_input) + int(consumed_output)
-            sub_msgs.append({"role": "assistant", "content": resp.content})
-            if resp.stop_reason != "tool_use":
-                termination_reason = "completed"
-                break
-            results = []
-            for b in resp.content:
-                if b.type != "tool_use":
-                    continue
-                tool_started_at = time.time()
-                tool_input = dict(b.input or {})
                 log_event(
-                    "tool_start",
-                    "subagent",
-                    {**round_log_ctx, "tool_name": b.name, "tool_input": tool_input},
-                )
-                status = "ok"
-                output = None
-                tool_exc = None
-                try:
-                    if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(b.name):
-                        output = str(MCP_RUNTIME.call_tool(b.name, tool_input, agent_name=agent_name))
-                    else:
-                        h = sub_handlers.get(b.name, lambda **kw: "Unknown tool")
-                        output = str(run_with_timeout(h, **tool_input))
-                except Exception as exc:
-                    status = "error"
-                    tool_error_count += 1
-                    tool_exc = exc
-                    _err_lines = [f"工具 {b.name} 调用失败: {type(exc).__name__}: {exc}"]
-                    _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
-                    _tool_def = next((t for t in TOOLS if t["name"] == b.name), None)
-                    if _tool_def:
-                        _props = _tool_def.get("input_schema", {}).get("properties", {})
-                        _req = _tool_def.get("input_schema", {}).get("required", [])
-                        _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
-                        _err_lines.append(f"必填参数: {_req}")
-                    _err_lines.append("请根据上述信息修正参数后重试。")
-                    output = "\n".join(_err_lines)
-                log_event(
-                    "tool_end",
+                    "subagent_budget_exceeded",
                     "subagent",
                     {
                         **round_log_ctx,
-                        "tool_name": b.name,
-                        "status": status,
-                        "duration_ms": int((time.time() - tool_started_at) * 1000),
-                        "tool_input": tool_input,
-                        **tool_output_log_fields_fn(b.name, output, status),
+                        "budget_limit": budget_limit,
+                        "budget_used": budget_used,
+                        "remaining_budget": remaining_budget,
+                        "request_skipped": True,
                     },
                 )
-                tool_result = {
-                    "type": "tool_result",
-                    "tool_use_id": b.id,
-                    "content": str(output)[:50000],
-                }
-                if status == "error":
-                    tool_result["is_error"] = True
-                results.append(tool_result)
-                if tool_exc is not None and tool_error_count > max_tool_errors:
-                    raise RuntimeError(
-                        f"Subagent tool failures exceeded limit ({max_tool_errors}). "
-                        f"Last error from {b.name}: {tool_exc}"
-                    ) from tool_exc
-            # Trace: 记录本轮工具调用总耗时
-            _tool_phase_ms = int((time.time() - _tool_phase_start) * 1000)
-            if TRACE and TRACE.enabled and tool_blocks:
-                TRACE.log_tool_summary(
-                    agent=agent_name,
-                    request_id=trace_request_id,
-                    total_duration_ms=_tool_phase_ms,
-                    tool_count=len(tool_blocks),
-                    tools=[{"name": b.name, "duration_ms": None, "status": "ok"} for b in tool_blocks],
+                raise LoopExit("budget_exhausted")
+            request_max_tokens = min(default_max_tokens, remaining_budget)
+
+        system_prompt = PROMPTS.build(
+            prompt_name,
+            agent_name=agent_name,
+            agent_role=agent_role,
+            team_name=TEAM.config.get("team_name", "default"),
+            runtime_context={
+                "subagent_caller_name": caller,
+                "subagent_caller_is_fixed": caller_is_fixed,
+                "subagent_requested_profile": agent_role,
+            },
+        )
+        model_id = current_model_id_fn()
+        log_event(
+            "model_request",
+            "subagent",
+            {
+                **round_log_ctx,
+                "model": model_id,
+                "message_count": len(messages),
+                "recent_message_count": min(2, len(messages)),
+                "recent_messages_meta": summarize_log_fn(messages[-2:]),
+                "system_prompt_len": len(system_prompt),
+                "tool_count": len(sub_tools),
+                "max_tokens": request_max_tokens,
+            },
+        )
+        request_payload = {
+            "system": system_prompt,
+            "messages": messages,
+            "tools": sub_tools,
+            "max_tokens": request_max_tokens,
+        }
+        estimate_meta = observe_context_estimate_fn(
+            agent_name,
+            model_id,
+            request_payload,
+            request_max_tokens,
+            scope=usage_scope,
+        )
+        input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
+        if budget_limit is not None:
+            projected_budget = int(budget_used) + int(input_estimate) + int(request_max_tokens)
+            if projected_budget > int(budget_limit):
+                budget_block_message = (
+                    f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}, "
+                    f"next_input_estimate={input_estimate}, reserved_output={request_max_tokens}. "
+                    f"Request blocked before model call."
                 )
-            sub_msgs.append({"role": "user", "content": results})
-        else:
+                log_event(
+                    "subagent_budget_exceeded",
+                    "subagent",
+                    {
+                        **round_log_ctx,
+                        "budget_limit": budget_limit,
+                        "budget_used": budget_used,
+                        "next_input_estimate": input_estimate,
+                        "reserved_output": request_max_tokens,
+                        "request_skipped": True,
+                    },
+                )
+                raise LoopExit("budget_exceeded")
+
+        # Trace: 记录 subagent 请求
+        trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
+        round_ctx["trace_request_id"] = trace_request_id
+        if TRACE and TRACE.enabled:
+            TRACE.log_request(
+                agent=agent_name,
+                request_id=trace_request_id,
+                payload={
+                    "model": model_id,
+                    "system_prompt": system_prompt,
+                    "tools": sub_tools,
+                    "messages": messages,
+                    "metadata": {
+                        "system_prompt_len": len(system_prompt),
+                        "tool_count": len(sub_tools),
+                        "message_count": len(messages),
+                    },
+                },
+            )
+        trace_start_time = time.time()
+
+        raw = stream_messages_create(
+            model=model_id,
+            system=system_prompt,
+            messages=messages,
+            tools=sub_tools,
+            max_tokens=request_max_tokens,
+            print_stream=_resolve_stream_enabled(agent_name),
+            agent=agent_name,
+        )
+        if raw is None:
+            raise RuntimeError("模型调用失败：未获得有效响应（重试耗尽或被中断）")
+        resp = raw
+
+        # Trace: 记录 subagent 响应
+        if TRACE and TRACE.enabled:
+            elapsed_ms = int((time.time() - trace_start_time) * 1000)
+            TRACE.log_response(
+                agent=agent_name,
+                request_id=trace_request_id,
+                response={
+                    "stop_reason": getattr(raw, "stop_reason", "unknown"),
+                    "usage": {
+                        "input_tokens": getattr(raw.usage, "input_tokens", 0),
+                        "output_tokens": getattr(raw.usage, "output_tokens", 0),
+                        "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
+                        "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
+                    },
+                    "content_summary": {
+                        "text_blocks": sum(1 for b in raw.content if b.type == "text"),
+                        "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
+                        "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
+                    },
+                    "content": raw.content,
+                    "duration_ms": elapsed_ms,
+                },
+            )
+
+        usage_snapshot = snapshot_usage_fn(raw)
+        observe_context_actual_fn(
+            agent_name,
+            model_id,
+            int((estimate_meta or {}).get("payload_units") or 1),
+            usage_snapshot,
+            scope=usage_scope,
+        )
+        log_event(
+            "model_response",
+            "subagent",
+            {
+                **round_log_ctx,
+                "model": model_id,
+                "stop_reason": getattr(raw, "stop_reason", None),
+                "usage": usage_snapshot,
+                "content": getattr(raw, "content", None),
+            },
+        )
+        if budget_limit is not None:
+            usage_input = _token_int((usage_snapshot or {}).get("input_tokens"))
+            usage_output = _token_int((usage_snapshot or {}).get("output_tokens"))
+            consumed_input = usage_input if usage_input > 0 else input_estimate
+            consumed_output = usage_output if usage_output > 0 else int(request_max_tokens)
+            budget_used += int(consumed_input) + int(consumed_output)
+        return _normalize_model_response(raw)
+
+    def _dispatch(tool_name, tool_input):
+        nonlocal tool_error_count
+        round_log_ctx = round_ctx["log_ctx"]
+        tool_started_at = time.time()
+        tool_input = dict(tool_input or {})
+        log_event(
+            "tool_start",
+            "subagent",
+            {**round_log_ctx, "tool_name": tool_name, "tool_input": tool_input},
+        )
+        status = "ok"
+        output = None
+        tool_exc = None
+        try:
+            if globals().get("MCP_RUNTIME") is not None and MCP_RUNTIME.is_mcp_tool(tool_name):
+                output = str(MCP_RUNTIME.call_tool(tool_name, tool_input, agent_name=agent_name))
+            else:
+                h = sub_handlers.get(tool_name, lambda **kw: "Unknown tool")
+                output = str(run_with_timeout(h, **tool_input))
+        except Exception as exc:
+            status = "error"
+            tool_error_count += 1
+            tool_exc = exc
+            _err_lines = [f"工具 {tool_name} 调用失败: {type(exc).__name__}: {exc}"]
+            _err_lines.append(f"你传入的参数: {json.dumps(tool_input, ensure_ascii=False, default=str)}")
+            _tool_def = next((t for t in TOOLS if t["name"] == tool_name), None)
+            if _tool_def:
+                _props = _tool_def.get("input_schema", {}).get("properties", {})
+                _req = _tool_def.get("input_schema", {}).get("required", [])
+                _err_lines.append(f"期望的参数: {json.dumps(_props, ensure_ascii=False, default=str)}")
+                _err_lines.append(f"必填参数: {_req}")
+            _err_lines.append("请根据上述信息修正参数后重试。")
+            output = "\n".join(_err_lines)
+        duration_ms = int((time.time() - tool_started_at) * 1000)
+        log_event(
+            "tool_end",
+            "subagent",
+            {
+                **round_log_ctx,
+                "tool_name": tool_name,
+                "status": status,
+                "duration_ms": duration_ms,
+                "tool_input": tool_input,
+                **tool_output_log_fields_fn(tool_name, output, status),
+            },
+        )
+        round_ctx["tool_details"].append({"name": tool_name, "duration_ms": duration_ms, "status": status})
+        if tool_exc is not None and tool_error_count > max_tool_errors:
+            raise RuntimeError(
+                f"Subagent tool failures exceeded limit ({max_tool_errors}). "
+                f"Last error from {tool_name}: {tool_exc}"
+            ) from tool_exc
+        return ToolResult(output=str(output)[:50000], is_error=True if status == "error" else None)
+
+    def _on_round_end(_messages):
+        """轮末 trace 汇总（替代旧实现中变量缺失的 NameError 死块）。"""
+        details = round_ctx["tool_details"]
+        round_ctx["tool_details"] = []
+        if TRACE and TRACE.enabled and details:
+            TRACE.log_tool_summary(
+                agent=agent_name,
+                request_id=round_ctx["trace_request_id"],
+                total_duration_ms=sum(int(d.get("duration_ms") or 0) for d in details),
+                tool_count=len(details),
+                tools=details,
+            )
+
+    termination_reason = "no_response"
+    try:
+        result = AgentLoop.run(AgentLoopConfig(
+            system_prompt="",  # _model_call 每轮重建 system prompt
+            messages=sub_msgs,
+            tools=sub_tools,
+            tool_dispatch=_dispatch,
+            model_client=_CallbackModelClient(_model_call),
+            model_id=current_model_id_fn(),
+            context_window=context_window_for_model(current_model_id_fn()) or 0,
+            max_output_tokens=default_max_tokens,
+            # 错误熔断由 _dispatch 闭包自管（跨工具累计、第 6 次 raise，
+            # 保持 legacy 语义）；骨架限流禁用。
+            loop_policy=LoopPolicy(max_rounds=30, error_limit=9999, on_model_error="raise"),
+            on_messages_changed=_on_round_end,
+        ))
+        sub_msgs[:] = result.messages
+        if result.reason == "end_turn":
+            termination_reason = "completed"
+        elif result.reason == "max_rounds":
             termination_reason = "max_rounds"
+        elif result.reason in ("budget_exhausted", "budget_exceeded"):
+            termination_reason = result.reason
+        elif result.reason == "interrupted":
+            termination_reason = "interrupted"
+            raise KeyboardInterrupt()
+        else:
+            termination_reason = result.reason
     except Exception as exc:
         termination_reason = "error"
         log_event(
@@ -2187,7 +2257,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
     if budget_block_message:
         return budget_block_message
     if resp:
-        return "".join(b.text for b in resp.content if hasattr(b, "text")) or "(no summary)"
+        return _final_response_text(resp) or "(no summary)"
     return "(subagent failed)"
 
 
