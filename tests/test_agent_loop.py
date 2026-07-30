@@ -9,6 +9,7 @@ try:
     from my_novel_agent.agent_loop import (
         AgentLoop,
         AgentLoopConfig,
+        LoopExit,
         LoopPolicy,
         LoopResult,
         ToolResult,
@@ -16,6 +17,7 @@ try:
 except ImportError:
     AgentLoop = None
     AgentLoopConfig = None
+    LoopExit = None
     LoopPolicy = None
     LoopResult = None
     ToolResult = None
@@ -686,6 +688,226 @@ class TestCallbacks(unittest.TestCase):
         )
         result = AgentLoop.run(config)
         self.assertEqual(result.reason, "end_turn")
+
+
+# --- 集成适配：显式错误标记 / LoopExit / 中断扩展 ---
+
+
+@unittest.skipIf(AgentLoop is None, "agent_loop module not yet implemented")
+class TestIsErrorFlag(unittest.TestCase):
+    """ToolResult.is_error 显式标记优先于 output 前缀推断。"""
+
+    def test_is_error_true_counts_error_despite_normal_output(self):
+        """is_error=True + 无前缀输出 → 计入错误上限。"""
+        call_count = 0
+
+        def dispatch(name, inp):
+            nonlocal call_count
+            call_count += 1
+            return ToolResult(output="工具 read_file 调用失败: boom", is_error=True)
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": f"tu_{i}", "name": "t", "input": {}}
+            ])
+            for i in range(10)
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            loop_policy=LoopPolicy(error_limit=3, error_count_mode="per_tool"),
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "error_limit")
+        self.assertEqual(call_count, 3)
+
+    def test_is_error_false_suppresses_prefix_detection(self):
+        """is_error=False + "error" 前缀输出 → 不计错，循环正常结束。"""
+        call_count = 0
+
+        def dispatch(name, inp):
+            nonlocal call_count
+            call_count += 1
+            return ToolResult(output="error-looking text that is not a failure", is_error=False)
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": f"tu_{i}", "name": "t", "input": {}}
+            ])
+            for i in range(4)
+        ] + [_FakeResponse(stop_reason="end_turn")])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            loop_policy=LoopPolicy(error_limit=3, error_count_mode="per_tool"),
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "end_turn")
+        self.assertEqual(call_count, 4)
+
+    def test_is_error_true_propagates_to_tool_result_dict(self):
+        """is_error=True → tool_result dict 携带 "is_error": True（模型可见）。"""
+        def dispatch(name, inp):
+            return ToolResult(output="failed", is_error=True)
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": "tu_1", "name": "t", "input": {}},
+            ]),
+            _FakeResponse(stop_reason="end_turn"),
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        tool_results = [
+            b for m in result.messages
+            if m.get("role") == "user" and isinstance(m.get("content"), list)
+            for b in m["content"]
+            if isinstance(b, dict) and b.get("type") == "tool_result"
+        ]
+        self.assertEqual(len(tool_results), 1)
+        self.assertTrue(tool_results[0].get("is_error"))
+
+    def test_is_error_none_without_prefix_absent_from_dict(self):
+        """is_error=None + 正常输出 → tool_result 不带 is_error 键。"""
+        def dispatch(name, inp):
+            return ToolResult(output="all good")
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": "tu_1", "name": "t", "input": {}},
+            ]),
+            _FakeResponse(stop_reason="end_turn"),
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        tool_results = [
+            b for m in result.messages
+            if m.get("role") == "user" and isinstance(m.get("content"), list)
+            for b in m["content"]
+            if isinstance(b, dict) and b.get("type") == "tool_result"
+        ]
+        self.assertNotIn("is_error", tool_results[0])
+
+
+class _LoopExitModelClient:
+    """首次调用即抛 LoopExit 的 fake model client。"""
+
+    def __init__(self, reason):
+        self._reason = reason
+
+    def call(self, *, model, system, messages, tools, max_tokens):
+        raise LoopExit(self._reason)
+
+
+@unittest.skipIf(AgentLoop is None, "agent_loop module not yet implemented")
+class TestLoopExit(unittest.TestCase):
+    """LoopExit 从三个 hook 点抛出均转换为自定义 reason 的 LoopResult。"""
+
+    def test_loop_exit_from_model_client(self):
+        config = _make_config(
+            model_client=_LoopExitModelClient("budget_exhausted"),
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "budget_exhausted")
+        self.assertEqual(result.rounds_used, 0)
+
+    def test_loop_exit_not_swallowed_as_model_error(self):
+        """on_model_error='return' 也不能把 LoopExit 变成 model_error。"""
+        config = _make_config(
+            model_client=_LoopExitModelClient("shutdown_request"),
+            loop_policy=LoopPolicy(on_model_error="return"),
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "shutdown_request")
+
+    def test_loop_exit_from_tool_dispatch(self):
+        def dispatch(name, inp):
+            raise LoopExit("idle")
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": "tu_1", "name": "idle", "input": {}},
+            ]),
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "idle")
+        self.assertEqual(result.rounds_used, 1)
+
+    def test_loop_exit_from_on_messages_changed_keeps_round_messages(self):
+        """轮末回调抛 LoopExit 时，该轮 tool_result 已追加到 messages。"""
+        def dispatch(name, inp):
+            return ToolResult(output="ok")
+
+        def on_changed(msgs):
+            raise LoopExit("manual_compress")
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": "tu_1", "name": "t", "input": {}},
+            ]),
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            on_messages_changed=on_changed,
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "manual_compress")
+        self.assertTrue(any(
+            m.get("role") == "user" and isinstance(m.get("content"), list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result"
+                for b in m["content"]
+            )
+            for m in result.messages
+        ))
+
+
+@unittest.skipIf(AgentLoop is None, "agent_loop module not yet implemented")
+class TestInterruptDuringDispatch(unittest.TestCase):
+    """KeyboardInterrupt 发生在工具分发期间也返回 interrupted。"""
+
+    def test_interrupt_in_dispatch_returns_partial_messages(self):
+        def dispatch(name, inp):
+            raise KeyboardInterrupt()
+
+        client = _FakeModelClient(responses=[
+            _FakeResponse(stop_reason="tool_use", content=[
+                {"type": "tool_use", "id": "tu_1", "name": "t", "input": {}},
+            ]),
+        ])
+        config = _make_config(
+            model_client=client,
+            tool_dispatch=dispatch,
+            messages=[{"role": "user", "content": "go"}],
+        )
+        result = AgentLoop.run(config)
+        self.assertEqual(result.reason, "interrupted")
+        self.assertEqual(result.rounds_used, 1)
+        # assistant 消息（含 tool_use）已追加，tool_result 缺失
+        self.assertTrue(any(m.get("role") == "assistant" for m in result.messages))
+        self.assertFalse(any(
+            isinstance(b, dict) and b.get("type") == "tool_result"
+            for m in result.messages if isinstance(m.get("content"), list)
+            for b in m["content"]
+        ))
 
 
 if __name__ == "__main__":

@@ -30,13 +30,29 @@ class ToolResult:
 
     output: str
     control: str = "continue"  # "continue" | "stop" | "compress_stop"
+    is_error: Optional[bool] = None  # None → 按 output 前缀 "error" 推断
+
+
+class LoopExit(Exception):
+    """调用方自定义的循环终止信号。
+
+    可在 model_client.call / tool_dispatch / on_messages_changed 中抛出，
+    AgentLoop.run() 将其转换为 LoopResult(reason=exc.reason)。
+    用于骨架终止条件之外的退出路径（预算闸、shutdown 请求、idle、手动压缩等）。
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass
 class LoopResult:
     """Outcome of a single AgentLoop.run() invocation."""
 
-    reason: str  # "end_turn" | "error_limit" | "max_rounds" | "budget_exhausted" | "control_stop" | "interrupted"
+    # "end_turn" | "error_limit" | "max_rounds" | "budget_exhausted" |
+    # "control_stop" | "interrupted" | "model_error" | LoopExit 自定义 reason
+    reason: str
     messages: List[Dict[str, Any]] = field(default_factory=list)
     usage: Dict[str, Any] = field(default_factory=dict)
     rounds_used: int = 0
@@ -80,7 +96,8 @@ class AgentLoop:
         error_count_this_round: int = 0  # per_round: errors in current round
         last_error_tool: Optional[str] = None
 
-        while True:
+        try:
+          while True:
             # --- Call model ---
             try:
                 response = config.model_client.call(
@@ -90,11 +107,8 @@ class AgentLoop:
                     tools=config.tools,
                     max_tokens=config.max_output_tokens,
                 )
-            except KeyboardInterrupt:
-                return LoopResult(
-                    reason="interrupted", messages=messages,
-                    usage=total_usage, rounds_used=rounds,
-                )
+            except LoopExit:
+                raise  # 调用方自定义终止，不能被 model_error 路径吞掉
             except Exception:
                 if policy.on_model_error == "raise":
                     raise
@@ -146,14 +160,20 @@ class AgentLoop:
                 if config.on_event:
                     config.on_event("tool_start", {"tool_name": tool_name})
                 tr = config.tool_dispatch(tool_name, block.get("input", {}))
-                tool_result_content.append({
+                tool_result = {
                     "type": "tool_result",
                     "tool_use_id": block["id"],
                     "content": tr.output,
-                })
+                }
+                if tr.is_error:
+                    tool_result["is_error"] = True
+                tool_result_content.append(tool_result)
 
                 # --- Error tracking ---
-                is_error = tr.output.startswith("error") if tr.output else False
+                if tr.is_error is not None:
+                    is_error = tr.is_error
+                else:
+                    is_error = tr.output.startswith("error") if tr.output else False
                 if is_error:
                     round_had_error = True
                     if policy.error_count_mode == "per_tool":
@@ -210,6 +230,18 @@ class AgentLoop:
             messages.append({"role": "user", "content": tool_result_content})
             if config.on_messages_changed:
                 config.on_messages_changed(messages)
+        except KeyboardInterrupt:
+            # 覆盖整轮（含 tool_dispatch 与回调）：messages 已含当前轮
+            # assistant 消息（若已追加），tool_result 可能缺失，由调用侧重建。
+            return LoopResult(
+                reason="interrupted", messages=messages,
+                usage=total_usage, rounds_used=rounds,
+            )
+        except LoopExit as exc:
+            return LoopResult(
+                reason=exc.reason, messages=messages,
+                usage=total_usage, rounds_used=rounds,
+            )
 
 
 def _assistant_message(response: Any) -> Dict[str, Any]:
