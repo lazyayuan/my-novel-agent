@@ -3360,7 +3360,7 @@ class TeammateManager:
                 log_event("reply_guard_auto_reply", "team", {
                     **base_log_ctx, "round_index": round_index,
                     "auto_replied_count": len(unreplied),
-                    "recipients": [s for _, s in unreplied],
+                    "recipients": [s for _, s, _ in unreplied],
                 })
                 progress_emit_fn(name, "回复守卫", f"自动兜底回复 {len(unreplied)} 条消息", "继续进入 idle")
             else:
