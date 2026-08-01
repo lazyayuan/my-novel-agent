@@ -234,6 +234,10 @@ SESSION_STORE = None
 USAGE_SCOPES = threading.local()
 
 
+def _callable_or_default(candidate, default):
+    return candidate if callable(candidate) else default
+
+
 def current_model_id() -> str:
     runtime = globals().get("MODEL_RUNTIME")
     if runtime is not None and hasattr(runtime, "active_model_id"):
@@ -1859,36 +1863,22 @@ class TeammateInfraError(Exception):
 
 
 def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = "") -> str:
-    summarize_log_fn = globals().get("summarize_log_value")
-    if not callable(summarize_log_fn):
-        summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
-    tool_output_log_fields_fn = globals().get("tool_output_log_fields")
-    if not callable(tool_output_log_fields_fn):
-        tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
-    current_model_id_fn = globals().get("current_model_id")
-    if not callable(current_model_id_fn):
-        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-    begin_usage_scope_fn = globals().get("begin_usage_scope")
-    if not callable(begin_usage_scope_fn):
-        begin_usage_scope_fn = lambda _agent: None
-    end_usage_scope_fn = globals().get("end_usage_scope")
-    if not callable(end_usage_scope_fn):
-        end_usage_scope_fn = lambda _scope: None
-    observe_context_estimate_fn = globals().get("observe_context_estimate")
-    if not callable(observe_context_estimate_fn):
-        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-    observe_context_actual_fn = globals().get("observe_context_actual")
-    if not callable(observe_context_actual_fn):
-        observe_context_actual_fn = lambda *_args, **_kwargs: {}
-    emit_token_summary_fn = globals().get("emit_token_summary")
-    if not callable(emit_token_summary_fn):
-        emit_token_summary_fn = lambda *_args, **_kwargs: None
-    snapshot_usage_fn = globals().get("snapshot_usage")
-    if not callable(snapshot_usage_fn):
-        snapshot_usage_fn = lambda _resp: {}
-    subagent_token_budget_fn = globals().get("subagent_token_budget_for_profile")
-    if not callable(subagent_token_budget_fn):
-        subagent_token_budget_fn = lambda _agent_role: None
+    summarize_log_fn = _callable_or_default(
+        globals().get("summarize_log_value"),
+        lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]},
+    )
+    tool_output_log_fields_fn = _callable_or_default(
+        globals().get("tool_output_log_fields"),
+        lambda _tool_name, output, _status: {"output_mode": "full", "output": output},
+    )
+    current_model_id_fn = _callable_or_default(globals().get("current_model_id"), lambda: str(globals().get("MODEL", "")))
+    begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
+    end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
+    observe_context_estimate_fn = _callable_or_default(globals().get("observe_context_estimate"), lambda *_args, **_kwargs: {})
+    observe_context_actual_fn = _callable_or_default(globals().get("observe_context_actual"), lambda *_args, **_kwargs: {})
+    emit_token_summary_fn = _callable_or_default(globals().get("emit_token_summary"), lambda *_args, **_kwargs: None)
+    snapshot_usage_fn = _callable_or_default(globals().get("snapshot_usage"), lambda _resp: {})
+    subagent_token_budget_fn = _callable_or_default(globals().get("subagent_token_budget_for_profile"), lambda _agent_role: None)
 
     def _token_int(value, default: int = 0) -> int:
         try:
@@ -2320,46 +2310,24 @@ def estimate_tokens(messages: list) -> int:
     return len(json.dumps(messages, default=str)) // 4
 
 def auto_compact(messages: list) -> list:
-    current_model_id_fn = globals().get("current_model_id")
-    if not callable(current_model_id_fn):
-        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-    current_usage_scope_fn = globals().get("current_usage_scope")
-    if not callable(current_usage_scope_fn):
-        current_usage_scope_fn = lambda: None
-    begin_usage_scope_fn = globals().get("begin_usage_scope")
-    if not callable(begin_usage_scope_fn):
-        begin_usage_scope_fn = lambda _agent: None
-    end_usage_scope_fn = globals().get("end_usage_scope")
-    if not callable(end_usage_scope_fn):
-        end_usage_scope_fn = lambda _scope: None
-    observe_context_estimate_fn = globals().get("observe_context_estimate")
-    if not callable(observe_context_estimate_fn):
-        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-    observe_context_actual_fn = globals().get("observe_context_actual")
-    if not callable(observe_context_actual_fn):
-        observe_context_actual_fn = lambda *_args, **_kwargs: {}
-    emit_token_summary_fn = globals().get("emit_token_summary")
-    if not callable(emit_token_summary_fn):
-        emit_token_summary_fn = lambda *_args, **_kwargs: None
-    snapshot_usage_fn = globals().get("snapshot_usage")
-    if not callable(snapshot_usage_fn):
-        snapshot_usage_fn = lambda _resp: {}
-    rule_compact_messages_fn = globals().get("rule_compact_messages")
-    if not callable(rule_compact_messages_fn):
-        rule_compact_messages_fn = lambda msgs, **_kwargs: {"messages": list(msgs), "changed": False, "tier": 2, "stats": {}}
-    split_messages_for_summary_fn = globals().get("split_messages_for_summary")
-    if not callable(split_messages_for_summary_fn):
-        split_messages_for_summary_fn = lambda msgs, **_kwargs: (
-            list(msgs[:-8]),
-            list(msgs[-8:]),
-            max(0, len(msgs) - 8),
-        )
-    extract_summary_text_fn = globals().get("extract_summary_text")
-    if not callable(extract_summary_text_fn):
-        extract_summary_text_fn = lambda text: str(text or "").strip()
-    shrink_summary_delta_fn = globals().get("shrink_summary_delta")
-    if not callable(shrink_summary_delta_fn):
-        shrink_summary_delta_fn = lambda msgs: list(msgs[max(0, len(msgs) // 2):])
+    current_model_id_fn = _callable_or_default(globals().get("current_model_id"), lambda: str(globals().get("MODEL", "")))
+    current_usage_scope_fn = _callable_or_default(globals().get("current_usage_scope"), lambda: None)
+    begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
+    end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
+    observe_context_estimate_fn = _callable_or_default(globals().get("observe_context_estimate"), lambda *_args, **_kwargs: {})
+    observe_context_actual_fn = _callable_or_default(globals().get("observe_context_actual"), lambda *_args, **_kwargs: {})
+    emit_token_summary_fn = _callable_or_default(globals().get("emit_token_summary"), lambda *_args, **_kwargs: None)
+    snapshot_usage_fn = _callable_or_default(globals().get("snapshot_usage"), lambda _resp: {})
+    rule_compact_messages_fn = _callable_or_default(
+        globals().get("rule_compact_messages"),
+        lambda msgs, **_kwargs: {"messages": list(msgs), "changed": False, "tier": 2, "stats": {}},
+    )
+    split_messages_for_summary_fn = _callable_or_default(
+        globals().get("split_messages_for_summary"),
+        lambda msgs, **_kwargs: (list(msgs[:-8]), list(msgs[-8:]), max(0, len(msgs) - 8)),
+    )
+    extract_summary_text_fn = _callable_or_default(globals().get("extract_summary_text"), lambda text: str(text or "").strip())
+    shrink_summary_delta_fn = _callable_or_default(globals().get("shrink_summary_delta"), lambda msgs: list(msgs[max(0, len(msgs) // 2):]))
     TRANSCRIPT_DIR.mkdir(exist_ok=True)
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
     with open(path, "w", encoding="utf-8") as f:
@@ -3530,48 +3498,38 @@ class TeammateManager:
         return None
 
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False, initial_messages: list = None):
-        summarize_log_fn = globals().get("summarize_log_value")
-        if not callable(summarize_log_fn):
-            summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
-        tool_output_log_fields_fn = globals().get("tool_output_log_fields")
-        if not callable(tool_output_log_fields_fn):
-            tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
-        current_model_id_fn = globals().get("current_model_id")
-        if not callable(current_model_id_fn):
-            current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-        begin_usage_scope_fn = globals().get("begin_usage_scope")
-        if not callable(begin_usage_scope_fn):
-            begin_usage_scope_fn = lambda _agent: None
-        end_usage_scope_fn = globals().get("end_usage_scope")
-        if not callable(end_usage_scope_fn):
-            end_usage_scope_fn = lambda _scope: None
-        observe_context_estimate_fn = globals().get("observe_context_estimate")
-        if not callable(observe_context_estimate_fn):
-            observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-        observe_context_actual_fn = globals().get("observe_context_actual")
-        if not callable(observe_context_actual_fn):
-            observe_context_actual_fn = lambda *_args, **_kwargs: {}
-        emit_token_summary_fn = globals().get("emit_token_summary")
-        if not callable(emit_token_summary_fn):
-            emit_token_summary_fn = lambda *_args, **_kwargs: None
-        progress_emit_fn = globals().get("emit_progress")
-        if not callable(progress_emit_fn):
-            progress_emit_fn = lambda *_args, **_kwargs: False
-        plan_context_compaction_fn = globals().get("plan_context_compaction")
-        if not callable(plan_context_compaction_fn):
-            plan_context_compaction_fn = lambda **_kwargs: (
+        summarize_log_fn = _callable_or_default(
+            globals().get("summarize_log_value"),
+            lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]},
+        )
+        tool_output_log_fields_fn = _callable_or_default(
+            globals().get("tool_output_log_fields"),
+            lambda _tool_name, output, _status: {"output_mode": "full", "output": output},
+        )
+        current_model_id_fn = _callable_or_default(globals().get("current_model_id"), lambda: str(globals().get("MODEL", "")))
+        begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
+        end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
+        observe_context_estimate_fn = _callable_or_default(globals().get("observe_context_estimate"), lambda *_args, **_kwargs: {})
+        observe_context_actual_fn = _callable_or_default(globals().get("observe_context_actual"), lambda *_args, **_kwargs: {})
+        emit_token_summary_fn = _callable_or_default(globals().get("emit_token_summary"), lambda *_args, **_kwargs: None)
+        progress_emit_fn = _callable_or_default(globals().get("emit_progress"), lambda *_args, **_kwargs: False)
+        plan_context_compaction_fn = _callable_or_default(
+            globals().get("plan_context_compaction"),
+            lambda **_kwargs: (
                 {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
                 {},
-            )
+            ),
+        )
         rule_compact_messages_fn = globals().get("rule_compact_messages")
-        tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
-        if not callable(tool_progress_snapshot_fn):
-            tool_progress_snapshot_fn = lambda tool_name, output, status: (
+        tool_progress_snapshot_fn = _callable_or_default(
+            globals().get("_tool_progress_snapshot"),
+            lambda tool_name, output, status: (
                 f"{tool_name} 完成",
                 str(output or "")[:120],
                 str(status) != "ok",
                 str(output or ""),
-            )
+            ),
+        )
 
         def decision_value(decision, key: str, default=None):
             if isinstance(decision, dict):
@@ -5263,10 +5221,6 @@ def _current_session_id() -> str:
 
 def _current_log_path():
     return LOGGER.log_path if LOGGER is not None else None
-
-
-def _callable_or_default(candidate, default):
-    return candidate if callable(candidate) else default
 
 
 def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
