@@ -110,3 +110,5 @@ evals/baselines/
 .sessions
 .eval-worktrees/
 .worktrees/
+scripts/
+cache_analytics.html
