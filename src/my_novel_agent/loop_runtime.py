@@ -14,10 +14,6 @@ from my_novel_agent.agent_loop import CompactionCallbacks
 from my_novel_agent.agent_loop import ModelRoundCallbacks
 
 
-def _callable_or_default(candidate, default):
-    return candidate if callable(candidate) else default
-
-
 # LoopRuntime 字段名 → 来源命名空间（s_full globals）中的依赖键名
 _SOURCE_KEYS = {
     "summarize_log": "summarize_log_value",
