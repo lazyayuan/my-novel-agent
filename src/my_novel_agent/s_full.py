@@ -3776,7 +3776,7 @@ class TeammateManager:
                     tools=_details,
                 )
             rounds_without_todo = 0 if seg_state["used_todo"] else rounds_without_todo + 1
-            if TODO.has_open_items(agent_name=name) and rounds_without_todo >= 5:
+            if TODO.has_open_items(agent_name=name) and rounds_without_todo > 0 and rounds_without_todo % 5 == 0:
                 round_messages[-1]["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                 log_event("todo_reminder", "team", {**seg_state["round_log_ctx"], "rounds_without_todo": rounds_without_todo})
             _persist_new_messages(round_messages)
@@ -5530,7 +5530,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         # s03: nag reminder (only when todo workflow is active)
         rounds_without_todo = 0 if loop_state["used_todo"] else rounds_without_todo + 1
         _last_msg = round_messages[-1]
-        if TODO.has_open_items(agent_name="lead") and rounds_without_todo >= 5:
+        if TODO.has_open_items(agent_name="lead") and rounds_without_todo > 0 and rounds_without_todo % 5 == 0:
             _last_msg["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
             log_event("todo_reminder", "lead_loop", {"rounds_without_todo": rounds_without_todo})
         # s03b: polling guard — detect consecutive query-only rounds

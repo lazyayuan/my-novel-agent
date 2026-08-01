@@ -258,6 +258,23 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
         self.assertEqual(1, len(reminders))
         self.assertEqual(5, reminders[0][2]["rounds_without_todo"])
 
+    def test_teammate_todo_reminder_repeats_every_five_rounds(self):
+        """连续未更新 todo：提醒按 5 轮周期注入（rounds 5/10），而非第 5 轮后每轮都提醒。"""
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("bash", {"command": f"step-{i}"}, tool_id=f"t{i}")])
+            for i in range(1, 11)
+        ] + [_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
+        self.patches["stream_messages_create"] = self.stream
+        self.patches["TODO"] = types.SimpleNamespace(has_open_items=lambda agent_name="unknown": True)
+        self.inbox_sequences = [[] for _ in range(11)]
+
+        self._run()
+
+        # 旧行为（>=5）会在 rounds 5-10 连续注入 6 次；新行为（%5==0）只在 5、10 注入 2 次
+        reminders = self._events("todo_reminder")
+        self.assertEqual(2, len(reminders))
+        self.assertEqual([5, 10], [p["rounds_without_todo"] for _e, _c, p in reminders])
+
     def test_teammate_loop_uses_current_model_id_when_available(self):
         """stream 调用的 model 参数取自 current_model_id。"""
         self.patches["current_model_id"] = lambda: "custom-model"
