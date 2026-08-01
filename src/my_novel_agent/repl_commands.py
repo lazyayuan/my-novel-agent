@@ -43,6 +43,7 @@ REPL_COMMANDS = [
     ReplCommand("/checkpoint create <name>", "创建检查点，保存当前小说状态。", "/checkpoint create "),
     ReplCommand("/checkpoint list", "列出所有检查点。"),
     ReplCommand("/checkpoint restore <checkpoint_id>", "回溯到指定检查点。", "/checkpoint restore "),
+    ReplCommand("/focus <agent>", "切换 REPL 视角到指定 agent（lead/plan_agent/writer_agent/graph_agent）。", "/focus "),
 ]
 
 

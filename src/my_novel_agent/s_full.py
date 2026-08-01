@@ -495,7 +495,7 @@ def _resolve_stream_enabled(agent: str) -> bool:
     global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
     if global_val:
         return global_val not in _STREAM_FALSE_VALUES
-    return agent == "lead"
+    return agent == "lead" or agent == _current_focus
 
 
 # --- stream_messages_create 重试配置 ---
@@ -746,6 +746,8 @@ def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is
 
 _PROGRESS_TRUE_VALUES = {"1", "true", "on", "yes"}
 _PROGRESS_KNOWN_AGENTS = {"plan_agent", "writer_agent", "graph_agent"}
+_FOCUSABLE_AGENTS = {"lead"} | _PROGRESS_KNOWN_AGENTS
+_current_focus: str = "lead"
 
 
 def _env_key_for_agent(agent: str) -> str:
@@ -806,6 +808,14 @@ class ProgressReporter:
             line = line + "\n" + str(error_text)
         self._emit_fn(line)
         return True
+
+    def set_focus(self, agent: str) -> None:
+        """单 agent 模式：只显示指定 agent 的输出。"""
+        self._enabled_agents = {agent}
+
+    def set_focus_all(self) -> None:
+        """全量模式：恢复 lead + 所有已知队友。"""
+        self._enabled_agents = {"lead"} | _PROGRESS_KNOWN_AGENTS
 
 
 def _render_todo_progress(output: str) -> str:
@@ -3268,12 +3278,6 @@ class TeammateManager:
             tool_input = _normalize_tool_input(tool_input, _tool_def.get("input_schema", {}))
         if tool_name == "TodoWrite":
             result = TODO.update(tool_input["todos"], agent_name=name)
-            # 自动向 lead 播报队友 todo 进度
-            try:
-                progress = TODO.render(agent_name=name)
-                self.bus.send(name, "lead_agent", f"[todo 进度]\n{progress}", msg_type="todo_progress")
-            except Exception:
-                pass  # 播报失败不影响正常流程
             return str(result)
         if tool_name == "send_message":
             recipient = tool_input.get("to", "")
@@ -6156,9 +6160,53 @@ def _handle_repl_skill_commands(cmd: str, _query: str, _history: list):
     return None
 
 
+def _handle_repl_focus_command(cmd: str, query: str, history: list):
+    global _current_focus
+    if not cmd.startswith("/focus"):
+        return None
+    parts = cmd.split(None, 1)
+    if len(parts) < 2:
+        safe_print_text(f"当前视角: {_current_focus}\n可用: {', '.join(sorted(_FOCUSABLE_AGENTS))}")
+        return "continue"
+    target = parts[1].strip()
+    if target not in _FOCUSABLE_AGENTS:
+        safe_print_text(f"无效目标 '{target}'。可用: {', '.join(sorted(_FOCUSABLE_AGENTS))}")
+        return "continue"
+    if target == _current_focus:
+        safe_print_text(f"已在 {target} 视角。")
+        return "continue"
+    _current_focus = target
+    if target == "lead":
+        PROGRESS.set_focus_all()
+        safe_print_text("已切回 lead 视角。")
+    else:
+        PROGRESS.set_focus(target)
+        os.system("cls" if sys.platform == "win32" else "clear")
+        member_history = TEAM._load_member_history(target)
+        assistant_msgs = [m for m in member_history if m.get("role") == "assistant"]
+        for msg in assistant_msgs[-10:]:
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        if block.get("type") == "text" and block.get("text", "").strip():
+                            print_formatted_text(ANSI(f"\033[36m{block['text']}\033[0m"))
+                        elif block.get("type") == "tool_use":
+                            print_formatted_text(ANSI(f"\033[33m[tool: {block.get('name', '?')}]\033[0m"))
+            elif isinstance(content, str) and content.strip():
+                print_formatted_text(ANSI(f"\033[36m{content}\033[0m"))
+        safe_print_text(f"已切换到 {target} 视角。输入文本直接发送给 {target}，/focus lead 切回。")
+    log_event("focus_switch", "repl", {"target": target})
+    return "continue"
+
+
 def _dispatch_repl_command(query: str, history: list):
     cmd = query.strip()
+    if _current_focus != "lead" and not cmd.startswith("/focus"):
+        safe_print_text(f"当前在 {_current_focus} 视角，请切回 lead 视角后使用此命令。（/focus lead）")
+        return "continue"
     handlers = (
+        _handle_repl_focus_command,
         _handle_repl_root_commands,
         _handle_repl_novel_workspace_commands,
         _handle_repl_session_commands,
@@ -6334,7 +6382,8 @@ def main():
             while True:
                 try:
                     inbox_evt = lead_poller.inbox_event if lead_poller else None
-                    query = read_repl_input(repl_prompt, "\033[36mnovel-agent >> \033[0m", inbox_event=inbox_evt)
+                    _prompt_text = "\033[36mnovel-agent >> \033[0m" if _current_focus == "lead" else f"{_current_focus}> "
+                    query = read_repl_input(repl_prompt, _prompt_text, inbox_event=inbox_evt)
                 except (EOFError, KeyboardInterrupt) as _repl_exc:
                     import traceback as _tb
                     _exc_name = type(_repl_exc).__name__
@@ -6399,6 +6448,13 @@ def main():
                         safe_print_text(output)
                         log_event("repl_command_error", "repl", {"command": "<direct_answer>", "error": output})
                         continue
+                # focus 路由：非命令输入直接发送给 focused teammate
+                if _current_focus != "lead" and not query.strip().startswith("/"):
+                    BUS.send("user", _current_focus, f"[from: user]\n{query}")
+                    BUS._inbox_wake.set()
+                    safe_print_text(f"已发送给 {_current_focus}。")
+                    log_event("focus_send", "repl", {"target": _current_focus})
+                    continue
                 command_action = _dispatch_repl_command(query, history)
                 if command_action == "break":
                     break
@@ -6433,43 +6489,6 @@ def main():
                     SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
                 log_event("response_rendered", "repl", {"history_len": len(history)})
                 print()
-                # Auto-process inbox: if teammates sent messages during
-                # agent_loop, process them immediately without waiting for
-                # user input.  Also wait for active teammates to finish
-                # before returning to the REPL prompt.
-                _drain_max_wait = 600  # 最长等待秒数
-                _drain_waited = 0
-                while True:
-                    pending = BUS.peek_inbox("lead_agent")
-                    if pending:
-                        _drain_waited = 0  # 有消息就重置等待计时
-                        log_event("auto_inbox_drain", "repl", {"count": len(pending)})
-                        if lead_poller:
-                            lead_poller.inbox_event.clear()
-                        if lead_poller:
-                            lead_poller.pause()
-                        try:
-                            agent_loop(history, turn_query=None)
-                        finally:
-                            if lead_poller:
-                                lead_poller.resume()
-                        response_content = history[-1]["content"]
-                        assistant_text = flatten_text_content(response_content).strip()
-                        if assistant_text:
-                            _sync_openviking_message("assistant", assistant_text)
-                        new_msgs = history[history_len_before:]
-                        if new_msgs:
-                            SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
-                            history_len_before = len(history)
-                        log_event("auto_inbox_rendered", "repl", {"history_len": len(history)})
-                        print()
-                        continue
-                    # 无待处理消息：如果有活跃 teammate，等待其完成
-                    if TEAM._has_active_teammates() and _drain_waited < _drain_max_wait:
-                        time.sleep(POLL_INTERVAL)
-                        _drain_waited += POLL_INTERVAL
-                        continue
-                    break
                 # Eval-mode fallback: LeadInboxPoller 不可用时，无条件等待
                 # teammate 发送消息，避免消息被永久阻塞在 inbox。
                 if not lead_poller:
