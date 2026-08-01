@@ -9,18 +9,28 @@ try:
     from my_novel_agent.agent_loop import (
         AgentLoop,
         AgentLoopConfig,
+        CompactionCallbacks,
         LoopExit,
         LoopPolicy,
         LoopResult,
+        ModelRoundCallbacks,
+        ModelRoundInfra,
         ToolResult,
+        apply_tiered_compaction,
+        execute_model_round,
     )
 except ImportError:
     AgentLoop = None
     AgentLoopConfig = None
+    CompactionCallbacks = None
     LoopExit = None
     LoopPolicy = None
     LoopResult = None
+    ModelRoundCallbacks = None
+    ModelRoundInfra = None
     ToolResult = None
+    apply_tiered_compaction = None
+    execute_model_round = None
 
 
 class _FakeResponse:
@@ -908,6 +918,192 @@ class TestInterruptDuringDispatch(unittest.TestCase):
             for m in result.messages if isinstance(m.get("content"), list)
             for b in m["content"]
         ))
+
+
+# ---------------------------------------------------------------------------
+# execute_model_round tests
+# ---------------------------------------------------------------------------
+
+class TestExecuteModelRound(unittest.TestCase):
+    """Tests for the shared model-round pipeline."""
+
+    def _make_infra(self, **overrides):
+        defaults = dict(
+            agent="test-agent",
+            log_category="test",
+            model_id="test-model",
+            system_prompt="You are a test.",
+            tools=[{"name": "foo"}],
+            max_output_tokens=1024,
+        )
+        defaults.update(overrides)
+        return ModelRoundInfra(**defaults)
+
+    def _make_callbacks(self, response=None, **overrides):
+        resp = response or _FakeResponse()
+        defaults = dict(
+            stream_create=lambda **kw: resp,
+            normalize_response=lambda r: r,
+            snapshot_usage=lambda r: {"input_tokens": 100, "output_tokens": 50},
+        )
+        defaults.update(overrides)
+        return ModelRoundCallbacks(**defaults)
+
+    def test_returns_normalized_response_and_estimate(self):
+        raw = _FakeResponse(stop_reason="end_turn")
+        cb = self._make_callbacks(response=raw)
+        result, estimate = execute_model_round(
+            [{"role": "user", "content": "hi"}],
+            self._make_infra(),
+            cb,
+        )
+        self.assertIs(result, raw)
+        self.assertIsInstance(estimate, dict)
+
+    def test_none_response_raises_runtime_error(self):
+        cb = self._make_callbacks(stream_create=lambda **kw: None)
+        with self.assertRaises(RuntimeError) as ctx:
+            execute_model_round([], self._make_infra(), cb)
+        self.assertIn("模型调用失败", str(ctx.exception))
+
+    def test_log_event_called_with_model_request_and_response(self):
+        events = []
+        cb = self._make_callbacks(
+            log_event=lambda name, cat, payload: events.append((name, cat)),
+        )
+        execute_model_round([], self._make_infra(), cb)
+        names = [e[0] for e in events]
+        self.assertIn("model_request", names)
+        self.assertIn("model_response", names)
+
+    def test_observe_estimate_and_actual_called(self):
+        calls = {"estimate": 0, "actual": 0}
+        cb = self._make_callbacks(
+            observe_estimate=lambda *a, **k: (calls.__setitem__("estimate", calls["estimate"] + 1), {"payload_units": 2})[1],
+            observe_actual=lambda *a, **k: calls.__setitem__("actual", calls["actual"] + 1),
+        )
+        execute_model_round([], self._make_infra(), cb)
+        self.assertEqual(calls["estimate"], 1)
+        self.assertEqual(calls["actual"], 1)
+
+    def test_trace_request_and_response_logged(self):
+        trace = MagicMock()
+        trace.enabled = True
+        cb = self._make_callbacks(trace=trace)
+        infra = self._make_infra(trace_request_id="req_abc")
+        execute_model_round([], infra, cb)
+        trace.log_request.assert_called_once()
+        trace.log_response.assert_called_once()
+        self.assertEqual(trace.log_request.call_args[1]["request_id"], "req_abc")
+
+    def test_trace_disabled_skips_logging(self):
+        trace = MagicMock()
+        trace.enabled = False
+        cb = self._make_callbacks(trace=trace)
+        execute_model_round([], self._make_infra(), cb)
+        trace.log_request.assert_not_called()
+        trace.log_response.assert_not_called()
+
+    def test_normalize_response_applied(self):
+        raw = _FakeResponse()
+        sentinel = object()
+        cb = self._make_callbacks(response=raw, normalize_response=lambda r: sentinel)
+        result, _ = execute_model_round([], self._make_infra(), cb)
+        self.assertIs(result, sentinel)
+
+    def test_round_log_ctx_merged_into_events(self):
+        events = []
+        cb = self._make_callbacks(
+            log_event=lambda name, cat, payload: events.append(payload),
+        )
+        execute_model_round([], self._make_infra(), cb, round_log_ctx={"round_index": 7})
+        self.assertTrue(all(e.get("round_index") == 7 for e in events))
+
+
+# ---------------------------------------------------------------------------
+# apply_tiered_compaction tests
+# ---------------------------------------------------------------------------
+
+class TestApplyTieredCompaction(unittest.TestCase):
+    """Tests for the shared tiered compaction logic."""
+
+    def _make_cb(self, **overrides):
+        defaults = dict(
+            plan_compaction=lambda messages: (
+                {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
+                {"input_estimate": 5000},
+            ),
+            auto_compact=lambda msgs: list(msgs),
+        )
+        defaults.update(overrides)
+        return CompactionCallbacks(**defaults)
+
+    def test_tier0_noop(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        original = list(msgs)
+        f, d = apply_tiered_compaction(msgs, 0, 0, False, self._make_cb(), agent="a", log_category="t")
+        self.assertEqual(msgs, original)
+        self.assertEqual(f, 0)
+        self.assertFalse(d)
+
+    def test_tier3_success_compacts(self):
+        msgs = [{"role": "user", "content": f"msg{i}"} for i in range(20)]
+        compacted = msgs[:5]
+        cb = self._make_cb(auto_compact=lambda m: compacted)
+        f, d = apply_tiered_compaction(msgs, 3, 0, False, cb, agent="a", log_category="t")
+        self.assertEqual(len(msgs), 5)
+        self.assertEqual(f, 0)
+        self.assertFalse(d)
+
+    def test_tier3_failure_increments_counter(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        cb = self._make_cb(auto_compact=lambda m: (_ for _ in ()).throw(RuntimeError("boom")))
+        f, d = apply_tiered_compaction(msgs, 3, 0, False, cb, agent="a", log_category="t")
+        self.assertEqual(f, 1)
+        self.assertFalse(d)
+
+    def test_tier3_circuit_opens_after_3_failures(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        cb = self._make_cb(auto_compact=lambda m: (_ for _ in ()).throw(RuntimeError("boom")))
+        f, d = apply_tiered_compaction(msgs, 3, 2, False, cb, agent="a", log_category="t")
+        self.assertEqual(f, 3)
+        self.assertTrue(d)
+
+    def test_tier3_disabled_skips(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        called = {"auto": False}
+        cb = self._make_cb(auto_compact=lambda m: (called.__setitem__("auto", True), m)[1])
+        f, d = apply_tiered_compaction(msgs, 3, 3, True, cb, agent="a", log_category="t")
+        self.assertFalse(called["auto"])
+        self.assertTrue(d)
+
+    def test_tier2_rule_compact_applied(self):
+        msgs = [{"role": "user", "content": f"msg{i}"} for i in range(20)]
+        compacted = msgs[:8]
+        cb = self._make_cb(
+            rule_compact=lambda m, **kw: {"messages": compacted, "changed": True, "stats": {"graph_evidence_preserved": 3}},
+        )
+        f, d = apply_tiered_compaction(msgs, 2, 0, False, cb, agent="a", log_category="t")
+        self.assertEqual(len(msgs), 8)
+
+    def test_tier2_no_change_keeps_messages(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        original = list(msgs)
+        cb = self._make_cb(
+            rule_compact=lambda m, **kw: {"messages": list(m), "changed": False, "stats": {}},
+        )
+        apply_tiered_compaction(msgs, 2, 0, False, cb, agent="a", log_category="t")
+        self.assertEqual(msgs, original)
+
+    def test_progress_emit_called_on_tier3_success(self):
+        progress_calls = []
+        msgs = [{"role": "user", "content": f"msg{i}"} for i in range(20)]
+        cb = self._make_cb(
+            auto_compact=lambda m: m[:5],
+            progress_emit=lambda *a, **k: progress_calls.append(a),
+        )
+        apply_tiered_compaction(msgs, 3, 0, False, cb, agent="a", log_category="t")
+        self.assertTrue(any("Tier3" in str(c) for c in progress_calls))
 
 
 if __name__ == "__main__":

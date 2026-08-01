@@ -278,6 +278,356 @@ def _emit_token_summary(config: AgentLoopConfig, usage: Dict[str, Any]) -> None:
     })
 
 
+# ---------------------------------------------------------------------------
+# Shared model-round infrastructure (Issue #4/#5 内置化)
+#
+# 三处 _model_call 闭包（lead/teammate/subagent）共享的请求流水线与压缩逻辑。
+# 通过显式回调注入依赖，保持骨架可测试、不耦合 s_full 全局。
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ModelRoundInfra:
+    """单次模型请求轮次的静态上下文。"""
+
+    agent: str
+    log_category: str
+    model_id: str
+    system_prompt: str
+    tools: List[Dict[str, Any]]
+    max_output_tokens: int
+    usage_scope: Any = None
+    trace_request_id: str = ""
+
+
+@dataclass
+class ModelRoundCallbacks:
+    """模型请求流水线的副作用回调（全部可选，缺省为 no-op）。"""
+
+    log_event: Optional[Callable[..., None]] = None
+    summarize_log: Optional[Callable[[Any], Dict[str, Any]]] = None
+    observe_estimate: Optional[Callable[..., Dict[str, Any]]] = None
+    observe_actual: Optional[Callable[..., None]] = None
+    snapshot_usage: Optional[Callable[[Any], Dict[str, Any]]] = None
+    trace: Any = None
+    stream_create: Optional[Callable[..., Any]] = None
+    normalize_response: Optional[Callable[[Any], Any]] = None
+
+
+def execute_model_round(
+    messages: List[Dict[str, Any]],
+    infra: "ModelRoundInfra",
+    cb: "ModelRoundCallbacks",
+    *,
+    round_log_ctx: Optional[Dict[str, Any]] = None,
+    on_after_estimate: Optional[Callable[[Dict[str, Any], Dict[str, Any]], None]] = None,
+) -> Tuple[Any, Dict[str, Any]]:
+    """执行一次模型请求的共享流水线，返回 (归一化响应, estimate_meta)。
+
+    流水线：model_request 日志 → context_estimate 观测 → [on_after_estimate] →
+    trace 请求 → stream 调用 → trace 响应 → context_actual 观测 →
+    model_response 日志 → 归一化。
+    stream 返回 None 时抛 RuntimeError（与 legacy 三处的失败语义一致）。
+    on_after_estimate(estimate_meta, request_payload) 可在 stream 前抛异常中止。
+    """
+    log_event = cb.log_event or (lambda *a, **k: None)
+    summarize_log = cb.summarize_log or (
+        lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
+    )
+    observe_estimate = cb.observe_estimate or (lambda *a, **k: {})
+    observe_actual = cb.observe_actual or (lambda *a, **k: None)
+    snapshot_usage = cb.snapshot_usage or (lambda _resp: {})
+    normalize = cb.normalize_response or (lambda r: r)
+    ctx = dict(round_log_ctx or {})
+
+    log_event(
+        "model_request",
+        infra.log_category,
+        {
+            **ctx,
+            "model": infra.model_id,
+            "message_count": len(messages),
+            "recent_message_count": min(2, len(messages)),
+            "recent_messages_meta": summarize_log(messages[-2:]),
+            "system_prompt_len": len(infra.system_prompt),
+            "tool_count": len(infra.tools),
+            "max_tokens": infra.max_output_tokens,
+        },
+    )
+    request_payload = {
+        "system": infra.system_prompt,
+        "messages": messages,
+        "tools": infra.tools,
+        "max_tokens": infra.max_output_tokens,
+    }
+    estimate_meta = observe_estimate(
+        infra.agent,
+        infra.model_id,
+        request_payload,
+        infra.max_output_tokens,
+        scope=infra.usage_scope,
+    ) or {}
+
+    if on_after_estimate is not None:
+        on_after_estimate(estimate_meta, request_payload)
+
+    trace = cb.trace
+    trace_enabled = bool(trace is not None and getattr(trace, "enabled", False))
+    trace_start_time = None
+    if trace_enabled:
+        trace.log_request(
+            agent=infra.agent,
+            request_id=infra.trace_request_id,
+            payload={
+                "model": infra.model_id,
+                "system_prompt": infra.system_prompt,
+                "tools": infra.tools,
+                "messages": messages,
+                "metadata": {
+                    "system_prompt_len": len(infra.system_prompt),
+                    "tool_count": len(infra.tools),
+                    "message_count": len(messages),
+                },
+            },
+        )
+        import time as _time
+        trace_start_time = _time.time()
+
+    raw = cb.stream_create(
+        model=infra.model_id,
+        system=infra.system_prompt,
+        messages=messages,
+        tools=infra.tools,
+        max_tokens=infra.max_output_tokens,
+    )
+    if raw is None:
+        raise RuntimeError("模型调用失败：未获得有效响应（重试耗尽或被中断）")
+
+    if trace_enabled:
+        import time as _time
+        elapsed_ms = int((_time.time() - trace_start_time) * 1000)
+        usage = getattr(raw, "usage", None)
+        content = getattr(raw, "content", None) or []
+        trace.log_response(
+            agent=infra.agent,
+            request_id=infra.trace_request_id,
+            response={
+                "stop_reason": getattr(raw, "stop_reason", "unknown"),
+                "usage": {
+                    "input_tokens": getattr(usage, "input_tokens", 0),
+                    "output_tokens": getattr(usage, "output_tokens", 0),
+                    "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", 0),
+                    "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", 0),
+                },
+                "content_summary": {
+                    "text_blocks": sum(1 for b in content if getattr(b, "type", None) == "text"),
+                    "thinking_blocks": sum(1 for b in content if getattr(b, "type", None) == "thinking"),
+                    "tool_use_blocks": sum(1 for b in content if getattr(b, "type", None) == "tool_use"),
+                },
+                "content": content,
+                "duration_ms": elapsed_ms,
+            },
+        )
+
+    usage_snapshot = snapshot_usage(raw)
+    observe_actual(
+        infra.agent,
+        infra.model_id,
+        int(estimate_meta.get("payload_units") or 1),
+        usage_snapshot,
+        scope=infra.usage_scope,
+    )
+    log_event(
+        "model_response",
+        infra.log_category,
+        {
+            **ctx,
+            "model": infra.model_id,
+            "stop_reason": getattr(raw, "stop_reason", None),
+            "usage": usage_snapshot,
+            "content": getattr(raw, "content", None),
+        },
+    )
+    return normalize(raw), estimate_meta
+
+
+def _decision_value(decision: Any, key: str, default: Any = None) -> Any:
+    if isinstance(decision, dict):
+        return decision.get(key, default)
+    return getattr(decision, key, default)
+
+
+def _result_value(result: Any, key: str, default: Any = None) -> Any:
+    if isinstance(result, dict):
+        return result.get(key, default)
+    return getattr(result, key, default)
+
+
+@dataclass
+class CompactionCallbacks:
+    """压缩流水线的副作用回调。"""
+
+    plan_compaction: Callable[..., Tuple[Any, Any]]
+    auto_compact: Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
+    rule_compact: Optional[Callable[..., Any]] = None
+    log_event: Optional[Callable[..., None]] = None
+    progress_emit: Optional[Callable[..., Any]] = None
+
+
+def apply_tiered_compaction(
+    messages: List[Dict[str, Any]],
+    requested_tier: int,
+    tier3_failures: int,
+    tier3_disabled: bool,
+    cb: "CompactionCallbacks",
+    *,
+    agent: str,
+    log_category: str,
+    round_log_ctx: Optional[Dict[str, Any]] = None,
+    protected_tail_messages: int = 8,
+) -> Tuple[int, bool]:
+    """对 messages 原地应用 tier 2/3 压缩，返回 (新 tier3_failures, tier3_disabled)。
+
+    与 legacy lead/teammate 压缩块同构：tier>=3 走 auto_compact（含熔断），
+    tier 1/2 走 rule_compact。所有观测/日志/进度播报经回调发出。
+    """
+    log_event = cb.log_event or (lambda *a, **k: None)
+    progress_emit = cb.progress_emit or (lambda *a, **k: False)
+    ctx = dict(round_log_ctx or {})
+
+    def _replan() -> Tuple[Any, Any]:
+        return cb.plan_compaction(messages)
+
+    if requested_tier >= 3 and not tier3_disabled:
+        _, before_estimate = _replan()
+        before_input = int((before_estimate or {}).get("input_estimate") or 0)
+        try:
+            compacted = cb.auto_compact(messages)
+        except Exception as exc:
+            tier3_failures += 1
+            if tier3_failures >= 3:
+                tier3_disabled = True
+            log_event(
+                "context_compaction",
+                log_category,
+                {
+                    **ctx,
+                    "agent": agent,
+                    "tier": 3,
+                    "requested_tier": requested_tier,
+                    "before_estimate": before_input,
+                    "error": str(exc),
+                    "summary_called": True,
+                    "changed": False,
+                    "circuit_open": tier3_disabled,
+                    "consecutive_failures": tier3_failures,
+                },
+            )
+            progress_emit(
+                agent,
+                "上下文压缩",
+                f"Tier3 失败 ({tier3_failures}次)",
+                "保留原上下文继续",
+                is_error=True,
+                error_text=str(exc),
+            )
+            return tier3_failures, tier3_disabled
+        tier3_failures = 0
+        if compacted != messages:
+            messages[:] = list(compacted)
+            _, after_estimate = _replan()
+            log_event(
+                "context_compaction",
+                log_category,
+                {
+                    **ctx,
+                    "agent": agent,
+                    "tier": 3,
+                    "requested_tier": requested_tier,
+                    "before_estimate": before_input,
+                    "after_estimate": int((after_estimate or {}).get("input_estimate") or 0),
+                    "summary_called": True,
+                    "circuit_open": False,
+                },
+            )
+            before_k = before_input // 1000
+            after_k = int((after_estimate or {}).get("input_estimate") or 0) // 1000
+            progress_emit(
+                agent,
+                "上下文压缩",
+                f"Tier3: {before_k}k→{after_k}k",
+                "继续请求模型",
+            )
+        return tier3_failures, tier3_disabled
+
+    applied_tier = min(requested_tier, 2)
+    if requested_tier < 3 and applied_tier > 0 and callable(cb.rule_compact):
+        _, before_estimate = _replan()
+        before_input = int((before_estimate or {}).get("input_estimate") or 0)
+        try:
+            compaction_result = cb.rule_compact(
+                messages,
+                tier=applied_tier,
+                protected_tail_messages=protected_tail_messages,
+            )
+        except Exception as exc:
+            log_event(
+                "context_compaction",
+                log_category,
+                {
+                    **ctx,
+                    "agent": agent,
+                    "tier": applied_tier,
+                    "requested_tier": requested_tier,
+                    "before_estimate": before_input,
+                    "error": str(exc),
+                    "summary_called": False,
+                    "changed": False,
+                },
+            )
+            return tier3_failures, tier3_disabled
+        if bool(_result_value(compaction_result, "changed", False)):
+            messages[:] = list(_result_value(compaction_result, "messages", messages))
+            stats = dict(_result_value(compaction_result, "stats", {}) or {})
+            _, after_estimate = _replan()
+            graph_hits = int(stats.get("graph_evidence_preserved") or 0)
+            log_event(
+                "context_compaction",
+                log_category,
+                {
+                    **ctx,
+                    "agent": agent,
+                    "tier": applied_tier,
+                    "requested_tier": requested_tier,
+                    "before_estimate": before_input,
+                    "after_estimate": int((after_estimate or {}).get("input_estimate") or 0),
+                    "summary_called": False,
+                    **stats,
+                },
+            )
+            progress_emit(
+                agent,
+                "上下文整理",
+                f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
+                "继续请求模型",
+            )
+        else:
+            log_event(
+                "context_compaction",
+                log_category,
+                {
+                    **ctx,
+                    "agent": agent,
+                    "tier": applied_tier,
+                    "requested_tier": requested_tier,
+                    "before_estimate": before_input,
+                    "summary_called": False,
+                    "changed": False,
+                    "reason": "no_compactable_messages",
+                },
+            )
+    return tier3_failures, tier3_disabled
+
+
 def _apply_compaction(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Apply Tier3 compaction (summary extraction) to messages."""
     from my_novel_agent.context_compaction import (

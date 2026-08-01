@@ -23,9 +23,14 @@ _CST = timezone(timedelta(hours=8))
 from anthropic import Anthropic, BadRequestError
 from my_novel_agent.agent_loop import AgentLoop
 from my_novel_agent.agent_loop import AgentLoopConfig
+from my_novel_agent.agent_loop import CompactionCallbacks
 from my_novel_agent.agent_loop import LoopExit
 from my_novel_agent.agent_loop import LoopPolicy
+from my_novel_agent.agent_loop import ModelRoundCallbacks
+from my_novel_agent.agent_loop import ModelRoundInfra
 from my_novel_agent.agent_loop import ToolResult
+from my_novel_agent.agent_loop import apply_tiered_compaction
+from my_novel_agent.agent_loop import execute_model_round
 from my_novel_agent.character_cards import get_character_cards as build_character_cards
 from my_novel_agent.character_cards import resolve_character_ids as build_character_id_resolution
 from my_novel_agent.character_cards import update_character_cards as apply_character_card_updates
@@ -1972,7 +1977,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
     )
 
     def _model_call(*, model, system, messages, tools, max_tokens):
-        """每轮 pre-round 组装 + 委托 stream 包装 + 响应归一化。"""
+        """每轮 pre-round 组装 + 委托 execute_model_round + 预算记账。"""
         nonlocal budget_used, budget_block_message, resp
         round_ctx["round_index"] += 1
         round_log_ctx = {**base_log_ctx, "round_index": round_ctx["round_index"]}
@@ -2011,140 +2016,71 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
             },
         )
         model_id = current_model_id_fn()
-        log_event(
-            "model_request",
-            "subagent",
-            {
-                **round_log_ctx,
-                "model": model_id,
-                "message_count": len(messages),
-                "recent_message_count": min(2, len(messages)),
-                "recent_messages_meta": summarize_log_fn(messages[-2:]),
-                "system_prompt_len": len(system_prompt),
-                "tool_count": len(sub_tools),
-                "max_tokens": request_max_tokens,
-            },
-        )
-        request_payload = {
-            "system": system_prompt,
-            "messages": messages,
-            "tools": sub_tools,
-            "max_tokens": request_max_tokens,
-        }
-        estimate_meta = observe_context_estimate_fn(
-            agent_name,
-            model_id,
-            request_payload,
-            request_max_tokens,
-            scope=usage_scope,
-        )
-        input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
-        if budget_limit is not None:
-            projected_budget = int(budget_used) + int(input_estimate) + int(request_max_tokens)
-            if projected_budget > int(budget_limit):
-                budget_block_message = (
-                    f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}, "
-                    f"next_input_estimate={input_estimate}, reserved_output={request_max_tokens}. "
-                    f"Request blocked before model call."
-                )
-                log_event(
-                    "subagent_budget_exceeded",
-                    "subagent",
-                    {
-                        **round_log_ctx,
-                        "budget_limit": budget_limit,
-                        "budget_used": budget_used,
-                        "next_input_estimate": input_estimate,
-                        "reserved_output": request_max_tokens,
-                        "request_skipped": True,
-                    },
-                )
-                raise LoopExit("budget_exceeded")
-
-        # Trace: 记录 subagent 请求
         trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
         round_ctx["trace_request_id"] = trace_request_id
-        if TRACE and TRACE.enabled:
-            TRACE.log_request(
-                agent=agent_name,
-                request_id=trace_request_id,
-                payload={
-                    "model": model_id,
-                    "system_prompt": system_prompt,
-                    "tools": sub_tools,
-                    "messages": messages,
-                    "metadata": {
-                        "system_prompt_len": len(system_prompt),
-                        "tool_count": len(sub_tools),
-                        "message_count": len(messages),
-                    },
-                },
-            )
-        trace_start_time = time.time()
 
-        raw = stream_messages_create(
-            model=model_id,
-            system=system_prompt,
-            messages=messages,
-            tools=sub_tools,
-            max_tokens=request_max_tokens,
-            print_stream=_resolve_stream_enabled(agent_name),
+        def _check_budget_projection(estimate_meta, _payload):
+            nonlocal budget_block_message
+            input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
+            if budget_limit is not None:
+                projected_budget = int(budget_used) + int(input_estimate) + int(request_max_tokens)
+                if projected_budget > int(budget_limit):
+                    budget_block_message = (
+                        f"Subagent budget exceeded for '{agent_role}': budget={budget_limit}, used={budget_used}, "
+                        f"next_input_estimate={input_estimate}, reserved_output={request_max_tokens}. "
+                        f"Request blocked before model call."
+                    )
+                    log_event(
+                        "subagent_budget_exceeded",
+                        "subagent",
+                        {
+                            **round_log_ctx,
+                            "budget_limit": budget_limit,
+                            "budget_used": budget_used,
+                            "next_input_estimate": input_estimate,
+                            "reserved_output": request_max_tokens,
+                            "request_skipped": True,
+                        },
+                    )
+                    raise LoopExit("budget_exceeded")
+
+        infra = ModelRoundInfra(
             agent=agent_name,
+            log_category="subagent",
+            model_id=model_id,
+            system_prompt=system_prompt,
+            tools=sub_tools,
+            max_output_tokens=request_max_tokens,
+            usage_scope=usage_scope,
+            trace_request_id=trace_request_id,
         )
-        if raw is None:
-            raise RuntimeError("模型调用失败：未获得有效响应（重试耗尽或被中断）")
+        cb = ModelRoundCallbacks(
+            log_event=log_event,
+            summarize_log=summarize_log_fn,
+            observe_estimate=observe_context_estimate_fn,
+            observe_actual=observe_context_actual_fn,
+            snapshot_usage=snapshot_usage_fn,
+            trace=TRACE,
+            stream_create=lambda **kw: stream_messages_create(
+                **kw, print_stream=_resolve_stream_enabled(agent_name), agent=agent_name,
+            ),
+            normalize_response=_normalize_model_response,
+        )
+        raw, estimate_meta = execute_model_round(
+            messages, infra, cb,
+            round_log_ctx=round_log_ctx,
+            on_after_estimate=_check_budget_projection,
+        )
         resp = raw
-
-        # Trace: 记录 subagent 响应
-        if TRACE and TRACE.enabled:
-            elapsed_ms = int((time.time() - trace_start_time) * 1000)
-            TRACE.log_response(
-                agent=agent_name,
-                request_id=trace_request_id,
-                response={
-                    "stop_reason": getattr(raw, "stop_reason", "unknown"),
-                    "usage": {
-                        "input_tokens": getattr(raw.usage, "input_tokens", 0),
-                        "output_tokens": getattr(raw.usage, "output_tokens", 0),
-                        "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
-                        "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
-                    },
-                    "content_summary": {
-                        "text_blocks": sum(1 for b in raw.content if b.type == "text"),
-                        "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
-                        "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
-                    },
-                    "content": raw.content,
-                    "duration_ms": elapsed_ms,
-                },
-            )
-
-        usage_snapshot = snapshot_usage_fn(raw)
-        observe_context_actual_fn(
-            agent_name,
-            model_id,
-            int((estimate_meta or {}).get("payload_units") or 1),
-            usage_snapshot,
-            scope=usage_scope,
-        )
-        log_event(
-            "model_response",
-            "subagent",
-            {
-                **round_log_ctx,
-                "model": model_id,
-                "stop_reason": getattr(raw, "stop_reason", None),
-                "usage": usage_snapshot,
-                "content": getattr(raw, "content", None),
-            },
-        )
         if budget_limit is not None:
+            usage_snapshot = snapshot_usage_fn(raw)
+            input_estimate = _token_int((estimate_meta or {}).get("input_estimate"))
             usage_input = _token_int((usage_snapshot or {}).get("input_tokens"))
             usage_output = _token_int((usage_snapshot or {}).get("output_tokens"))
             consumed_input = usage_input if usage_input > 0 else input_estimate
             consumed_output = usage_output if usage_output > 0 else int(request_max_tokens)
             budget_used += int(consumed_input) + int(consumed_output)
-        return _normalize_model_response(raw)
+        return raw
 
     def _dispatch(tool_name, tool_input):
         nonlocal tool_error_count
@@ -3578,11 +3514,6 @@ class TeammateManager:
                 return decision.get(key, default)
             return getattr(decision, key, default)
 
-        def result_value(result, key: str, default=None):
-            if isinstance(result, dict):
-                return result.get(key, default)
-            return getattr(result, key, default)
-
         team_name = self.config["team_name"]
         prompt_name = self._prompt_name_for(name)
         fixed_teammate = is_fixed_teammate(name)
@@ -3700,262 +3631,67 @@ class TeammateManager:
                 round_index += 1
                 round_log_ctx = {**base_log_ctx, "round_index": round_index}
                 seg_state["round_log_ctx"] = round_log_ctx
-                log_event(
-                    "model_request",
-                    "team",
-                    {
-                        **round_log_ctx,
-                        "model": current_model_id_fn(),
-                        "message_count": len(messages),
-                        "recent_message_count": min(2, len(messages)),
-                        "recent_messages_meta": summarize_log_fn(messages[-2:]),
-                        "system_prompt_len": len(sys_prompt),
-                        "tool_count": len(tools),
-                    },
-                )
                 model_id = current_model_id_fn()
                 _mot = max_output_tokens_for_model(model_id)
-                request_payload = {
-                    "system": sys_prompt,
-                    "messages": messages,
-                    "tools": tools,
-                    "max_tokens": _mot,
-                }
+
+                # 压缩（仅固定队友；tier 2/3 共享逻辑）
                 if fixed_teammate:
-                    compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
+                    request_payload = {
+                        "system": sys_prompt,
+                        "messages": messages,
+                        "tools": tools,
+                        "max_tokens": _mot,
+                    }
+                    compaction_decision, _ = plan_context_compaction_fn(
                         model_id=model_id,
                         payload=request_payload,
                         max_output_tokens=_mot,
                         scope=usage_scope,
                     )
                     requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
-                    if requested_tier >= 3 and not auto_tier3_disabled:
-                        try:
-                            compacted_messages = auto_compact(messages)
-                        except Exception as exc:
-                            auto_tier3_failures += 1
-                            if auto_tier3_failures >= 3:
-                                auto_tier3_disabled = True
-                            log_event(
-                                "context_compaction",
-                                "team",
-                                {
-                                    **round_log_ctx,
-                                    "agent": name,
-                                    "tier": 3,
-                                    "requested_tier": requested_tier,
-                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                    "error": str(exc),
-                                    "summary_called": True,
-                                    "changed": False,
-                                    "circuit_open": auto_tier3_disabled,
-                                    "consecutive_failures": auto_tier3_failures,
-                                },
-                            )
-                            progress_emit_fn(
-                                name,
-                                "上下文压缩",
-                                f"Tier3 失败 ({auto_tier3_failures}次)",
-                                "保留原上下文继续",
-                                is_error=True,
-                                error_text=str(exc),
-                            )
-                        else:
-                            auto_tier3_failures = 0
-                            if compacted_messages != messages:
-                                messages[:] = list(compacted_messages)
-                                request_payload = {
-                                    "system": sys_prompt,
-                                    "messages": messages,
-                                    "tools": tools,
-                                    "max_tokens": _mot,
-                                }
-                                _, after_compaction_estimate = plan_context_compaction_fn(
-                                    model_id=model_id,
-                                    payload=request_payload,
-                                    max_output_tokens=_mot,
-                                    scope=usage_scope,
-                                )
-                                log_event(
-                                    "context_compaction",
-                                    "team",
-                                    {
-                                        **round_log_ctx,
-                                        "agent": name,
-                                        "tier": 3,
-                                        "requested_tier": requested_tier,
-                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                        "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                                        "summary_called": True,
-                                        "circuit_open": False,
-                                    },
-                                )
-                                before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                                after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                                progress_emit_fn(
-                                    name,
-                                    "上下文压缩",
-                                    f"Tier3: {before_k}k→{after_k}k",
-                                    "继续请求模型",
-                                )
-                    applied_tier = min(requested_tier, 2)
-                    if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
-                        try:
-                            compaction_result = rule_compact_messages_fn(
-                                messages,
-                                tier=applied_tier,
-                                protected_tail_messages=8,
-                            )
-                        except Exception as exc:
-                            log_event(
-                                "context_compaction",
-                                "team",
-                                {
-                                    **round_log_ctx,
-                                    "agent": name,
-                                    "tier": applied_tier,
-                                    "requested_tier": requested_tier,
-                                    "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                    "error": str(exc),
-                                    "summary_called": False,
-                                    "changed": False,
-                                },
-                            )
-                        else:
-                            if bool(result_value(compaction_result, "changed", False)):
-                                messages[:] = list(result_value(compaction_result, "messages", messages))
-                                stats = dict(result_value(compaction_result, "stats", {}) or {})
-                                request_payload = {
-                                    "system": sys_prompt,
-                                    "messages": messages,
-                                    "tools": tools,
-                                    "max_tokens": _mot,
-                                }
-                                _, after_compaction_estimate = plan_context_compaction_fn(
-                                    model_id=model_id,
-                                    payload=request_payload,
-                                    max_output_tokens=_mot,
-                                    scope=usage_scope,
-                                )
-                                graph_hits = int(stats.get("graph_evidence_preserved") or 0)
-                                log_event(
-                                    "context_compaction",
-                                    "team",
-                                    {
-                                        **round_log_ctx,
-                                        "agent": name,
-                                        "tier": applied_tier,
-                                        "requested_tier": requested_tier,
-                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                        "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                                        "summary_called": False,
-                                        **stats,
-                                    },
-                                )
-                                progress_emit_fn(
-                                    name,
-                                    "上下文整理",
-                                    f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
-                                    "继续请求模型",
-                                )
-                            else:
-                                log_event(
-                                    "context_compaction",
-                                    "team",
-                                    {
-                                        **round_log_ctx,
-                                        "agent": name,
-                                        "tier": applied_tier,
-                                        "requested_tier": requested_tier,
-                                        "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                                        "summary_called": False,
-                                        "changed": False,
-                                        "reason": "no_compactable_messages",
-                                    },
-                                )
-                estimate_meta = observe_context_estimate_fn(
-                    name,
-                    model_id,
-                    request_payload,
-                    _mot,
-                    scope=usage_scope,
-                )
-                # Trace: 记录 teammate 请求
+                    auto_tier3_failures, auto_tier3_disabled = apply_tiered_compaction(
+                        messages, requested_tier, auto_tier3_failures, auto_tier3_disabled,
+                        CompactionCallbacks(
+                            plan_compaction=lambda msgs: plan_context_compaction_fn(
+                                model_id=model_id,
+                                payload={"system": sys_prompt, "messages": msgs, "tools": tools, "max_tokens": _mot},
+                                max_output_tokens=_mot,
+                                scope=usage_scope,
+                            ),
+                            auto_compact=auto_compact,
+                            rule_compact=rule_compact_messages_fn,
+                            log_event=log_event,
+                            progress_emit=progress_emit_fn,
+                        ),
+                        agent=name,
+                        log_category="team",
+                        round_log_ctx=round_log_ctx,
+                    )
+
+                # 模型请求（共享流水线）
                 trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
                 seg_state["trace_request_id"] = trace_request_id
-                if TRACE and TRACE.enabled:
-                    TRACE.log_request(
-                        agent=name,
-                        request_id=trace_request_id,
-                        payload={
-                            "model": model_id,
-                            "system_prompt": sys_prompt,
-                            "tools": tools,
-                            "messages": messages,
-                            "metadata": {
-                                "system_prompt_len": len(sys_prompt),
-                                "tool_count": len(tools),
-                                "message_count": len(messages),
-                            },
-                        },
-                    )
-                trace_start_time = time.time()
-
-                raw = stream_messages_create(
-                    model=model_id, system=sys_prompt, messages=messages,
-                    tools=tools, max_tokens=_mot, print_stream=_resolve_stream_enabled(name),
-                    agent=name)
-                if raw is None:
-                    # legacy：None 在 try 外炸（AttributeError）→ 外层 except 递归重启；
-                    # 此处抛普通 RuntimeError 穿透骨架（on_model_error="raise"），
-                    # 绕过 _loop 的 TeammateInfraError 窄捕获 → 走同样的重启路径
-                    raise RuntimeError("模型调用失败：未获得有效响应（重试耗尽或被中断）")
-
-                # Trace: 记录 teammate 响应
-                if TRACE and TRACE.enabled:
-                    elapsed_ms = int((time.time() - trace_start_time) * 1000)
-                    TRACE.log_response(
-                        agent=name,
-                        request_id=trace_request_id,
-                        response={
-                            "stop_reason": getattr(raw, "stop_reason", "unknown"),
-                            "usage": {
-                                "input_tokens": getattr(raw.usage, "input_tokens", 0),
-                                "output_tokens": getattr(raw.usage, "output_tokens", 0),
-                                "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
-                                "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
-                            },
-                            "content_summary": {
-                                "text_blocks": sum(1 for b in raw.content if b.type == "text"),
-                                "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
-                                "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
-                            },
-                            "content": raw.content,
-                            "duration_ms": elapsed_ms,
-                        },
-                    )
-
-                usage_snapshot = snapshot_usage(raw)
-                observe_context_actual_fn(
-                    name,
-                    model_id,
-                    int(estimate_meta.get("payload_units") or 1),
-                    usage_snapshot,
-                    scope=usage_scope,
-                )
-                log_event(
-                    "model_response",
-                    "team",
-                    {
-                        **round_log_ctx,
-                        "model": model_id,
-                        "stop_reason": getattr(raw, "stop_reason", None),
-                        "usage": usage_snapshot,
-                        "content": getattr(raw, "content", None),
-                    },
+                raw, _ = execute_model_round(
+                    messages,
+                    ModelRoundInfra(
+                        agent=name, log_category="team", model_id=model_id,
+                        system_prompt=sys_prompt, tools=tools,
+                        max_output_tokens=_mot, usage_scope=usage_scope,
+                        trace_request_id=trace_request_id,
+                    ),
+                    ModelRoundCallbacks(
+                        log_event=log_event,
+                        summarize_log=summarize_log_fn,
+                        observe_estimate=observe_context_estimate_fn,
+                        observe_actual=observe_context_actual_fn,
+                        snapshot_usage=snapshot_usage,
+                        trace=TRACE,
+                        stream_create=lambda **kw: stream_messages_create(
+                            **kw, print_stream=_resolve_stream_enabled(name), agent=name,
+                        ),
+                        normalize_response=_normalize_model_response,
+                    ),
+                    round_log_ctx=round_log_ctx,
                 )
             except (KeyboardInterrupt, LoopExit):
                 raise
@@ -3963,7 +3699,7 @@ class TeammateManager:
                 raise  # 模型失败 → 外层 except 递归重启路径
             except Exception as exc:
                 raise TeammateInfraError(str(exc)) from exc
-            return _normalize_model_response(raw)
+            return raw
 
         def _team_dispatch(tool_name, tool_input):
             seg_state["phase"] = "dispatch"
@@ -5423,11 +5159,6 @@ def agent_loop(messages: list, turn_query: str = ""):
             return decision.get(key, default)
         return getattr(decision, key, default)
 
-    def result_value(result, key: str, default=None):
-        if isinstance(result, dict):
-            return result.get(key, default)
-        return getattr(result, key, default)
-
     usage_scope = begin_usage_scope_fn("lead")
     usage_scope_closed = False
 
@@ -5523,256 +5254,72 @@ def agent_loop(messages: list, turn_query: str = ""):
         if memory_block:
             system_prompt = system_prompt + "\n\n" + memory_block
         lead_tool_schemas = lead_tools()
-        log_event(
-            "model_request",
-            "lead_loop",
-            {
-                "model": current_model_id_fn(),
-                "message_count": len(messages),
-                "recent_message_count": min(2, len(messages)),
-                "recent_messages_meta": summarize_log_fn(messages[-2:]),
-                "system_prompt_len": len(system_prompt),
-                "tool_count": len(lead_tool_schemas),
-            },
-        )
         model_id = current_model_id_fn()
         _mot = max_output_tokens_for_model(model_id)
+
+        # 压缩（tier 2/3 共享逻辑）
         request_payload = {
             "system": system_prompt,
             "messages": messages,
             "tools": lead_tool_schemas,
             "max_tokens": _mot,
         }
-        compaction_decision, before_compaction_estimate = plan_context_compaction_fn(
+        compaction_decision, _ = plan_context_compaction_fn(
             model_id=model_id,
             payload=request_payload,
             max_output_tokens=_mot,
             scope=usage_scope,
         )
         requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
-        if requested_tier >= 3 and not auto_tier3_disabled:
-            try:
-                compacted_messages = auto_compact(messages)
-            except Exception as exc:
-                auto_tier3_failures += 1
-                if auto_tier3_failures >= 3:
-                    auto_tier3_disabled = True
-                log_event(
-                    "context_compaction",
-                    "lead_loop",
-                    {
-                        "agent": "lead",
-                        "tier": 3,
-                        "requested_tier": requested_tier,
-                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                        "error": str(exc),
-                        "summary_called": True,
-                        "changed": False,
-                        "circuit_open": auto_tier3_disabled,
-                        "consecutive_failures": auto_tier3_failures,
-                    },
-                )
-                progress_emit_fn(
-                    "lead",
-                    "上下文压缩",
-                    f"Tier3 失败 ({auto_tier3_failures}次)",
-                    "保留原上下文继续",
-                    is_error=True,
-                    error_text=str(exc),
-                )
-            else:
-                auto_tier3_failures = 0
-                if compacted_messages != messages:
-                    messages[:] = list(compacted_messages)
-                    request_payload = {
-                        "system": system_prompt,
-                        "messages": messages,
-                        "tools": lead_tool_schemas,
-                        "max_tokens": _mot,
-                    }
-                    _, after_compaction_estimate = plan_context_compaction_fn(
-                        model_id=model_id,
-                        payload=request_payload,
-                        max_output_tokens=_mot,
-                        scope=usage_scope,
-                    )
-                    log_event(
-                        "context_compaction",
-                        "lead_loop",
-                        {
-                            "agent": "lead",
-                            "tier": 3,
-                            "requested_tier": requested_tier,
-                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                            "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                            "summary_called": True,
-                            "circuit_open": False,
-                        },
-                    )
-                    before_k = int((before_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                    after_k = int((after_compaction_estimate or {}).get("input_estimate") or 0) // 1000
-                    progress_emit_fn(
-                        "lead",
-                        "上下文压缩",
-                        f"Tier3: {before_k}k→{after_k}k",
-                        "继续请求模型",
-                    )
-        applied_tier = min(requested_tier, 2)
-        if requested_tier < 3 and applied_tier > 0 and callable(rule_compact_messages_fn):
-            try:
-                compaction_result = rule_compact_messages_fn(
-                    messages,
-                    tier=applied_tier,
-                    protected_tail_messages=8,
-                )
-            except Exception as exc:
-                log_event(
-                    "context_compaction",
-                    "lead_loop",
-                    {
-                        "agent": "lead",
-                        "tier": applied_tier,
-                        "requested_tier": requested_tier,
-                        "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                        "error": str(exc),
-                        "summary_called": False,
-                        "changed": False,
-                    },
-                )
-            else:
-                if bool(result_value(compaction_result, "changed", False)):
-                    messages[:] = list(result_value(compaction_result, "messages", messages))
-                    stats = dict(result_value(compaction_result, "stats", {}) or {})
-                    request_payload = {
-                        "system": system_prompt,
-                        "messages": messages,
-                        "tools": lead_tool_schemas,
-                        "max_tokens": _mot,
-                    }
-                    _, after_compaction_estimate = plan_context_compaction_fn(
-                        model_id=model_id,
-                        payload=request_payload,
-                        max_output_tokens=_mot,
-                        scope=usage_scope,
-                    )
-                    graph_hits = int(stats.get("graph_evidence_preserved") or 0)
-                    log_event(
-                        "context_compaction",
-                        "lead_loop",
-                        {
-                            "agent": "lead",
-                            "tier": applied_tier,
-                            "requested_tier": requested_tier,
-                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                            "after_estimate": int((after_compaction_estimate or {}).get("input_estimate") or 0),
-                            "summary_called": False,
-                            **stats,
-                        },
-                    )
-                    progress_emit_fn(
-                        "lead",
-                        "上下文整理",
-                        f"Tier {applied_tier} 已压缩旧读取与过程消息，保留图谱证据 {graph_hits} 条",
-                        "继续请求模型",
-                    )
-                else:
-                    log_event(
-                        "context_compaction",
-                        "lead_loop",
-                        {
-                            "agent": "lead",
-                            "tier": applied_tier,
-                            "requested_tier": requested_tier,
-                            "projected_ratio": decision_value(compaction_decision, "projected_ratio"),
-                            "before_estimate": int((before_compaction_estimate or {}).get("input_estimate") or 0),
-                            "summary_called": False,
-                            "changed": False,
-                            "reason": "no_compactable_messages",
-                        },
-                    )
-        estimate_meta = observe_context_estimate_fn(
-            "lead",
-            model_id,
-            request_payload,
-            _mot,
-            scope=usage_scope,
+        auto_tier3_failures, auto_tier3_disabled = apply_tiered_compaction(
+            messages, requested_tier, auto_tier3_failures, auto_tier3_disabled,
+            CompactionCallbacks(
+                plan_compaction=lambda msgs: plan_context_compaction_fn(
+                    model_id=model_id,
+                    payload={"system": system_prompt, "messages": msgs, "tools": lead_tool_schemas, "max_tokens": _mot},
+                    max_output_tokens=_mot,
+                    scope=usage_scope,
+                ),
+                auto_compact=auto_compact,
+                rule_compact=rule_compact_messages_fn,
+                log_event=log_event,
+                progress_emit=progress_emit_fn,
+            ),
+            agent="lead",
+            log_category="lead_loop",
         )
-        # Trace: 记录请求
+
+        # 模型请求（共享流水线）
         trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
         loop_state["trace_request_id"] = trace_request_id
-        if TRACE and TRACE.enabled:
-            TRACE.log_request(
-                agent="lead",
-                request_id=trace_request_id,
-                payload={
-                    "model": model_id,
-                    "system_prompt": system_prompt,
-                    "tools": lead_tool_schemas,
-                    "messages": messages,
-                    "metadata": {
-                        "system_prompt_len": len(system_prompt),
-                        "tool_count": len(lead_tool_schemas),
-                        "message_count": len(messages),
-                    },
-                },
-            )
-        trace_start_time = time.time()
 
-        raw = stream_messages_create(
-            model=model_id, system=system_prompt, messages=messages,
-            tools=lead_tool_schemas, max_tokens=_mot, print_stream=_resolve_stream_enabled("lead"),
-            agent="lead",
+        def _lead_stream(**kw):
+            result = stream_messages_create(**kw, print_stream=_resolve_stream_enabled("lead"), agent="lead")
+            if result is None:
+                raise KeyboardInterrupt
+            return result
+
+        raw, _ = execute_model_round(
+            messages,
+            ModelRoundInfra(
+                agent="lead", log_category="lead_loop", model_id=model_id,
+                system_prompt=system_prompt, tools=lead_tool_schemas,
+                max_output_tokens=_mot, usage_scope=usage_scope,
+                trace_request_id=trace_request_id,
+            ),
+            ModelRoundCallbacks(
+                log_event=log_event,
+                summarize_log=summarize_log_fn,
+                observe_estimate=observe_context_estimate_fn,
+                observe_actual=observe_context_actual_fn,
+                snapshot_usage=snapshot_usage,
+                trace=TRACE,
+                stream_create=_lead_stream,
+                normalize_response=_normalize_model_response,
+            ),
         )
-
-        if raw is None:
-            raise KeyboardInterrupt
-
         loop_state["last_stop_reason"] = getattr(raw, "stop_reason", None)
-        # Trace: 记录响应
-        if TRACE and TRACE.enabled:
-            elapsed_ms = int((time.time() - trace_start_time) * 1000)
-            TRACE.log_response(
-                agent="lead",
-                request_id=trace_request_id,
-                response={
-                    "stop_reason": getattr(raw, "stop_reason", "unknown"),
-                    "usage": {
-                        "input_tokens": getattr(raw.usage, "input_tokens", 0),
-                        "output_tokens": getattr(raw.usage, "output_tokens", 0),
-                        "cache_creation_input_tokens": getattr(raw.usage, "cache_creation_input_tokens", 0),
-                        "cache_read_input_tokens": getattr(raw.usage, "cache_read_input_tokens", 0),
-                    },
-                    "content_summary": {
-                        "text_blocks": sum(1 for b in raw.content if b.type == "text"),
-                        "thinking_blocks": sum(1 for b in raw.content if b.type == "thinking"),
-                        "tool_use_blocks": sum(1 for b in raw.content if b.type == "tool_use"),
-                    },
-                    "content": raw.content,
-                    "duration_ms": elapsed_ms,
-                },
-            )
-
-        usage_snapshot = snapshot_usage(raw)
-        observe_context_actual_fn(
-            "lead",
-            model_id,
-            int(estimate_meta.get("payload_units") or 1),
-            usage_snapshot,
-            scope=usage_scope,
-        )
-        log_event(
-            "model_response",
-            "lead_loop",
-            {
-                "model": model_id,
-                "stop_reason": getattr(raw, "stop_reason", None),
-                "usage": usage_snapshot,
-                "content": getattr(raw, "content", None),
-            },
-        )
-        return _normalize_model_response(raw)
+        return raw
 
     def _on_event(event_type, payload):
         # tool_start 携带 tool_use_id，供中断时重建部分结果；
