@@ -228,7 +228,7 @@ class ResolveStreamEnabledFocusTests(unittest.TestCase):
         s_full._current_focus = "writer_agent"
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertTrue(s_full._resolve_stream_enabled("writer_agent"))
-            self.assertTrue(s_full._resolve_stream_enabled("lead"))
+            self.assertFalse(s_full._resolve_stream_enabled("lead"))
             self.assertFalse(s_full._resolve_stream_enabled("graph_agent"))
 
 

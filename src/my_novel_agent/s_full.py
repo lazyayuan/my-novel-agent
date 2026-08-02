@@ -495,7 +495,7 @@ def _resolve_stream_enabled(agent: str) -> bool:
     global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
     if global_val:
         return global_val not in _STREAM_FALSE_VALUES
-    return agent == "lead" or agent == _current_focus
+    return agent == _current_focus
 
 
 # --- stream_messages_create 重试配置 ---
@@ -2753,8 +2753,8 @@ class MessageBus:
         self._reply_targets.pop(name, None)
 
     def add_pending_incoming(self, name: str, msg_id: str, sender: str, content: str = "", msg_type: str = "message"):
-        """Record pending message. Only non-reply messages are tracked."""
-        if msg_type != "reply":  # reply 类型不记录 pending
+        """Record pending message. Only non-reply, non-user_input messages are tracked."""
+        if msg_type not in ("reply", "user_input"):
             self._incoming_pending.setdefault(name, []).append((msg_id, sender, content))
 
     def mark_replied_from_send(self, sender: str, to: str):
@@ -6454,7 +6454,7 @@ def main():
                         continue
                 # focus 路由：非命令输入直接发送给 focused teammate
                 if _current_focus != "lead" and not query.strip().startswith("/"):
-                    BUS.send("user", _current_focus, f"[from: user]\n{query}")
+                    BUS.send("user", _current_focus, f"[from: user]\n{query}", msg_type="user_input")
                     BUS._inbox_wake.set()
                     safe_print_text(f"已发送给 {_current_focus}。")
                     log_event("focus_send", "repl", {"target": _current_focus})
