@@ -46,6 +46,7 @@ python -m unittest tests.test_message_bus -v
 python -m unittest tests.test_context_compaction -v
 python -m unittest tests.test_finalization_trial -v
 python -m unittest tests.test_trial_integration -v
+python -m unittest tests.test_loop_runtime -v
 ```
 
 Neo4j live smoke（需 `RUN_LIVE_SMOKE=1`）：
