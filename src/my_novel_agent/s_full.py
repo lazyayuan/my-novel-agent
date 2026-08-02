@@ -23,10 +23,8 @@ _CST = timezone(timedelta(hours=8))
 from anthropic import Anthropic, BadRequestError
 from my_novel_agent.agent_loop import AgentLoop
 from my_novel_agent.agent_loop import AgentLoopConfig
-from my_novel_agent.agent_loop import CompactionCallbacks
 from my_novel_agent.agent_loop import LoopExit
 from my_novel_agent.agent_loop import LoopPolicy
-from my_novel_agent.agent_loop import ModelRoundCallbacks
 from my_novel_agent.agent_loop import ModelRoundInfra
 from my_novel_agent.agent_loop import ToolResult
 from my_novel_agent.agent_loop import apply_tiered_compaction
@@ -47,6 +45,7 @@ from dotenv import load_dotenv
 from my_novel_agent.permissions import check_permission, load_permissions
 
 from my_novel_agent.hook_runtime import HookManager
+from my_novel_agent.loop_runtime import resolve_loop_runtime
 from my_novel_agent.finalization_trial import trial_apply, format_trial_report, read_finalization_chapter_id, _TRIAL_TARGETS
 from my_novel_agent.novel_ledgers import get_ledger_brief as build_ledger_brief
 from my_novel_agent.novel_ledgers import parse_chapter_id
@@ -1863,37 +1862,17 @@ class TeammateInfraError(Exception):
     """
 
 
+def _loop_runtime():
+    """惰性解析本模块 globals() 中的协作闭包（每次 loop 入口调用，禁止缓存）。"""
+    return resolve_loop_runtime(globals())
+
+
 def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = "") -> str:
-    summarize_log_fn = globals().get("summarize_log_value")
-    if not callable(summarize_log_fn):
-        summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
-    tool_output_log_fields_fn = globals().get("tool_output_log_fields")
-    if not callable(tool_output_log_fields_fn):
-        tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
-    current_model_id_fn = globals().get("current_model_id")
-    if not callable(current_model_id_fn):
-        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-    begin_usage_scope_fn = globals().get("begin_usage_scope")
-    if not callable(begin_usage_scope_fn):
-        begin_usage_scope_fn = lambda _agent: None
-    end_usage_scope_fn = globals().get("end_usage_scope")
-    if not callable(end_usage_scope_fn):
-        end_usage_scope_fn = lambda _scope: None
-    observe_context_estimate_fn = globals().get("observe_context_estimate")
-    if not callable(observe_context_estimate_fn):
-        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-    observe_context_actual_fn = globals().get("observe_context_actual")
-    if not callable(observe_context_actual_fn):
-        observe_context_actual_fn = lambda *_args, **_kwargs: {}
-    emit_token_summary_fn = globals().get("emit_token_summary")
-    if not callable(emit_token_summary_fn):
-        emit_token_summary_fn = lambda *_args, **_kwargs: None
-    snapshot_usage_fn = globals().get("snapshot_usage")
-    if not callable(snapshot_usage_fn):
-        snapshot_usage_fn = lambda _resp: {}
-    subagent_token_budget_fn = globals().get("subagent_token_budget_for_profile")
-    if not callable(subagent_token_budget_fn):
-        subagent_token_budget_fn = lambda _agent_role: None
+    rt = _loop_runtime()
+    current_model_id_fn = rt.current_model_id
+    tool_output_log_fields_fn = rt.tool_output_log_fields
+    snapshot_usage_fn = rt.snapshot_usage
+    subagent_token_budget_fn = rt.subagent_token_budget
 
     def _token_int(value, default: int = 0) -> int:
         try:
@@ -1954,7 +1933,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
     budget_used = 0
     budget_block_message = ""
     default_max_tokens = max_output_tokens_for_model(current_model_id_fn())
-    usage_scope = begin_usage_scope_fn(agent_name)
+    usage_scope = rt.open_scope(agent_name)
     agent_run_id = f"sub-{uuid.uuid4().hex[:10]}"
     base_log_ctx = build_agent_log_context(
         agent_name,
@@ -2054,12 +2033,8 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
             usage_scope=usage_scope,
             trace_request_id=trace_request_id,
         )
-        cb = ModelRoundCallbacks(
+        cb = rt.model_round_callbacks(
             log_event=log_event,
-            summarize_log=summarize_log_fn,
-            observe_estimate=observe_context_estimate_fn,
-            observe_actual=observe_context_actual_fn,
-            snapshot_usage=snapshot_usage_fn,
             trace=TRACE,
             stream_create=lambda **kw: stream_messages_create(
                 **kw, print_stream=_resolve_stream_enabled(agent_name), agent=agent_name,
@@ -2186,8 +2161,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
         )
         raise
     finally:
-        emit_token_summary_fn(agent_name, current_model_id_fn(), scope=usage_scope)
-        end_usage_scope_fn(usage_scope)
+        rt.close_scope(agent_name, usage_scope)
         log_event(
             "agent_shutdown",
             "subagent",
@@ -3466,48 +3440,12 @@ class TeammateManager:
         return None
 
     def _loop(self, name: str, role: str, prompt: str, start_in_idle: bool = False, initial_messages: list = None):
-        summarize_log_fn = globals().get("summarize_log_value")
-        if not callable(summarize_log_fn):
-            summarize_log_fn = lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]}
-        tool_output_log_fields_fn = globals().get("tool_output_log_fields")
-        if not callable(tool_output_log_fields_fn):
-            tool_output_log_fields_fn = lambda _tool_name, output, _status: {"output_mode": "full", "output": output}
-        current_model_id_fn = globals().get("current_model_id")
-        if not callable(current_model_id_fn):
-            current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-        begin_usage_scope_fn = globals().get("begin_usage_scope")
-        if not callable(begin_usage_scope_fn):
-            begin_usage_scope_fn = lambda _agent: None
-        end_usage_scope_fn = globals().get("end_usage_scope")
-        if not callable(end_usage_scope_fn):
-            end_usage_scope_fn = lambda _scope: None
-        observe_context_estimate_fn = globals().get("observe_context_estimate")
-        if not callable(observe_context_estimate_fn):
-            observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-        observe_context_actual_fn = globals().get("observe_context_actual")
-        if not callable(observe_context_actual_fn):
-            observe_context_actual_fn = lambda *_args, **_kwargs: {}
-        emit_token_summary_fn = globals().get("emit_token_summary")
-        if not callable(emit_token_summary_fn):
-            emit_token_summary_fn = lambda *_args, **_kwargs: None
-        progress_emit_fn = globals().get("emit_progress")
-        if not callable(progress_emit_fn):
-            progress_emit_fn = lambda *_args, **_kwargs: False
-        plan_context_compaction_fn = globals().get("plan_context_compaction")
-        if not callable(plan_context_compaction_fn):
-            plan_context_compaction_fn = lambda **_kwargs: (
-                {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
-                {},
-            )
-        rule_compact_messages_fn = globals().get("rule_compact_messages")
-        tool_progress_snapshot_fn = globals().get("_tool_progress_snapshot")
-        if not callable(tool_progress_snapshot_fn):
-            tool_progress_snapshot_fn = lambda tool_name, output, status: (
-                f"{tool_name} 完成",
-                str(output or "")[:120],
-                str(status) != "ok",
-                str(output or ""),
-            )
+        rt = _loop_runtime()
+        current_model_id_fn = rt.current_model_id
+        tool_output_log_fields_fn = rt.tool_output_log_fields
+        progress_emit_fn = rt.emit_progress
+        plan_context_compaction_fn = rt.plan_compaction
+        tool_progress_snapshot_fn = rt.tool_progress_snapshot
 
         def decision_value(decision, key: str, default=None):
             if isinstance(decision, dict):
@@ -3541,7 +3479,7 @@ class TeammateManager:
         auto_tier3_disabled = False
         started_emitted = False
         idle_requested = False
-        usage_scope = begin_usage_scope_fn(name)
+        usage_scope = rt.open_scope(name)
         usage_scope_closed = False
 
         def append_message(message: dict):
@@ -3552,15 +3490,14 @@ class TeammateManager:
             nonlocal usage_scope_closed
             if usage_scope_closed:
                 return
-            emit_token_summary_fn(name, current_model_id_fn(), scope=usage_scope)
-            end_usage_scope_fn(usage_scope)
+            rt.close_scope(name, usage_scope)
             usage_scope_closed = True
 
         def reset_usage_scope():
             nonlocal usage_scope
             nonlocal usage_scope_closed
             close_usage_scope()
-            usage_scope = begin_usage_scope_fn(name)
+            usage_scope = rt.open_scope(name)
             usage_scope_closed = False
 
         # -- AgentLoop 闭包共享状态（teammate work 段） --
@@ -3651,17 +3588,15 @@ class TeammateManager:
                     requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
                     auto_tier3_failures, auto_tier3_disabled = apply_tiered_compaction(
                         messages, requested_tier, auto_tier3_failures, auto_tier3_disabled,
-                        CompactionCallbacks(
-                            plan_compaction=lambda msgs: plan_context_compaction_fn(
+                        rt.compaction_callbacks(
+                            plan_factory=lambda msgs: plan_context_compaction_fn(
                                 model_id=model_id,
                                 payload={"system": sys_prompt, "messages": msgs, "tools": tools, "max_tokens": _mot},
                                 max_output_tokens=_mot,
                                 scope=usage_scope,
                             ),
                             auto_compact=auto_compact,
-                            rule_compact=rule_compact_messages_fn,
                             log_event=log_event,
-                            progress_emit=progress_emit_fn,
                         ),
                         agent=name,
                         log_category="team",
@@ -3679,12 +3614,8 @@ class TeammateManager:
                         max_output_tokens=_mot, usage_scope=usage_scope,
                         trace_request_id=trace_request_id,
                     ),
-                    ModelRoundCallbacks(
+                    rt.model_round_callbacks(
                         log_event=log_event,
-                        summarize_log=summarize_log_fn,
-                        observe_estimate=observe_context_estimate_fn,
-                        observe_actual=observe_context_actual_fn,
-                        snapshot_usage=snapshot_usage,
                         trace=TRACE,
                         stream_create=lambda **kw: stream_messages_create(
                             **kw, print_stream=_resolve_stream_enabled(name), agent=name,
@@ -5001,10 +4932,6 @@ def _current_log_path():
     return LOGGER.log_path if LOGGER is not None else None
 
 
-def _callable_or_default(candidate, default):
-    return candidate if callable(candidate) else default
-
-
 def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
     text = str(turn_query or "").strip()
     if text:
@@ -5106,68 +5033,26 @@ def should_inject_polling_guard(window: list, threshold: int = 3) -> bool:
         return False
     return all(t in POLLING_QUERY_TOOLS for t in window[-threshold:])
 def agent_loop(messages: list, turn_query: str = ""):
-    summarize_log_fn = _callable_or_default(
-        globals().get("summarize_log_value"),
-        lambda value: {"sha256": None, "chars": len(str(value)), "preview": str(value)[:320]},
-    )
-    tool_output_log_fields_fn = _callable_or_default(
-        globals().get("tool_output_log_fields"),
-        lambda _tool_name, output, _status: {"output_mode": "full", "output": output},
-    )
-    current_model_id_fn = _callable_or_default(
-        globals().get("current_model_id"),
-        lambda: str(globals().get("MODEL", "")),
-    )
-    begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
-    end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
-    observe_context_estimate_fn = _callable_or_default(
-        globals().get("observe_context_estimate"),
-        lambda *_args, **_kwargs: {},
-    )
-    observe_context_actual_fn = _callable_or_default(
-        globals().get("observe_context_actual"),
-        lambda *_args, **_kwargs: {},
-    )
-    emit_token_summary_fn = _callable_or_default(
-        globals().get("emit_token_summary"),
-        lambda *_args, **_kwargs: None,
-    )
-    progress_emit_fn = _callable_or_default(
-        globals().get("emit_progress"),
-        lambda *_args, **_kwargs: False,
-    )
-    plan_context_compaction_fn = _callable_or_default(
-        globals().get("plan_context_compaction"),
-        lambda **_kwargs: (
-            {"tier": 0, "projected_ratio": None, "estimated_input_tokens": 0, "context_window": None},
-            {},
-        ),
-    )
-    rule_compact_messages_fn = globals().get("rule_compact_messages")
-    tool_progress_snapshot_fn = _callable_or_default(
-        globals().get("_tool_progress_snapshot"),
-        lambda name, output, status: (
-            f"{name} 完成",
-            str(output or "")[:120],
-            str(status) != "ok",
-            str(output or ""),
-        ),
-    )
+    rt = _loop_runtime()
+    current_model_id_fn = rt.current_model_id
+    tool_output_log_fields_fn = rt.tool_output_log_fields
+    progress_emit_fn = rt.emit_progress
+    plan_context_compaction_fn = rt.plan_compaction
+    tool_progress_snapshot_fn = rt.tool_progress_snapshot
 
     def decision_value(decision, key: str, default=None):
         if isinstance(decision, dict):
             return decision.get(key, default)
         return getattr(decision, key, default)
 
-    usage_scope = begin_usage_scope_fn("lead")
+    usage_scope = rt.open_scope("lead")
     usage_scope_closed = False
 
     def close_usage_scope():
         nonlocal usage_scope_closed
         if usage_scope_closed:
             return
-        emit_token_summary_fn("lead", current_model_id_fn(), scope=usage_scope)
-        end_usage_scope_fn(usage_scope)
+        rt.close_scope("lead", usage_scope)
         usage_scope_closed = True
 
     rounds_without_todo = 0
@@ -5273,17 +5158,15 @@ def agent_loop(messages: list, turn_query: str = ""):
         requested_tier = int(decision_value(compaction_decision, "tier", 0) or 0)
         auto_tier3_failures, auto_tier3_disabled = apply_tiered_compaction(
             messages, requested_tier, auto_tier3_failures, auto_tier3_disabled,
-            CompactionCallbacks(
-                plan_compaction=lambda msgs: plan_context_compaction_fn(
+            rt.compaction_callbacks(
+                plan_factory=lambda msgs: plan_context_compaction_fn(
                     model_id=model_id,
                     payload={"system": system_prompt, "messages": msgs, "tools": lead_tool_schemas, "max_tokens": _mot},
                     max_output_tokens=_mot,
                     scope=usage_scope,
                 ),
                 auto_compact=auto_compact,
-                rule_compact=rule_compact_messages_fn,
                 log_event=log_event,
-                progress_emit=progress_emit_fn,
             ),
             agent="lead",
             log_category="lead_loop",
@@ -5307,12 +5190,8 @@ def agent_loop(messages: list, turn_query: str = ""):
                 max_output_tokens=_mot, usage_scope=usage_scope,
                 trace_request_id=trace_request_id,
             ),
-            ModelRoundCallbacks(
+            rt.model_round_callbacks(
                 log_event=log_event,
-                summarize_log=summarize_log_fn,
-                observe_estimate=observe_context_estimate_fn,
-                observe_actual=observe_context_actual_fn,
-                snapshot_usage=snapshot_usage,
                 trace=TRACE,
                 stream_create=_lead_stream,
                 normalize_response=_normalize_model_response,
