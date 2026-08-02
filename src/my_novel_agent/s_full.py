@@ -6057,6 +6057,23 @@ def _handle_repl_focus_command(cmd: str, query: str, history: list):
     _current_focus = target
     if target == "lead":
         PROGRESS.set_focus_all()
+        os.system("cls" if sys.platform == "win32" else "clear")
+        assistant_msgs = [m for m in history if m.get("role") == "assistant"]
+        for msg in assistant_msgs[-10:]:
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        btype = block.get("type", "")
+                        if btype == "text" and block.get("text", "").strip():
+                            print_formatted_text(ANSI(f"\033[36m{block['text']}\033[0m"))
+                        elif btype == "thinking" and block.get("thinking", "").strip():
+                            print_formatted_text(ANSI(f"\033[90m{block['thinking']}\033[0m"))
+                        elif btype == "tool_use":
+                            display = _format_tool_display(block.get("name", "?"), block.get("input"))
+                            print_formatted_text(ANSI(f"\033[33m[lead] {display}\033[0m"))
+            elif isinstance(content, str) and content.strip():
+                print_formatted_text(ANSI(f"\033[36m{content}\033[0m"))
         safe_print_text("已切回 lead 视角。")
     else:
         PROGRESS.set_focus(target)
