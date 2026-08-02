@@ -361,6 +361,35 @@ class NodeConflictDetectionTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(1, len(result["applied"]))
 
+    def test_upsert_node_old_new_matching_fields_nested_record(self):
+        # 真实 driver 对 "RETURN n" 返回 {"n": <props>}，属性在嵌套层
+        current_record = {
+            "n": {
+                "kind": "Event",
+                "id": "EVT-002-01",
+                "project_id": "test-project",
+                "uid": "test-project:EVT-002-01",
+                "title": "Old Title",
+                "chapter_id": "CH-001",
+            }
+        }
+        responses = [("MATCH (n:GraphNode", [current_record])]
+        store = self.make_store(responses=responses)
+
+        result = store.update_graph(
+            [
+                {
+                    "op": "upsert_node",
+                    "node": {"kind": "Event", "id": "EVT-002-01"},
+                    "old": {"title": "Old Title", "chapter_id": "CH-001"},
+                    "new": {"title": "New Title", "chapter_id": "CH-002"},
+                }
+            ]
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, len(result["applied"]))
+
     def test_upsert_node_old_new_field_mismatch_rejected(self):
         current_node = {
             "kind": "Event",

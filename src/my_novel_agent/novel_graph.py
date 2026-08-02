@@ -409,7 +409,8 @@ class NovelGraphStore:
         if not old:
             return {"status": "conflict", "error": f"upsert_node:{node_id} node already exists but old is empty; stale draft."}
 
-        current = rows[0]
+        # RETURN n 返回 {"n": <props>}，兼容测试 mock 的平铺结构
+        current = rows[0].get("n") or rows[0]
         mismatched = []
         for key, expected in old.items():
             if key in ("uid", "project_id", "kind", "id"):
