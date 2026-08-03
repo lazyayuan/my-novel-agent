@@ -166,15 +166,18 @@ class TodoWriteNoLeadBroadcastTests(unittest.TestCase):
 
 
 class AutoDrainRemovedTests(unittest.TestCase):
-    """接缝 4：auto-drain 循环已从 main() 中删除。"""
+    """接缝 4：auto-drain 和 eval-fallback 循环已从 main() 中删除（LeadSession 替代）。"""
 
     def test_no_drain_max_wait_in_source(self):
         source = inspect.getsource(s_full)
         self.assertNotIn("_drain_max_wait", source)
 
-    def test_eval_fallback_preserved(self):
+    def test_eval_fallback_removed(self):
         source = inspect.getsource(s_full)
-        self.assertIn("_eval_wait_max", source)
+        self.assertNotIn("_eval_wait_max", source)
+
+    def test_lead_session_class_exists(self):
+        self.assertTrue(hasattr(s_full, "LeadSession"))
 
 
 class FocusInputRoutingTests(unittest.TestCase):
@@ -230,6 +233,23 @@ class ResolveStreamEnabledFocusTests(unittest.TestCase):
             self.assertTrue(s_full._resolve_stream_enabled("writer_agent"))
             self.assertFalse(s_full._resolve_stream_enabled("lead"))
             self.assertFalse(s_full._resolve_stream_enabled("graph_agent"))
+
+
+class FormatInboxMessageTests(unittest.TestCase):
+    """user_input 消息注入为直接对话格式，引导文本回复。"""
+
+    def test_user_input_formatted_as_direct_message(self):
+        msg = {"type": "user_input", "from": "user", "content": "[from: user]\nhi"}
+        text = s_full.format_inbox_message(msg)
+        self.assertIn("<user_direct_message>", text)
+        self.assertIn("hi", text)
+        self.assertIn("文本输出会实时显示给用户", text)
+
+    def test_other_messages_stay_json(self):
+        msg = {"type": "message", "from": "lead_agent", "content": "do task"}
+        text = s_full.format_inbox_message(msg)
+        self.assertIn('"from": "lead_agent"', text)
+        self.assertNotIn("<user_direct_message>", text)
 
 
 if __name__ == "__main__":

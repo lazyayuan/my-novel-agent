@@ -202,6 +202,7 @@ python s_full.py
 - 改 `hook_runtime.py` / hook 接线：`python -m unittest tests.test_hook_runtime -v`
 - 改 `chapter_finalization.py` / 终稿命令接线：`python -m unittest tests.test_chapter_finalization -v`
 - 改 `runtime_logging.py` / 日志接线：`python -m unittest tests.test_runtime_logging -v`
+- 改 `file_memory.py` / `memory_runtime.py` / `openviking_memory.py` 或记忆接线：`python -m unittest tests.test_file_memory tests.test_memory_runtime tests.test_openviking_memory -v`
 - 改 lead 工具白名单、固定队友策略或 graph-explorer 暴露边界：
   - `python -m unittest tests.test_teammate_policy -v`
   - `python -m unittest tests.test_lead_tool_wiring -v`
