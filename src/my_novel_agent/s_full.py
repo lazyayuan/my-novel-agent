@@ -5,6 +5,7 @@ import contextlib
 import json
 import hashlib
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -465,7 +466,7 @@ def safe_print_text(text: str):
         sys.stdout.flush()
 
 
-def _stream_print(text: str):
+def _raw_write(text: str):
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -474,6 +475,29 @@ def _stream_print(text: str):
         data = str(text).encode(encoding, errors="replace")
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
+
+
+# 行缓冲：逐 token 写会触发 prompt_toolkit 高频重绘，攒成整行再刷
+_stream_local = threading.local()
+_STREAM_FLUSH_CHARS = 120
+
+
+def _stream_print(text: str):
+    buf = getattr(_stream_local, "buf", None)
+    if buf is None:
+        buf = _stream_local.buf = []
+    buf.append(text)
+    joined = "".join(buf)
+    if "\n" in joined or len(joined) >= _STREAM_FLUSH_CHARS:
+        _stream_local.buf = []
+        _raw_write(joined)
+
+
+def _stream_flush():
+    buf = getattr(_stream_local, "buf", None)
+    if buf:
+        _stream_local.buf = []
+        _raw_write("".join(buf))
 
 
 _STREAM_FALSE_VALUES = {"0", "false", "off", "no"}
@@ -488,14 +512,14 @@ def _strip_env_quotes(val: str) -> str:
 
 
 def _resolve_stream_enabled(agent: str) -> bool:
-    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认仅 lead 开启。"""
-    per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
-    if per_agent:
-        return per_agent not in _STREAM_FALSE_VALUES
-    global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
-    if global_val:
-        return global_val not in _STREAM_FALSE_VALUES
-    return agent == _current_focus
+    """Focus 优先的流式控制：当前聚焦 agent 开启流式，其余关闭。"""
+    if agent == _current_focus:
+        # 聚焦 agent 默认开启，per-agent env 可显式关闭
+        per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
+        if per_agent and per_agent in _STREAM_FALSE_VALUES:
+            return False
+        return True
+    return False
 
 
 # --- stream_messages_create 重试配置 ---
@@ -671,23 +695,29 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 response = stream.get_final_message()
                 if response.stop_reason != "tool_use":
                     _stream_print("\n")
+                _stream_flush()
                 return response
             except Exception:
+                _stream_flush()
                 return None
         except KeyboardInterrupt:
             # 流被打断，尝试获取已有内容
             try:
                 response = stream.get_final_message()
+                _stream_flush()
                 return response
             except Exception:
+                _stream_flush()
                 return None
         except BadRequestError as e:
+            _stream_flush()
             cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
             if cont:
                 continue
             print("[stream] 所有重试均失败，返回 None")
             return None
         except Exception as e:
+            _stream_flush()
             cont, compacted = _handle_api_error(e, attempt, compacted, False)
             if cont:
                 continue
@@ -2672,12 +2702,20 @@ class BackgroundManager:
 class MessageBus:
     def __init__(self):
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
-        self._inbox_wake = threading.Event()
+        self._wake_events: dict = {}  # agent_name -> threading.Event
         self._reply_lock = threading.Lock()
         self._pending_replies = {}   # msg_id -> threading.Event
         self._reply_results = {}     # msg_id -> reply_msg dict
         self._reply_targets = {}     # teammate_name -> [msg_id, ...] (queue)
         self._incoming_pending = {}  # teammate_name -> [(msg_id, sender), ...]
+
+    def get_wake_event(self, name: str) -> threading.Event:
+        """Return the per-agent wake event, creating it if needed."""
+        return self._wake_events.setdefault(name, threading.Event())
+
+    def wake(self, name: str):
+        """Set the per-agent wake event for the target agent."""
+        self.get_wake_event(name).set()
 
     def send(self, sender: str, to: str, content: str,
              msg_type: str = "message", extra: dict = None, msg_id: str = None) -> str:
@@ -2694,7 +2732,7 @@ class MessageBus:
                 if reply_to in self._pending_replies:
                     self._reply_results[reply_to] = msg
                     self._pending_replies[reply_to].set()
-        self._inbox_wake.set()
+        self.wake(to)
         return f"Sent {msg_type} to {to} [msg_id={msg_id}]"
 
     def send_blocking(self, sender: str, to: str, content: str,
@@ -2820,67 +2858,17 @@ def build_task_auto_complete_content(task_id: int, subject: str) -> str:
     return f"Task #{task_id} ({subject}) auto-completed by system: teammate did not mark it completed within expected turns."
 
 
-class LeadInboxPoller:
-    """Background thread that notifies when lead inbox has pending messages."""
-
-    def __init__(self, bus, print_fn, prompt_session=None):
-        self._bus = bus
-        self._print_fn = print_fn
-        self._active = threading.Event()
-        self._running = False
-        self._thread = None
-        self.inbox_event = threading.Event()
-        self._last_count = 0
-        self._prompt_session = prompt_session
-
-    def start(self):
-        self._running = True
-        self._active.set()
-        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        self._running = False
-        self._active.set()
-
-    def pause(self):
-        self._active.clear()
-
-    def resume(self):
-        self._active.set()
-
-    def _poll_loop(self):
-        while self._running:
-            time.sleep(POLL_INTERVAL)
-            if not self._active.is_set():
-                continue
-            try:
-                msgs = self._bus.peek_inbox("lead_agent")
-                if msgs and len(msgs) > self._last_count:
-                    new_count = len(msgs) - self._last_count
-                    types = {m.get("type", "message") for m in msgs[self._last_count:]}
-                    self._print_fn(
-                        f"[lead-inbox] 收到 {new_count} 条新消息 "
-                        f"({', '.join(types)})"
-                    )
-                    self._last_count = len(msgs)
-                    self.inbox_event.set()
-                    self._try_interrupt_prompt()
-                elif not msgs:
-                    self._last_count = 0
-            except Exception:
-                pass
-
-    def _try_interrupt_prompt(self):
-        """Interrupt the running prompt so the main loop can process inbox."""
-        if not self._prompt_session:
-            return
-        try:
-            app = self._prompt_session.app
-            if app is not None:
-                app.exit(result=None)
-        except Exception:
-            pass
+def format_inbox_message(msg: dict) -> str:
+    """把 inbox 消息格式化为注入对话的文本。user_input 视为用户直接对话，引导文本回复。"""
+    if msg.get("type") == "user_input":
+        content = str(msg.get("content", ""))
+        return (
+            "<user_direct_message>\n"
+            f"{content}\n"
+            "（用户在 REPL 直接对你说话，你的文本输出会实时显示给用户。"
+            "</user_direct_message>"
+        )
+    return json.dumps(msg, ensure_ascii=False)
 
 
 # === SECTION: shutdown + plan tracking (s10) ===
@@ -3551,7 +3539,7 @@ class TeammateManager:
                 if msg.get("type") == "shutdown_request":
                     seg_state["shutdown_request_id"] = msg.get("request_id")
                     raise LoopExit("shutdown_request")
-                messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                messages.append({"role": "user", "content": format_inbox_message(msg)})
             if inbox:
                 progress_emit_fn(
                     name,
@@ -3912,8 +3900,10 @@ class TeammateManager:
                 resume = False
                 resume_source = None
                 idle_waited = 0
+                wake_evt = self.bus.get_wake_event(name)
                 while True:
-                    time.sleep(POLL_INTERVAL)
+                    wake_evt.wait(timeout=POLL_INTERVAL)
+                    wake_evt.clear()
                     inbox = self.bus.read_inbox(name)
                     if inbox:
                         log_event(
@@ -3948,7 +3938,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            append_message({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                            append_message({"role": "user", "content": format_inbox_message(msg)})
                         resume = True
                         resume_source = "inbox"
                         break
@@ -5065,6 +5055,77 @@ def should_inject_polling_guard(window: list, threshold: int = 3) -> bool:
     if len(window) < threshold:
         return False
     return all(t in POLLING_QUERY_TOOLS for t in window[-threshold:])
+
+
+class LeadSession:
+    """常驻 daemon 线程：idle/work 状态机，独占 history。"""
+
+    def __init__(self, bus: "MessageBus", history: list):
+        self._bus = bus
+        self._input_queue: queue.Queue = queue.Queue()
+        self._stop_event = threading.Event()
+        self._wake_event = bus.get_wake_event("lead_agent")
+        self._history = history
+        self._history_snapshot: list = list(history[-20:])
+        self._agent_loop_fn = agent_loop
+        self._on_round_end = None  # callback(history) for persistence
+        self._thread: threading.Thread = None
+
+    @property
+    def history_snapshot(self) -> list:
+        return list(self._history_snapshot)
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True, name="lead-session")
+        self._thread.start()
+
+    def stop(self, timeout: float = 30):
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def submit_input(self, text: str):
+        self._input_queue.put(text)
+        self._wake_event.set()
+
+    def _run(self):
+        while not self._stop_event.is_set():
+            # IDLE
+            self._wake_event.wait(timeout=POLL_INTERVAL)
+            self._wake_event.clear()
+            if self._stop_event.is_set():
+                break
+            # WORK
+            self._do_work()
+
+    def _do_work(self):
+        while not self._stop_event.is_set():
+            turn_query = None
+            has_work = False
+            # 用户输入优先
+            try:
+                item = self._input_queue.get_nowait()
+                self._history.append({"role": "user", "content": item})
+                turn_query = item
+                has_work = True
+            except queue.Empty:
+                pass
+            # inbox 消息
+            if not has_work:
+                inbox = self._bus.read_inbox("lead_agent")
+                if inbox:
+                    for msg in inbox:
+                        self._history.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                    has_work = True
+            if not has_work:
+                break
+            self._agent_loop_fn(self._history, turn_query=turn_query)
+            self._history_snapshot = list(self._history[-20:])
+            if self._on_round_end:
+                self._on_round_end(self._history)
+
+
 def agent_loop(messages: list, turn_query: str = ""):
     rt = _loop_runtime()
     current_model_id_fn = rt.current_model_id
@@ -6303,25 +6364,42 @@ def main():
         SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
         history = []
     repl_prompt = create_repl_prompt()
-    lead_poller = None
-    if repl_prompt is not None and patch_stdout is not None:
-        lead_poller = LeadInboxPoller(BUS, print, prompt_session=repl_prompt)
-        lead_poller.start()
-    history_len_before = len(history)
+    lead_session = LeadSession(BUS, history)
+
+    # 持久化回调（lead 线程内执行）
+    _persist_cursor = [len(history)]
+    def _on_round_end(hist):
+        new_msgs = hist[_persist_cursor[0]:]
+        if not new_msgs:
+            return
+        for msg in new_msgs:
+            if msg.get("role") == "assistant":
+                text = flatten_text_content(msg.get("content", "")).strip()
+                if text:
+                    _sync_openviking_message("assistant", text)
+        SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
+        _persist_cursor[0] = len(hist)
+        current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
+        if current_meta and current_meta.get("name") == "(新会话)":
+            first_user = next((m for m in hist if m.get("role") == "user" and isinstance(m.get("content"), str)), None)
+            if first_user:
+                SESSION_STORE.set_name(LOGGER.session_id, first_user["content"].strip()[:50])
+
+    lead_session._on_round_end = _on_round_end
+    lead_session.start()
     try:
         with patch_stdout() if patch_stdout is not None else _dummy_context():
             while True:
                 try:
-                    inbox_evt = lead_poller.inbox_event if lead_poller else None
                     _prompt_text = "\033[36mnovel-agent >> \033[0m" if _current_focus == "lead" else f"{_current_focus}> "
-                    query = read_repl_input(repl_prompt, _prompt_text, inbox_event=inbox_evt)
+                    query = read_repl_input(repl_prompt, _prompt_text, inbox_event=None)
                 except (EOFError, KeyboardInterrupt) as _repl_exc:
                     import traceback as _tb
                     _exc_name = type(_repl_exc).__name__
                     _exc_repr = repr(_repl_exc)
                     _exc_tb = "".join(_tb.format_exception(type(_repl_exc), _repl_exc, _repl_exc.__traceback__))
                     print(f"[eval-diag] REPL exited: {_exc_name}, stdin.closed={sys.stdin.closed}, "
-                          f"stdin.isatty={sys.stdin.isatty()}, history_len={len(history)}, "
+                          f"stdin.isatty={sys.stdin.isatty()}, history_len={len(lead_session._history)}, "
                           f"pending_inbox={len(BUS.peek_inbox('lead_agent'))}", flush=True)
                     print(f"[eval-diag] exc_repr: {_exc_repr}", flush=True)
                     if _exc_tb.strip() and _exc_tb.strip() != "NoneType: None":
@@ -6334,30 +6412,7 @@ def main():
                         TRACE.end_session(0)
                     SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
                     break
-                # Timeout (prompt returned None): check inbox and process
                 if query is None:
-                    if lead_poller:
-                        lead_poller.inbox_event.clear()
-                    pending = BUS.peek_inbox("lead_agent")
-                    if pending:
-                        log_event("inbox_wakeup", "repl", {"count": len(pending)})
-                        if lead_poller:
-                            lead_poller.pause()
-                        try:
-                            agent_loop(history, turn_query=None)
-                        finally:
-                            if lead_poller:
-                                lead_poller.resume()
-                        response_content = history[-1]["content"]
-                        assistant_text = flatten_text_content(response_content).strip()
-                        if assistant_text:
-                            _sync_openviking_message("assistant", assistant_text)
-                        new_msgs = history[history_len_before:]
-                        if new_msgs:
-                            SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
-                            history_len_before = len(history)
-                        log_event("inbox_wakeup_rendered", "repl", {"history_len": len(history)})
-                        print()
                     continue
                 log_event("user_input", "repl", {"query": query})
                 if query.strip().lower() in ("q", "exit", ""):
@@ -6382,11 +6437,10 @@ def main():
                 # focus 路由：非命令输入直接发送给 focused teammate
                 if _current_focus != "lead" and not query.strip().startswith("/"):
                     BUS.send("user", _current_focus, f"[from: user]\n{query}", msg_type="user_input")
-                    BUS._inbox_wake.set()
                     safe_print_text(f"已发送给 {_current_focus}。")
                     log_event("focus_send", "repl", {"target": _current_focus})
                     continue
-                command_action = _dispatch_repl_command(query, history)
+                command_action = _dispatch_repl_command(query, lead_session.history_snapshot)
                 if command_action == "break":
                     break
                 if command_action == "continue":
@@ -6395,69 +6449,10 @@ def main():
                     safe_print_text("[!] 尚未配置模型，请先运行 /setup 选择模型。")
                     continue
                 _sync_openviking_message("user", query)
-                history_len_before = len(history)
-                history.append({"role": "user", "content": query})
-                SESSION_STORE.append_messages(LOGGER.session_id, [history[-1]])
-                history_len_before = len(history)  # 排除已保存的用户消息，避免后续重复写入
-                current_meta = SESSION_STORE.load(LOGGER.session_id)[1]
-                if current_meta and current_meta.get("name") == "(新会话)":
-                    SESSION_STORE.set_name(LOGGER.session_id, query.strip()[:50])
-                log_event("dispatch_lead_loop", "repl", {"history_len": len(history)})
-                if lead_poller:
-                    lead_poller.pause()
-                try:
-                    agent_loop(history, turn_query=query)
-                finally:
-                    if lead_poller:
-                        lead_poller.resume()
-                # Render response
-                response_content = history[-1]["content"]
-                assistant_text = flatten_text_content(response_content).strip()
-                if assistant_text:
-                    _sync_openviking_message("assistant", assistant_text)
-                new_msgs = history[history_len_before:]
-                if new_msgs:
-                    SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
-                log_event("response_rendered", "repl", {"history_len": len(history)})
-                print()
-                # Eval-mode fallback: LeadInboxPoller 不可用时，无条件等待
-                # teammate 发送消息，避免消息被永久阻塞在 inbox。
-                if not lead_poller:
-                    _eval_wait_max = 600  # 最长等待秒数（10分钟）
-                    _eval_waited = 0
-                    while _eval_waited < _eval_wait_max:
-                        time.sleep(POLL_INTERVAL)
-                        _eval_waited += POLL_INTERVAL
-                        pending = BUS.peek_inbox("lead_agent")
-                        if pending:
-                            log_event("eval_inbox_drain", "repl",
-                                      {"count": len(pending), "waited_s": _eval_waited})
-                            try:
-                                agent_loop(history, turn_query=None)
-                            except Exception:
-                                pass
-                            response_content = history[-1]["content"]
-                            assistant_text = flatten_text_content(response_content).strip()
-                            if assistant_text:
-                                _sync_openviking_message("assistant", assistant_text)
-                            new_msgs = history[history_len_before:]
-                            if new_msgs:
-                                SESSION_STORE.append_messages(LOGGER.session_id, new_msgs)
-                                history_len_before = len(history)
-                            _eval_waited = 0  # 有消息就重置计时
-                    if _eval_waited > 0:
-                        log_event("eval_wait_done", "repl", {"waited_s": _eval_waited})
-                    # 最终 drain：处理循环最后一轮 peek_inbox 之后到达的消息
-                    final_pending = BUS.peek_inbox("lead_agent")
-                    if final_pending:
-                        log_event("eval_final_drain", "repl", {"count": len(final_pending)})
-                        try:
-                            agent_loop(history, turn_query=None)
-                        except Exception:
-                            pass
+                log_event("dispatch_lead_loop", "repl", {"history_len": len(lead_session._history)})
+                lead_session.submit_input(query)
     finally:
-        if lead_poller:
-            lead_poller.stop()
+        lead_session.stop(timeout=30)
 
 
 if __name__ == "__main__":

@@ -387,5 +387,55 @@ class TestReplyTargetQueue(unittest.TestCase):
         self.assertEqual(bus.get_reply_target("plan_agent"), "msg002")
 
 
+class TestPerAgentWakeEvent(unittest.TestCase):
+    """per-agent wake event：get_wake_event / wake / send 触发。"""
+
+    def test_get_wake_event_returns_event(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        evt = bus.get_wake_event("writer_agent")
+        self.assertIsInstance(evt, threading.Event)
+
+    def test_get_wake_event_same_instance(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        evt1 = bus.get_wake_event("writer_agent")
+        evt2 = bus.get_wake_event("writer_agent")
+        self.assertIs(evt1, evt2)
+
+    def test_get_wake_event_different_agents(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        evt_w = bus.get_wake_event("writer_agent")
+        evt_p = bus.get_wake_event("plan_agent")
+        self.assertIsNot(evt_w, evt_p)
+
+    def test_wake_sets_event(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        evt = bus.get_wake_event("graph_agent")
+        self.assertFalse(evt.is_set())
+        bus.wake("graph_agent")
+        self.assertTrue(evt.is_set())
+
+    def test_send_wakes_target_agent(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        tmp = Path(tempfile.mkdtemp())
+        evt = bus.get_wake_event("writer_agent")
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
+            bus.send("lead", "writer_agent", "hello")
+        self.assertTrue(evt.is_set())
+
+    def test_send_does_not_wake_other_agents(self):
+        from my_novel_agent.s_full import MessageBus
+        bus = MessageBus()
+        tmp = Path(tempfile.mkdtemp())
+        evt_other = bus.get_wake_event("plan_agent")
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
+            bus.send("lead", "writer_agent", "hello")
+        self.assertFalse(evt_other.is_set())
+
+
 if __name__ == "__main__":
     unittest.main()
