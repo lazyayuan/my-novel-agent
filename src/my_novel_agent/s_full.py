@@ -488,14 +488,14 @@ def _strip_env_quotes(val: str) -> str:
 
 
 def _resolve_stream_enabled(agent: str) -> bool:
-    """根据环境变量决定是否开启流式输出。优先级：per-agent > 全局 > 默认仅 lead 开启。"""
-    per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
-    if per_agent:
-        return per_agent not in _STREAM_FALSE_VALUES
-    global_val = _strip_env_quotes(os.environ.get("NOVEL_AGENT_STREAM", "")).lower()
-    if global_val:
-        return global_val not in _STREAM_FALSE_VALUES
-    return agent == _current_focus
+    """Focus 优先的流式控制：当前聚焦 agent 开启流式，其余关闭。"""
+    if agent == _current_focus:
+        # 聚焦 agent 默认开启，per-agent env 可显式关闭
+        per_agent = _strip_env_quotes(os.environ.get(f"NOVEL_AGENT_STREAM_{agent.upper().replace('-', '_')}", "")).lower()
+        if per_agent and per_agent in _STREAM_FALSE_VALUES:
+            return False
+        return True
+    return False
 
 
 # --- stream_messages_create 重试配置 ---
@@ -6315,7 +6315,7 @@ def main():
     lead_session._on_round_end = _on_round_end
     lead_session.start()
     try:
-        with patch_stdout() if patch_stdout is not None else _dummy_context():
+        with patch_stdout(raw=True) if patch_stdout is not None else _dummy_context():
             while True:
                 try:
                     _prompt_text = "\033[36mnovel-agent >> \033[0m" if _current_focus == "lead" else f"{_current_focus}> "
