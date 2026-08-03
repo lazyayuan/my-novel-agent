@@ -243,7 +243,7 @@ class FormatInboxMessageTests(unittest.TestCase):
         text = s_full.format_inbox_message(msg)
         self.assertIn("<user_direct_message>", text)
         self.assertIn("hi", text)
-        self.assertIn("不要调用 send_message", text)
+        self.assertIn("文本输出会实时显示给用户", text)
 
     def test_other_messages_stay_json(self):
         msg = {"type": "message", "from": "lead_agent", "content": "do task"}

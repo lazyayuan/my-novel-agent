@@ -2865,7 +2865,6 @@ def format_inbox_message(msg: dict) -> str:
             "<user_direct_message>\n"
             f"{content}\n"
             "（用户在 REPL 直接对你说话，你的文本输出会实时显示给用户。"
-            "请直接用文本回复，不要调用 send_message。）\n"
             "</user_direct_message>"
         )
     return json.dumps(msg, ensure_ascii=False)
