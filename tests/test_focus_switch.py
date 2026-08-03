@@ -235,5 +235,22 @@ class ResolveStreamEnabledFocusTests(unittest.TestCase):
             self.assertFalse(s_full._resolve_stream_enabled("graph_agent"))
 
 
+class FormatInboxMessageTests(unittest.TestCase):
+    """user_input 消息注入为直接对话格式，引导文本回复。"""
+
+    def test_user_input_formatted_as_direct_message(self):
+        msg = {"type": "user_input", "from": "user", "content": "[from: user]\nhi"}
+        text = s_full.format_inbox_message(msg)
+        self.assertIn("<user_direct_message>", text)
+        self.assertIn("hi", text)
+        self.assertIn("不要调用 send_message", text)
+
+    def test_other_messages_stay_json(self):
+        msg = {"type": "message", "from": "lead_agent", "content": "do task"}
+        text = s_full.format_inbox_message(msg)
+        self.assertIn('"from": "lead_agent"', text)
+        self.assertNotIn("<user_direct_message>", text)
+
+
 if __name__ == "__main__":
     unittest.main()

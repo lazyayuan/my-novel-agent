@@ -465,7 +465,7 @@ def safe_print_text(text: str):
         sys.stdout.flush()
 
 
-def _stream_print(text: str):
+def _raw_write(text: str):
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -474,6 +474,29 @@ def _stream_print(text: str):
         data = str(text).encode(encoding, errors="replace")
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
+
+
+# 行缓冲：逐 token 写会触发 prompt_toolkit 高频重绘，攒成整行再刷
+_stream_local = threading.local()
+_STREAM_FLUSH_CHARS = 120
+
+
+def _stream_print(text: str):
+    buf = getattr(_stream_local, "buf", None)
+    if buf is None:
+        buf = _stream_local.buf = []
+    buf.append(text)
+    joined = "".join(buf)
+    if "\n" in joined or len(joined) >= _STREAM_FLUSH_CHARS:
+        _stream_local.buf = []
+        _raw_write(joined)
+
+
+def _stream_flush():
+    buf = getattr(_stream_local, "buf", None)
+    if buf:
+        _stream_local.buf = []
+        _raw_write("".join(buf))
 
 
 _STREAM_FALSE_VALUES = {"0", "false", "off", "no"}
@@ -671,23 +694,29 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 response = stream.get_final_message()
                 if response.stop_reason != "tool_use":
                     _stream_print("\n")
+                _stream_flush()
                 return response
             except Exception:
+                _stream_flush()
                 return None
         except KeyboardInterrupt:
             # 流被打断，尝试获取已有内容
             try:
                 response = stream.get_final_message()
+                _stream_flush()
                 return response
             except Exception:
+                _stream_flush()
                 return None
         except BadRequestError as e:
+            _stream_flush()
             cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
             if cont:
                 continue
             print("[stream] 所有重试均失败，返回 None")
             return None
         except Exception as e:
+            _stream_flush()
             cont, compacted = _handle_api_error(e, attempt, compacted, False)
             if cont:
                 continue
@@ -2828,6 +2857,20 @@ def build_task_auto_complete_content(task_id: int, subject: str) -> str:
     return f"Task #{task_id} ({subject}) auto-completed by system: teammate did not mark it completed within expected turns."
 
 
+def format_inbox_message(msg: dict) -> str:
+    """把 inbox 消息格式化为注入对话的文本。user_input 视为用户直接对话，引导文本回复。"""
+    if msg.get("type") == "user_input":
+        content = str(msg.get("content", ""))
+        return (
+            "<user_direct_message>\n"
+            f"{content}\n"
+            "（用户在 REPL 直接对你说话，你的文本输出会实时显示给用户。"
+            "请直接用文本回复，不要调用 send_message。）\n"
+            "</user_direct_message>"
+        )
+    return json.dumps(msg, ensure_ascii=False)
+
+
 # === SECTION: shutdown + plan tracking (s10) ===
 shutdown_requests = {}
 plan_requests = {}
@@ -3496,7 +3539,7 @@ class TeammateManager:
                 if msg.get("type") == "shutdown_request":
                     seg_state["shutdown_request_id"] = msg.get("request_id")
                     raise LoopExit("shutdown_request")
-                messages.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                messages.append({"role": "user", "content": format_inbox_message(msg)})
             if inbox:
                 progress_emit_fn(
                     name,
@@ -3895,7 +3938,7 @@ class TeammateManager:
                                 )
                                 close_usage_scope()
                                 return
-                            append_message({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
+                            append_message({"role": "user", "content": format_inbox_message(msg)})
                         resume = True
                         resume_source = "inbox"
                         break
@@ -6315,7 +6358,7 @@ def main():
     lead_session._on_round_end = _on_round_end
     lead_session.start()
     try:
-        with patch_stdout(raw=True) if patch_stdout is not None else _dummy_context():
+        with patch_stdout() if patch_stdout is not None else _dummy_context():
             while True:
                 try:
                     _prompt_text = "\033[36mnovel-agent >> \033[0m" if _current_focus == "lead" else f"{_current_focus}> "
