@@ -90,13 +90,14 @@ class OpenVikingMemoryRuntime:
         self.last_task = {}
 
     @classmethod
-    def from_env(cls) -> "OpenVikingMemoryRuntime":
+    def from_env(cls, env=None) -> "OpenVikingMemoryRuntime":
+        env_map = os.environ if env is None else env
         return cls(
-            path=os.getenv("OPENVIKING_PATH", ""),
-            enabled=_env_truthy(os.getenv("OPENVIKING_ENABLED"), default=True),
-            search_limit=_clamp_int(os.getenv("OPENVIKING_SEARCH_LIMIT"), DEFAULT_SEARCH_LIMIT, 1),
+            path=str(env_map.get("OPENVIKING_PATH", "") or ""),
+            enabled=_env_truthy(env_map.get("OPENVIKING_ENABLED"), default=True),
+            search_limit=_clamp_int(env_map.get("OPENVIKING_SEARCH_LIMIT"), DEFAULT_SEARCH_LIMIT, 1),
             max_render_chars=_clamp_int(
-                os.getenv("OPENVIKING_RENDER_MAX_CHARS"),
+                env_map.get("OPENVIKING_RENDER_MAX_CHARS"),
                 DEFAULT_MAX_RENDER_CHARS,
                 256,
             ),
@@ -233,7 +234,9 @@ class OpenVikingMemoryRuntime:
         self.last_error = ""
         return {"ok": True, "result": dict(result or {}), "chars": len(text)}
 
-    def commit(self, *, allow_disabled: bool = True) -> dict:
+    def commit(self, *, allow_disabled: bool = True,
+               messages: Optional[list] = None, system: str = "") -> dict:
+        # messages/system 仅 FileMemoryRuntime 使用；OpenViking 靠 sync_message 积累
         if not allow_disabled and not self.enabled:
             return {"ok": False, "skipped": "disabled"}
         if not self.ready or not self.session_id:

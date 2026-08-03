@@ -61,9 +61,9 @@ from my_novel_agent.model_runtime import ModelConfigError
 from my_novel_agent.model_runtime import ModelRuntime
 from my_novel_agent.mcp_runtime import MCPRuntime
 from my_novel_agent.openviking_memory import flatten_text_content
+from my_novel_agent.memory_runtime import create_memory_runtime
 from my_novel_agent.edit_tool import edit_file as _edit_file_fuzzy, EDIT_FILE_TOOL_DEF
 from my_novel_agent.file_lock import get_file_lock_manager
-from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
 from my_novel_agent.prompt_runtime import PromptRuntime
 from my_novel_agent.repl_commands import ReplCommand
 from my_novel_agent.repl_commands import REPL_COMMANDS
@@ -232,6 +232,7 @@ FINALIZATION = None
 LOGGER = None
 TRACE = None
 MEMORY_RUNTIME = None
+_LAST_LEAD_SYSTEM_PROMPT = ""
 MCP_RUNTIME = None
 PROGRESS = None
 SESSION_STORE = None
@@ -4737,11 +4738,34 @@ HOOKS = HookManager(workdir=WORKDIR)
 
 
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
-MEMORY_RUNTIME = OpenVikingMemoryRuntime.from_env()
-if MEMORY_RUNTIME.is_configured():
-    print(f"[memory] {'enabled' if MEMORY_RUNTIME.enabled else 'disabled'}")
-else:
-    print("[memory] 未配置 OPENVIKING_PATH")
+
+
+def _memory_model_call(*, system: str, messages: list) -> str:
+    """记忆召回/提取共用的模型调用：非流式、无工具。"""
+    model_id = current_model_id()
+    if not model_id:
+        return ""
+    response = stream_messages_create(
+        model=model_id,
+        system=system,
+        messages=list(messages),
+        tools=[],
+        max_tokens=max_output_tokens_for_model(model_id),
+        print_stream=False,
+        agent="memory",
+    )
+    if response is None:
+        return ""
+    return flatten_text_content(getattr(response, "content", ""))
+
+
+MEMORY_RUNTIME = create_memory_runtime(
+    WORKDIR,
+    os.environ,
+    model_call=_memory_model_call,
+    log_event=log_event,
+)
+print(f"[memory] {type(MEMORY_RUNTIME).__name__}: {'enabled' if MEMORY_RUNTIME.enabled else 'disabled'}")
 MCP_RUNTIME = MCPRuntime(WORKDIR)
 MCP_RUNTIME.initialize()
 NOVEL_WORKSPACE = NovelWorkspaceManager(WORKDIR, env_graph_project_id=ACTIVE_GRAPH_PROJECT_ID)
@@ -4838,7 +4862,8 @@ def _sync_openviking_message(role: str, content) -> dict:
     return result
 
 
-def _request_openviking_commit(reason: str, *, allow_disabled: bool) -> dict:
+def _request_openviking_commit(reason: str, *, allow_disabled: bool,
+                               messages: list = None, system: str = "") -> dict:
     if MEMORY_RUNTIME is None:
         return {"ok": False, "skipped": "uninitialized"}
     log_event(
@@ -4849,7 +4874,11 @@ def _request_openviking_commit(reason: str, *, allow_disabled: bool) -> dict:
             "reason": str(reason),
         },
     )
-    result = MEMORY_RUNTIME.commit(allow_disabled=allow_disabled)
+    result = MEMORY_RUNTIME.commit(
+        allow_disabled=allow_disabled,
+        messages=messages,
+        system=system or _LAST_LEAD_SYSTEM_PROMPT,
+    )
     if result.get("ok"):
         commit_result = dict(result.get("result") or {})
         log_event(
@@ -5087,6 +5116,7 @@ def agent_loop(messages: list, turn_query: str = ""):
 
     def _model_call(*, model, system, messages, tools, max_tokens):
         """lead 轮次 pre-stage：注入/重建/压缩/观测/trace + 流式调用 + 响应归一化。"""
+        global _LAST_LEAD_SYSTEM_PROMPT
         nonlocal started_emitted, auto_tier3_failures, auto_tier3_disabled
         loop_state["phase"] = "model"
         loop_state["partial_results"] = []
@@ -5140,6 +5170,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
             },
         )
+        _LAST_LEAD_SYSTEM_PROMPT = system_prompt
         if memory_block:
             system_prompt = system_prompt + "\n\n" + memory_block
         lead_tool_schemas = lead_tools()
@@ -5609,7 +5640,7 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
             parts = raw.split("--pid", 1)
             name = parts[0].strip()
             project_id = parts[1].strip()
-        _request_openviking_commit("novel_new", allow_disabled=False)
+        _request_openviking_commit("novel_new", allow_disabled=False, messages=_history)
         try:
             result = NOVEL_WORKSPACE.start_new_novel(
                 name=name,
@@ -5646,7 +5677,7 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
             safe_print_text(output)
             log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
             return "continue"
-        _request_openviking_commit("novel_restore", allow_disabled=False)
+        _request_openviking_commit("novel_restore", allow_disabled=False, messages=_history)
         try:
             result = NOVEL_WORKSPACE.restore_archive(
                 parts[2],
@@ -5747,7 +5778,7 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         log_event("session_switch", "repl", {"from": old_id, "to": target_id, "history_len": len(history)})
         return "continue"
     if cmd == "/session new":
-        _request_openviking_commit("session_new", allow_disabled=False)
+        _request_openviking_commit("session_new", allow_disabled=False, messages=history)
         log_event("session_end", "repl", {"reason": "session_new"})
         SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
         history.clear()
@@ -5771,7 +5802,7 @@ def _handle_repl_memory_commands(cmd: str, _query: str, _history: list):
         log_event("repl_command", "repl", {"command": "/memory status", "output": output})
         return "continue"
     if cmd == "/memory commit":
-        result = _request_openviking_commit("manual", allow_disabled=True)
+        result = _request_openviking_commit("manual", allow_disabled=True, messages=_history)
         if result.get("ok"):
             output = json.dumps(result.get("result") or {}, ensure_ascii=False, indent=2)
         else:
@@ -6295,7 +6326,7 @@ def main():
                     print(f"[eval-diag] exc_repr: {_exc_repr}", flush=True)
                     if _exc_tb.strip() and _exc_tb.strip() != "NoneType: None":
                         print(f"[eval-diag] exc_tb:\n{_exc_tb}", flush=True)
-                    _request_openviking_commit("session_end", allow_disabled=False)
+                    _request_openviking_commit("session_end", allow_disabled=False, messages=history)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof",
                               "exc_type": _exc_name, "exc_repr": _exc_repr,
                               "exc_tb": _exc_tb, "stdin_closed": sys.stdin.closed})
@@ -6330,7 +6361,7 @@ def main():
                     continue
                 log_event("user_input", "repl", {"query": query})
                 if query.strip().lower() in ("q", "exit", ""):
-                    _request_openviking_commit("session_end", allow_disabled=False)
+                    _request_openviking_commit("session_end", allow_disabled=False, messages=history)
                     log_event("session_end", "repl", {"reason": "user_exit"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)
