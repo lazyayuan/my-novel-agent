@@ -234,9 +234,21 @@ class OpenVikingMemoryRuntime:
         self.last_error = ""
         return {"ok": True, "result": dict(result or {}), "chars": len(text)}
 
+    def on_round_end(self, *, messages: Optional[list] = None, system: str = "",
+                     tools: Optional[list] = None) -> dict:
+        # OpenViking 靠 sync_message 积累会话，无游标增量提取
+        return {"ok": False, "skipped": "noop"}
+
+    def reset_cursor(self, messages: Optional[list]) -> None:
+        pass
+
+    def note_compaction(self) -> None:
+        pass
+
     def commit(self, *, allow_disabled: bool = True,
-               messages: Optional[list] = None, system: str = "") -> dict:
-        # messages/system 仅 FileMemoryRuntime 使用；OpenViking 靠 sync_message 积累
+               messages: Optional[list] = None, system: str = "",
+               tools: Optional[list] = None) -> dict:
+        # messages/system/tools 仅 FileMemoryRuntime 使用；OpenViking 靠 sync_message 积累
         if not allow_disabled and not self.enabled:
             return {"ok": False, "skipped": "disabled"}
         if not self.ready or not self.session_id:

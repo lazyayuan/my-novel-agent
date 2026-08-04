@@ -76,13 +76,15 @@ class LoopRuntime:
             normalize_response=normalize_response,
         )
 
-    def compaction_callbacks(self, *, plan_factory, auto_compact, log_event) -> CompactionCallbacks:
+    def compaction_callbacks(self, *, plan_factory, auto_compact, log_event,
+                             on_compacted=None) -> CompactionCallbacks:
         return CompactionCallbacks(
             plan_compaction=plan_factory,
             auto_compact=auto_compact,
             rule_compact=self.rule_compact,
             log_event=log_event,
             progress_emit=self.emit_progress,
+            on_compacted=on_compacted,
         )
 
     def open_scope(self, agent: str):

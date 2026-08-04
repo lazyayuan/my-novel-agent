@@ -21,10 +21,10 @@ class _ModelCall:
         self._responses = list(responses)
         self.calls = []
 
-    def __call__(self, *, system, messages):
+    def __call__(self, *, system, messages, tools=None, trace_meta=None):
         if len(self.calls) >= len(self._responses):
             raise AssertionError("model_call 调用次数超出预设响应数")
-        self.calls.append({"system": system, "messages": list(messages)})
+        self.calls.append({"system": system, "messages": list(messages), "tools": tools})
         response = self._responses[len(self.calls) - 1]
         if isinstance(response, Exception):
             raise response
@@ -313,6 +313,14 @@ class CommitTests(unittest.TestCase):
         files = sorted(p.name for p in runtime.memory_dir.glob("*.md"))
         self.assertEqual(["MEMORY.md", "good.md"], files)
 
+    def test_second_commit_with_empty_window_skips_model_call(self):
+        runtime = self._runtime([json.dumps({"memories": []})])
+        self._commit_and_join(runtime)
+        self.assertEqual(1, len(runtime._model_call.calls))
+        # 游标已到尾：再次 commit 窗口为空，不发模型调用
+        self._commit_and_join(runtime)
+        self.assertEqual(1, len(runtime._model_call.calls))
+
     def test_commit_skips_without_messages(self):
         runtime = self._runtime([])
         result = runtime.commit(messages=None)
@@ -345,6 +353,406 @@ class CommitTests(unittest.TestCase):
 
         self.assertTrue(runtime.last_error)
         self.assertFalse((runtime.memory_dir / "MEMORY.md").exists())
+
+
+class CursorAdvanceTests(unittest.TestCase):
+    """游标推进规则：成功才推进，失败不推进（下轮同窗口重试）。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+        self.transcript = [
+            {"role": "user", "content": "以后不要在响应末尾总结。"},
+            {"role": "assistant", "content": "好的，之后保持简洁。"},
+        ]
+
+    def _runtime(self, responses):
+        return FileMemoryRuntime(
+            workdir=self.workdir, home=self.home, model_call=_ModelCall(responses),
+        )
+
+    def test_success_advances_cursor_to_tail(self):
+        runtime = self._runtime([json.dumps({"memories": []})])
+        result = runtime.on_round_end(messages=self.transcript)
+        self.assertTrue(result["ok"])
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(len(self.transcript), runtime._cursor)
+
+    def test_success_with_written_files_advances_cursor(self):
+        response = json.dumps({"memories": [{
+            "filename": "style.md", "type": "user", "name": "风格",
+            "description": "偏好", "content": "内容",
+        }]})
+        runtime = self._runtime([response])
+        runtime.on_round_end(messages=self.transcript)
+        runtime.wait_pending(timeout=5)
+        self.assertTrue((runtime.memory_dir / "style.md").is_file())
+        self.assertEqual(len(self.transcript), runtime._cursor)
+
+    def test_model_failure_keeps_cursor_for_retry(self):
+        runtime = self._runtime([RuntimeError("extract boom")])
+        runtime.on_round_end(messages=self.transcript)
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(0, runtime._cursor)
+        self.assertEqual("extract boom", runtime.last_error)
+        # 游标不动 → 下一轮计数仍覆盖相同窗口
+        self.assertEqual(2, runtime.count_new_messages(self.transcript))
+
+    def test_invalid_json_keeps_cursor_for_retry(self):
+        runtime = self._runtime(["完全不是 JSON"])
+        runtime.on_round_end(messages=self.transcript)
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(0, runtime._cursor)
+        self.assertTrue(runtime.last_error)
+
+    def test_no_new_messages_does_not_trigger(self):
+        runtime = self._runtime([])
+        runtime.reset_cursor(self.transcript)
+        result = runtime.on_round_end(messages=self.transcript)
+        self.assertFalse(result["ok"])
+        self.assertEqual("no_new_messages", result["skipped"])
+
+
+class CompactionFallbackTests(unittest.TestCase):
+    """压缩兜底：note_compaction 后窗口从 0 起，标志消费后清除。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_note_compaction_resets_window_to_full_history(self):
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home)
+        messages = [
+            {"role": "user", "content": "旧消息"},
+            {"role": "assistant", "content": "旧回复"},
+        ]
+        runtime.reset_cursor(messages)
+        self.assertEqual(0, runtime.count_new_messages(messages))
+        runtime.note_compaction()
+        # 消费标志：游标重置为 0，窗口覆盖全量
+        self.assertEqual(2, runtime.count_new_messages(messages))
+        self.assertEqual(0, runtime._cursor)
+        self.assertFalse(runtime._compacted)
+        # 标志只消费一次：游标停在 0 直到提取成功，重试窗口不变
+        self.assertEqual(2, runtime.count_new_messages(messages))
+
+    def test_extraction_after_compaction_covers_full_window(self):
+        messages = [
+            {"role": "user", "content": "[压缩摘要] 之前的对话"},
+            {"role": "assistant", "content": "保护尾部"},
+            {"role": "user", "content": "新消息"},
+            {"role": "assistant", "content": "新回复"},
+        ]
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        runtime.reset_cursor(messages[:2])  # 前两条视为已处理
+        runtime.note_compaction()
+
+        result = runtime.on_round_end(messages=messages)
+
+        self.assertTrue(result["ok"])
+        runtime.wait_pending(timeout=5)
+        # 兜底窗口从 0 起：模型收到压缩后的完整列表
+        call = runtime._model_call.calls[0]
+        self.assertEqual(messages, call["messages"][:-1])
+        self.assertEqual(len(messages), runtime._cursor)
+
+
+class CacheIsomorphismTests(unittest.TestCase):
+    """参数同构：提取请求携带与触发轮相同的 tools schema 与捕获 system。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+        self.tools = [{"name": "send_message", "input_schema": {"type": "object"}}]
+
+    def test_extraction_carries_tools_and_captured_system(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [
+            {"role": "user", "content": "偏好"},
+            {"role": "assistant", "content": "收到"},
+        ]
+        runtime.on_round_end(messages=transcript, system="触发轮 system", tools=self.tools)
+        runtime.wait_pending(timeout=5)
+
+        call = runtime._model_call.calls[0]
+        self.assertEqual(self.tools, call["tools"])
+        self.assertEqual("触发轮 system", call["system"])
+
+    def test_manual_commit_carries_tools(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [{"role": "user", "content": "偏好"}]
+        runtime.commit(messages=transcript, system="sys", tools=self.tools)
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(self.tools, runtime._model_call.calls[0]["tools"])
+
+    def test_recall_call_stays_tool_free(self):
+        _write_memory_file(
+            self.runtime_dir(), "real.md",
+            name="记忆", description="描述", mtype="user", body="内容",
+        )
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"selected_memories": ["real.md"]})]),
+        )
+        runtime.prepare_turn("查询")
+        self.assertIsNone(runtime._model_call.calls[0]["tools"])
+
+    def runtime_dir(self):
+        return self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory"
+
+
+class ExtractionWindowTests(unittest.TestCase):
+    """提取指令：只分析最近 N 条 + manifest。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_instruction_carries_window_constraint_and_manifest(self):
+        _write_memory_file(
+            self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory",
+            "existing.md", name="已有记忆", description="旧记忆", mtype="user", body="旧内容",
+        )
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [
+            {"role": "user", "content": "一"},
+            {"role": "assistant", "content": "二"},
+            {"role": "tool", "content": "工具"},
+            {"role": "user", "content": "三"},
+            {"role": "assistant", "content": "四"},
+        ]
+        runtime.on_round_end(messages=transcript)
+        runtime.wait_pending(timeout=5)
+
+        instruction = runtime._model_call.calls[0]["messages"][-1]["content"]
+        # N = user/assistant 计数（跳过 tool）
+        self.assertIn("最近的 4 条新消息", instruction)
+        self.assertIn("existing.md", instruction)
+        # 全量转录仍在，指令是最后一条
+        self.assertEqual(transcript, runtime._model_call.calls[0]["messages"][:-1])
+
+
+class ThrottleGateTests(unittest.TestCase):
+    """节流门：结构保留、阈值恒为 1（每轮通过）、trailing 跳门。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_gate_threshold_is_hardcoded_one(self):
+        from my_novel_agent.file_memory import EXTRACTION_THROTTLE_TURNS
+        self.assertEqual(1, EXTRACTION_THROTTLE_TURNS)
+
+    def test_consecutive_rounds_each_pass_gate(self):
+        model = _ModelCall([json.dumps({"memories": []}), json.dumps({"memories": []})])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        messages = [
+            {"role": "user", "content": "第一轮"},
+            {"role": "assistant", "content": "回复一"},
+        ]
+        self.assertTrue(runtime.on_round_end(messages=messages)["ok"])
+        runtime.wait_pending(timeout=5)
+        messages += [
+            {"role": "user", "content": "第二轮"},
+            {"role": "assistant", "content": "回复二"},
+        ]
+        self.assertTrue(runtime.on_round_end(messages=messages)["ok"])
+        runtime.wait_pending(timeout=5)
+        # 两轮各触发一次：门不拦
+        self.assertEqual(2, len(model.calls))
+        self.assertEqual(4, runtime._cursor)
+
+
+class _GatedModelCall:
+    """第一次调用阻塞在 gate 上，用于控制在跑/触发时序。"""
+
+    def __init__(self, responses, gate):
+        self._responses = list(responses)
+        self._gate = gate
+        self.calls = []
+
+    def __call__(self, *, system, messages, **kwargs):
+        index = len(self.calls)
+        self.calls.append({"system": system, "messages": list(messages), **kwargs})
+        if index == 0:
+            self._gate.wait(timeout=5)
+        if index >= len(self._responses):
+            raise AssertionError("model_call 调用次数超出预设响应数")
+        response = self._responses[index]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class ConcurrencyMergeTests(unittest.TestCase):
+    """并发合并：任意时刻最多 1 在跑 + 1 trailing。"""
+
+    def setUp(self):
+        import threading
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+        self.gate = threading.Event()
+
+    def _wait_for_calls(self, model, count, timeout=5):
+        import time
+        deadline = time.time() + timeout
+        while len(model.calls) < count and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(model.calls), count)
+
+    def test_running_triggers_merge_into_single_trailing(self):
+        model = _GatedModelCall(
+            [json.dumps({"memories": []}), json.dumps({"memories": []})], self.gate)
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        messages = [
+            {"role": "user", "content": "第一轮"},
+            {"role": "assistant", "content": "回复一"},
+        ]
+        self.assertTrue(runtime.on_round_end(messages=messages)["ok"])
+        self._wait_for_calls(model, 1)
+
+        # 在跑期间的两次触发都只合并，不新起线程
+        messages += [
+            {"role": "user", "content": "第二轮"},
+            {"role": "assistant", "content": "回复二"},
+        ]
+        merged1 = runtime.on_round_end(messages=messages)
+        merged2 = runtime.on_round_end(messages=messages)
+        self.assertEqual("trailing", merged1.get("merged"))
+        self.assertEqual("trailing", merged2.get("merged"))
+
+        self.gate.set()
+        runtime.wait_pending(timeout=5)
+
+        # 仅 2 次模型调用：第一次 + 一次 trailing（两次触发合并为一次）
+        self.assertEqual(2, len(model.calls))
+        # trailing 使用执行时刻的最新 history（4 条）
+        self.assertEqual(messages, model.calls[1]["messages"][:-1])
+        self.assertEqual(len(messages), runtime._cursor)
+
+    def test_session_replace_during_extraction_discards_cursor_advance(self):
+        model = _GatedModelCall([json.dumps({"memories": []})], self.gate)
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        messages = [
+            {"role": "user", "content": "旧会话消息"},
+            {"role": "assistant", "content": "旧会话回复"},
+        ]
+        runtime.on_round_end(messages=messages)
+        self._wait_for_calls(model, 1)
+        # 提取进行中会话被替换为新 history（1 条）
+        runtime.reset_cursor([{"role": "user", "content": "新会话消息"}])
+        self.gate.set()
+        runtime.wait_pending(timeout=5)
+        # 旧快照的推进被作废：游标保持替换时的值
+        self.assertEqual(1, runtime._cursor)
+
+    def test_trailing_after_failure_retries_same_window(self):
+        model = _GatedModelCall(
+            [RuntimeError("boom"), json.dumps({"memories": []})], self.gate)
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        messages = [
+            {"role": "user", "content": "第一轮"},
+            {"role": "assistant", "content": "回复一"},
+        ]
+        runtime.on_round_end(messages=messages)
+        self._wait_for_calls(model, 1)
+        self.assertEqual("trailing", runtime.on_round_end(messages=messages).get("merged"))
+
+        self.gate.set()
+        runtime.wait_pending(timeout=5)
+
+        # 第一次失败不动游标，trailing 重试成功推进
+        self.assertEqual(2, len(model.calls))
+        self.assertEqual(len(messages), runtime._cursor)
+        self.assertEqual("", runtime.last_error)
+
+
+class HistoryReplaceTests(unittest.TestCase):
+    """会话替换（novel_new/restore、session_new/切换）：游标置尾、不触发提取。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_reset_cursor_does_not_trigger_extraction(self):
+        model = _ModelCall([])  # 任何调用都会断言失败
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        restored = [
+            {"role": "user", "content": "恢复的历史消息"},
+            {"role": "assistant", "content": "恢复的历史回复"},
+        ]
+        runtime.reset_cursor(restored)
+        runtime.wait_pending(timeout=1)
+        self.assertEqual(len(restored), runtime._cursor)
+        self.assertEqual([], model.calls)
+        # 恢复的消息不再参与触发
+        self.assertEqual({"ok": False, "skipped": "no_new_messages"},
+                         runtime.on_round_end(messages=restored))
+
+    def test_reset_to_empty_history(self):
+        model = _ModelCall([])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        runtime.reset_cursor([])
+        self.assertEqual(0, runtime._cursor)
+        self.assertEqual([], model.calls)
+
+
+class CursorCountTests(unittest.TestCase):
+    """长度游标与新消息计数（仅 user/assistant）。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+        self.runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home)
+
+    def test_fresh_cursor_counts_user_and_assistant_only(self):
+        messages = [
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "你好！"},
+            {"role": "tool", "content": "工具输出"},
+        ]
+        self.assertEqual(2, self.runtime.count_new_messages(messages))
+
+    def test_cursor_at_tail_counts_zero(self):
+        messages = [
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "你好！"},
+        ]
+        self.runtime.reset_cursor(messages)
+        self.assertEqual(0, self.runtime.count_new_messages(messages))
+
+    def test_tool_messages_after_cursor_are_not_counted(self):
+        messages = [{"role": "user", "content": "你好"}]
+        self.runtime.reset_cursor(messages)
+        messages.append({"role": "tool", "content": "工具输出"})
+        self.assertEqual(0, self.runtime.count_new_messages(messages))
+
+    def test_new_user_message_after_cursor_is_counted(self):
+        messages = [{"role": "user", "content": "你好"}]
+        self.runtime.reset_cursor(messages)
+        messages.append({"role": "assistant", "content": "回复"})
+        messages.append({"role": "user", "content": "再来一轮"})
+        self.assertEqual(2, self.runtime.count_new_messages(messages))
 
 
 if __name__ == "__main__":

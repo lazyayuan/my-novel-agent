@@ -234,6 +234,7 @@ LOGGER = None
 TRACE = None
 MEMORY_RUNTIME = None
 _LAST_LEAD_SYSTEM_PROMPT = ""
+_LAST_LEAD_TOOLS = []
 MCP_RUNTIME = None
 PROGRESS = None
 SESSION_STORE = None
@@ -4730,20 +4731,73 @@ HOOKS = HookManager(workdir=WORKDIR)
 FINALIZATION = ChapterFinalizationManager(WORKDIR, LEDGER_ROOT)
 
 
-def _memory_model_call(*, system: str, messages: list) -> str:
-    """记忆召回/提取共用的模型调用：非流式、无工具。"""
+def _memory_model_call(*, system: str, messages: list, tools: list = None,
+                       trace_meta: dict = None) -> str:
+    """记忆召回/提取共用的模型调用：非流式。
+
+    提取路径传入 lead 工具 schema 使请求前缀与触发轮同构（共享 prompt cache）；
+    召回路径不传 tools（保持空）。请求/响应记入 trace（agent="memory"），
+    trace_meta 携带 purpose/触发原因/游标窗口等提取元数据。
+    """
     model_id = current_model_id()
     if not model_id:
         return ""
+    tool_list = list(tools or [])
+    message_list = list(messages)
+    trace_enabled = bool(TRACE is not None and getattr(TRACE, "enabled", False))
+    request_id = f"mem_{uuid.uuid4().hex[:8]}"
+    trace_start_time = None
+    if trace_enabled:
+        TRACE.log_request(
+            agent="memory",
+            request_id=request_id,
+            payload={
+                "model": model_id,
+                "system_prompt": system,
+                "tools": tool_list,
+                "messages": message_list,
+                "metadata": {
+                    "system_prompt_len": len(system),
+                    "tool_count": len(tool_list),
+                    "message_count": len(message_list),
+                    **(trace_meta or {}),
+                },
+            },
+        )
+        trace_start_time = time.time()
     response = stream_messages_create(
         model=model_id,
         system=system,
-        messages=list(messages),
-        tools=[],
+        messages=message_list,
+        tools=tool_list,
         max_tokens=max_output_tokens_for_model(model_id),
         print_stream=False,
         agent="memory",
     )
+    if trace_enabled:
+        elapsed_ms = int((time.time() - trace_start_time) * 1000)
+        usage = getattr(response, "usage", None)
+        content = getattr(response, "content", None) or []
+        TRACE.log_response(
+            agent="memory",
+            request_id=request_id,
+            response={
+                "stop_reason": getattr(response, "stop_reason", None) or ("error" if response is None else "unknown"),
+                "usage": {
+                    "input_tokens": getattr(usage, "input_tokens", 0),
+                    "output_tokens": getattr(usage, "output_tokens", 0),
+                    "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", 0),
+                    "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", 0),
+                },
+                "content_summary": {
+                    "text_blocks": sum(1 for b in content if getattr(b, "type", None) == "text"),
+                    "thinking_blocks": sum(1 for b in content if getattr(b, "type", None) == "thinking"),
+                    "tool_use_blocks": sum(1 for b in content if getattr(b, "type", None) == "tool_use"),
+                },
+                "content": content,
+                "duration_ms": elapsed_ms,
+            },
+        )
     if response is None:
         return ""
     return flatten_text_content(getattr(response, "content", ""))
@@ -4852,8 +4906,19 @@ def _sync_openviking_message(role: str, content) -> dict:
     return result
 
 
+def _memory_flush_before_replace(reason: str, hist: list) -> None:
+    """history 即将被替换/结束：OpenViking 需提交当前会话；文件记忆靠每轮提取，不回填。"""
+    if MEMORY_RUNTIME is None:
+        return
+    from my_novel_agent.file_memory import FileMemoryRuntime
+    if isinstance(MEMORY_RUNTIME, FileMemoryRuntime):
+        return
+    _request_openviking_commit(reason, allow_disabled=False, messages=hist)
+
+
 def _request_openviking_commit(reason: str, *, allow_disabled: bool,
-                               messages: list = None, system: str = "") -> dict:
+                               messages: list = None, system: str = "",
+                               tools: list = None) -> dict:
     if MEMORY_RUNTIME is None:
         return {"ok": False, "skipped": "uninitialized"}
     log_event(
@@ -4868,6 +4933,7 @@ def _request_openviking_commit(reason: str, *, allow_disabled: bool,
         allow_disabled=allow_disabled,
         messages=messages,
         system=system or _LAST_LEAD_SYSTEM_PROMPT,
+        tools=tools if tools is not None else _LAST_LEAD_TOOLS,
     )
     if result.get("ok"):
         commit_result = dict(result.get("result") or {})
@@ -4966,6 +5032,16 @@ def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
         if isinstance(content, str) and content.strip():
             return content.strip()
     return ""
+
+
+def _notify_memory_compaction() -> None:
+    """lead history 被压缩原地改写时给记忆游标置兜底标志。"""
+    runtime = globals().get("MEMORY_RUNTIME")
+    if runtime is not None:
+        try:
+            runtime.note_compaction()
+        except Exception:
+            pass
 
 
 def _prepare_turn_memory_block(memory_runtime, turn_query_text: str) -> str:
@@ -5177,7 +5253,7 @@ def agent_loop(messages: list, turn_query: str = ""):
 
     def _model_call(*, model, system, messages, tools, max_tokens):
         """lead 轮次 pre-stage：注入/重建/压缩/观测/trace + 流式调用 + 响应归一化。"""
-        global _LAST_LEAD_SYSTEM_PROMPT
+        global _LAST_LEAD_SYSTEM_PROMPT, _LAST_LEAD_TOOLS
         nonlocal started_emitted, auto_tier3_failures, auto_tier3_disabled
         loop_state["phase"] = "model"
         loop_state["partial_results"] = []
@@ -5231,10 +5307,13 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
             },
         )
-        _LAST_LEAD_SYSTEM_PROMPT = system_prompt
         if memory_block:
             system_prompt = system_prompt + "\n\n" + memory_block
+        # 捕获最终 system（含 memory_block）与工具 schema：记忆提取请求需与
+        # 触发轮 lead 请求逐字节同构以共享 prompt cache
+        _LAST_LEAD_SYSTEM_PROMPT = system_prompt
         lead_tool_schemas = lead_tools()
+        _LAST_LEAD_TOOLS = lead_tool_schemas
         model_id = current_model_id_fn()
         _mot = max_output_tokens_for_model(model_id)
 
@@ -5263,6 +5342,7 @@ def agent_loop(messages: list, turn_query: str = ""):
                 ),
                 auto_compact=auto_compact,
                 log_event=log_event,
+                on_compacted=_notify_memory_compaction,
             ),
             agent="lead",
             log_category="lead_loop",
@@ -5701,7 +5781,7 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
             parts = raw.split("--pid", 1)
             name = parts[0].strip()
             project_id = parts[1].strip()
-        _request_openviking_commit("novel_new", allow_disabled=False, messages=_history)
+        _memory_flush_before_replace("novel_new", _history)
         try:
             result = NOVEL_WORKSPACE.start_new_novel(
                 name=name,
@@ -5738,7 +5818,7 @@ def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list)
             safe_print_text(output)
             log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
             return "continue"
-        _request_openviking_commit("novel_restore", allow_disabled=False, messages=_history)
+        _memory_flush_before_replace("novel_restore", _history)
         try:
             result = NOVEL_WORKSPACE.restore_archive(
                 parts[2],
@@ -5823,8 +5903,11 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
             SESSION_STORE.append_messages(old_id, [])
         SESSION_STORE.update_meta(old_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
         # 切换 session
+        _memory_flush_before_replace("session_switch", history)
         history.clear()
         history.extend(target_history)
+        if MEMORY_RUNTIME is not None:
+            MEMORY_RUNTIME.reset_cursor(history)
         # 更新 RuntimeLogger 指向新会话
         _start_repl_session(session_id=target_id)
         # 逐个重启 teammates（保留新会话目录下的历史）
@@ -5839,10 +5922,12 @@ def _handle_repl_session_commands(cmd: str, _query: str, history: list):
         log_event("session_switch", "repl", {"from": old_id, "to": target_id, "history_len": len(history)})
         return "continue"
     if cmd == "/session new":
-        _request_openviking_commit("session_new", allow_disabled=False, messages=history)
+        _memory_flush_before_replace("session_new", history)
         log_event("session_end", "repl", {"reason": "session_new"})
         SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
         history.clear()
+        if MEMORY_RUNTIME is not None:
+            MEMORY_RUNTIME.reset_cursor(history)
         _start_repl_session()
         SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
         # 重启所有 fixed teammate，清空它们的对话历史
@@ -6366,9 +6451,23 @@ def main():
     repl_prompt = create_repl_prompt()
     lead_session = LeadSession(BUS, history)
 
+    # 记忆游标初始化：恢复/新建会话时置于 history 末尾（恢复的消息上一进程已见过）
+    if MEMORY_RUNTIME is not None:
+        MEMORY_RUNTIME.reset_cursor(history)
+
     # 持久化回调（lead 线程内执行）
     _persist_cursor = [len(history)]
     def _on_round_end(hist):
+        # 记忆增量提取：每轮结束自动判断（游标/并发在 runtime 内部处理）
+        if MEMORY_RUNTIME is not None:
+            try:
+                MEMORY_RUNTIME.on_round_end(
+                    messages=hist,
+                    system=_LAST_LEAD_SYSTEM_PROMPT,
+                    tools=_LAST_LEAD_TOOLS,
+                )
+            except Exception as exc:
+                log_event("memory_error", "memory", {"phase": "round_trigger", "error": str(exc)})
         new_msgs = hist[_persist_cursor[0]:]
         if not new_msgs:
             return
@@ -6404,7 +6503,7 @@ def main():
                     print(f"[eval-diag] exc_repr: {_exc_repr}", flush=True)
                     if _exc_tb.strip() and _exc_tb.strip() != "NoneType: None":
                         print(f"[eval-diag] exc_tb:\n{_exc_tb}", flush=True)
-                    _request_openviking_commit("session_end", allow_disabled=False, messages=history)
+                    _memory_flush_before_replace("session_end", history)
                     log_event("session_end", "repl", {"reason": "keyboard_interrupt_or_eof",
                               "exc_type": _exc_name, "exc_repr": _exc_repr,
                               "exc_tb": _exc_tb, "stdin_closed": sys.stdin.closed})
@@ -6416,7 +6515,7 @@ def main():
                     continue
                 log_event("user_input", "repl", {"query": query})
                 if query.strip().lower() in ("q", "exit", ""):
-                    _request_openviking_commit("session_end", allow_disabled=False, messages=history)
+                    _memory_flush_before_replace("session_end", history)
                     log_event("session_end", "repl", {"reason": "user_exit"})
                     if TRACE and TRACE.enabled:
                         TRACE.end_session(0)

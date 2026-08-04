@@ -471,6 +471,8 @@ class CompactionCallbacks:
     rule_compact: Optional[Callable[..., Any]] = None
     log_event: Optional[Callable[..., None]] = None
     progress_emit: Optional[Callable[..., Any]] = None
+    # 压缩实际应用（messages 被原地改写）时触发；lead 用它给记忆游标置兜底标志
+    on_compacted: Optional[Callable[[], None]] = None
 
 
 def apply_tiered_compaction(
@@ -534,6 +536,8 @@ def apply_tiered_compaction(
         tier3_failures = 0
         if compacted != messages:
             messages[:] = list(compacted)
+            if cb.on_compacted is not None:
+                cb.on_compacted()
             _, after_estimate = _replan()
             log_event(
                 "context_compaction",
@@ -587,6 +591,8 @@ def apply_tiered_compaction(
             return tier3_failures, tier3_disabled
         if bool(_result_value(compaction_result, "changed", False)):
             messages[:] = list(_result_value(compaction_result, "messages", messages))
+            if cb.on_compacted is not None:
+                cb.on_compacted()
             stats = dict(_result_value(compaction_result, "stats", {}) or {})
             _, after_estimate = _replan()
             graph_hits = int(stats.get("graph_evidence_preserved") or 0)

@@ -155,6 +155,21 @@
             margin-bottom: 12px;
         }
 
+        .memory-meta {
+            background: #1a1a3e;
+            border: 1px solid #e94560;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin-bottom: 12px;
+            font-size: 13px;
+            line-height: 1.8;
+        }
+
+        .memory-meta .memory-meta-title {
+            color: #e94560;
+            font-weight: bold;
+        }
+
         /* Detail Modal */
         .detail-modal {
             display: none;
@@ -356,6 +371,7 @@
             </div>
 
             <div id="tabSystem" class="tab-content active">
+                <div id="memoryMetaContent"></div>
                 <div id="systemPromptContent" class="code-block"></div>
             </div>
 
@@ -1427,6 +1443,37 @@
             const sessionId = request.session_id || '';
             document.getElementById('detailTitle').textContent =
                 `请求详情 — ${request.agent} — ${new Date(request.epoch_ms).toLocaleTimeString()} — ${sessionId}`;
+
+            // 记忆请求元数据（agent="memory"：purpose/触发原因/游标窗口/输出文件）
+            const memoryMetaEl = document.getElementById('memoryMetaContent');
+            const reqMeta = request.data?.metadata || {};
+            if (request.agent === 'memory' && reqMeta.purpose) {
+                const reasonLabels = { round: '每轮自动', manual: '手动 /memory commit', trailing: 'trailing 合并' };
+                let html = `<div class="memory-meta"><span class="memory-meta-title">${reqMeta.purpose === 'extraction' ? '记忆提取' : '记忆召回'}</span>`;
+                html += ` purpose=${escapeHtml(reqMeta.purpose)}`;
+                if (reqMeta.purpose === 'extraction') {
+                    html += ` | 触发: ${escapeHtml(reasonLabels[reqMeta.reason] || reqMeta.reason || '-')}`;
+                    html += ` | 游标窗口: ${reqMeta.window ?? '-'} 条`;
+                    html += ` | trailing: ${reqMeta.trailing ? '是' : '否'}`;
+                }
+                if (reqMeta.purpose === 'extraction' && response) {
+                    const text = (response.data?.content || [])
+                        .filter(b => b.type === 'text').map(b => b.text || '').join('');
+                    try {
+                        const start = text.indexOf('{');
+                        const end = text.lastIndexOf('}');
+                        if (start !== -1 && end > start) {
+                            const parsed = JSON.parse(text.slice(start, end + 1));
+                            const files = (parsed.memories || []).map(m => m.filename).filter(Boolean);
+                            html += `<br><span class="memory-meta-title">模型输出记忆:</span> ${files.length ? files.map(f => escapeHtml(f)).join(', ') : '（无）'}`;
+                        }
+                    } catch (e) { /* 响应非 JSON 时不展示文件列表 */ }
+                }
+                html += '</div>';
+                memoryMetaEl.innerHTML = html;
+            } else {
+                memoryMetaEl.innerHTML = '';
+            }
 
             // 渲染 System Prompt
             document.getElementById('systemPromptContent').textContent =

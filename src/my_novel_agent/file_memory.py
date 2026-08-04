@@ -21,6 +21,8 @@ import yaml
 MEMORY_TYPES = ("user", "feedback", "project", "reference")
 INDEX_FILENAME = "MEMORY.md"
 MAX_SELECTED_MEMORIES = 5
+# 节流门阈值：与 Claude Code extractMemories.ts 同构保留门结构，恒为 1（每轮通过）
+EXTRACTION_THROTTLE_TURNS = 1
 
 RECALL_SYSTEM_PROMPT = (
     "你是小说写作 agent 的记忆检索模块。"
@@ -34,7 +36,9 @@ _STALENESS_NOTE = (
 )
 
 EXTRACTION_INSTRUCTION_TEMPLATE = """[记忆提取指令]
-请回顾以上对话，提取值得跨会话长期保留的信息。
+请只分析以上对话中最近的 {window} 条新消息；你只能使用这些新消息的内容来更新记忆，
+更早的对话仅可用于理解新消息中的指代与上下文。
+请从中提取值得跨会话长期保留的信息。
 
 规则：
 1. 只记录以下四类：
@@ -121,6 +125,14 @@ class FileMemoryRuntime:
         self.last_search = {}
         self.last_commit = {}
         self._worker: Optional[threading.Thread] = None
+        # 增量提取状态：长度游标（已处理消息数）+ 压缩兜底标志 + trailing 合并
+        self._cursor = 0
+        self._compacted = False
+        self._trailing_requested = False
+        self._state_lock = threading.Lock()
+        self._turns_since_last_extraction = 0
+        # 会话替换代数：提取进行中发生替换时，作废其游标推进
+        self._generation = 0
 
     # === Protocol 基础面 ===
 
@@ -191,7 +203,11 @@ class FileMemoryRuntime:
             f"选出与当前查询相关的记忆文件（最多 {MAX_SELECTED_MEMORIES} 个），"
             '输出 JSON：{"selected_memories": ["文件名.md", ...]}。'
         )
-        raw = self._model_call(system=RECALL_SYSTEM_PROMPT, messages=[{"role": "user", "content": prompt}])
+        raw = self._model_call(
+            system=RECALL_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": prompt}],
+            trace_meta={"purpose": "recall"},
+        )
         try:
             parsed = _parse_json_object(raw)
         except (ValueError, json.JSONDecodeError):
@@ -277,9 +293,80 @@ class FileMemoryRuntime:
             })
         return entries
 
+    # === 增量提取：游标与触发判断 ===
+
+    def note_compaction(self) -> None:
+        """history 被压缩流水线原地删改后调用：下次提取窗口从 0 兜底。"""
+        self._compacted = True
+
+    def reset_cursor(self, messages: Optional[list]) -> None:
+        """history 被替换（novel_new/restore、session_new/切换）时把游标置到新列表末尾。
+
+        被替换的消息上一进程/阶段已见过，不重新提取；不触发提取。
+        """
+        transcript = [m for m in (messages or []) if isinstance(m, dict)]
+        self._cursor = len(transcript)
+        self._compacted = False
+        self._generation += 1
+        with self._state_lock:
+            self._trailing_requested = False
+
+    def count_new_messages(self, messages: Optional[list]) -> int:
+        """游标之后新增的 user/assistant 消息数（跳过 tool 等其他角色）。
+
+        压缩标志在此消费：压缩原地删改 history 会使长度游标失效，兜底把
+        游标重置为 0，窗口覆盖压缩后的完整列表（摘要 + 保护尾部 + 新增）。
+        """
+        if self._compacted:
+            self._cursor = 0
+            self._compacted = False
+        transcript = [m for m in (messages or []) if isinstance(m, dict)]
+        return sum(
+            1 for m in transcript[self._cursor:]
+            if m.get("role") in ("user", "assistant")
+        )
+
+    def on_round_end(self, *, messages: Optional[list] = None, system: str = "",
+                     tools: Optional[list] = None) -> dict:
+        """每轮回复结束的自动判断：游标后有新消息即触发提取。
+
+        节流门结构与 Claude Code extractMemories.ts 同构，阈值恒为 1
+        （每轮通过）；trailing 在 _extract_loop 内跳门直接执行。
+        """
+        if not self.enabled:
+            return {"ok": False, "skipped": "disabled"}
+        if self._model_call is None:
+            return {"ok": False, "skipped": "no_model"}
+        new_count = self.count_new_messages(messages)
+        if new_count == 0:
+            return {"ok": False, "skipped": "no_new_messages"}
+        self._turns_since_last_extraction += 1
+        if self._turns_since_last_extraction < EXTRACTION_THROTTLE_TURNS:
+            return {"ok": False, "skipped": "throttled"}
+        self._turns_since_last_extraction = 0
+        return self._request_extraction(messages, system, tools, reason="round")
+
+    def _request_extraction(self, messages: Optional[list], system: str,
+                            tools: Optional[list], *, reason: str) -> dict:
+        """并发合并入口：在跑则只暂存 trailing，任意时刻最多 1 在跑 + 1 trailing。"""
+        with self._state_lock:
+            if self._worker is not None and self._worker.is_alive():
+                self._trailing_requested = True
+                return {"ok": True, "async": True, "merged": "trailing"}
+            worker = threading.Thread(
+                target=self._extract_loop,
+                args=(messages, str(system or ""), tools, reason),
+                daemon=True,
+            )
+            self._worker = worker
+            worker.start()
+        return {"ok": True, "async": True}
+
     # === 提取 ===
 
-    def commit(self, *, allow_disabled: bool = True, messages: Optional[list] = None, system: str = "") -> dict:
+    def commit(self, *, allow_disabled: bool = True, messages: Optional[list] = None,
+               system: str = "", tools: Optional[list] = None) -> dict:
+        """手动强制增量提取（/memory commit）：游标到尾部，语义与自动触发一致。"""
         if not allow_disabled and not self.enabled:
             return {"ok": False, "skipped": "disabled"}
         transcript = [m for m in (messages or []) if isinstance(m, dict)]
@@ -287,20 +374,38 @@ class FileMemoryRuntime:
             return {"ok": False, "skipped": "no_messages"}
         if self._model_call is None:
             return {"ok": False, "skipped": "no_model"}
-        self._worker = threading.Thread(
-            target=self._extract_worker,
-            args=(list(transcript), str(system or "")),
-            daemon=True,
-        )
-        self._worker.start()
-        return {"ok": True, "async": True}
+        return self._request_extraction(messages, system, tools, reason="manual")
 
     def wait_pending(self, timeout: Optional[float] = None) -> None:
         if self._worker is not None:
             self._worker.join(timeout=timeout)
 
-    def _extract_worker(self, messages: list, system: str) -> None:
+    def _extract_loop(self, messages: Optional[list], system: str,
+                      tools: Optional[list], reason: str) -> None:
+        """单次提取 + trailing 合并：跑完后若有暂存触发，用最新 history 再跑一次。"""
+        is_trailing = False
+        current_reason = reason
+        while True:
+            self._run_one_extraction(messages, system, tools,
+                                     reason=current_reason, is_trailing=is_trailing)
+            with self._state_lock:
+                if self._trailing_requested:
+                    self._trailing_requested = False
+                    is_trailing = True
+                    current_reason = "trailing"
+                    continue
+                break
+
+    def _run_one_extraction(self, messages: Optional[list], system: str,
+                            tools: Optional[list], *, reason: str, is_trailing: bool) -> None:
+        """一次提取：快照 → 模型调用 → 落盘 → 成功才推进游标。"""
         try:
+            new_count = self.count_new_messages(messages)
+            if new_count == 0:
+                # trailing 与会话替换竞态、重复手动 commit 等场景：窗口为空则不发模型调用
+                return
+            generation = self._generation
+            snapshot = [m for m in (messages or []) if isinstance(m, dict)]
             entries = self._load_manifest()
             manifest_text = "\n".join(
                 f"- {entry['file']} — {entry['name']}：{entry['description']}" for entry in entries
@@ -308,22 +413,41 @@ class FileMemoryRuntime:
             instruction = EXTRACTION_INSTRUCTION_TEMPLATE.format(
                 today=datetime.date.today().isoformat(),
                 manifest=manifest_text,
+                window=new_count,
             )
-            raw = self._model_call(
-                system=system,
-                messages=messages + [{"role": "user", "content": instruction}],
-            )
+            call_kwargs = {
+                "system": system,
+                "messages": snapshot + [{"role": "user", "content": instruction}],
+                "trace_meta": {
+                    "purpose": "extraction",
+                    "reason": reason,
+                    "window": new_count,
+                    "trailing": is_trailing,
+                },
+            }
+            if tools is not None:
+                call_kwargs["tools"] = tools
+            raw = self._model_call(**call_kwargs)
             parsed = _parse_json_object(raw)
             written, skipped = self._apply_memory_actions(parsed.get("memories") or [])
             if written:
                 self._rebuild_index()
+            # 提取期间会话被替换（generation 变化）则作废推进，避免游标越过新 history
+            if generation == self._generation:
+                self._cursor = len(snapshot)
             self.last_error = ""
             self.last_commit = {"written": written, "skipped": skipped}
-            self._emit("memory_commit_done", {"written": written, "skipped": skipped})
+            self._emit("memory_commit_done", {
+                "written": written, "skipped": skipped,
+                "reason": reason, "trailing": is_trailing, "window": new_count,
+            })
         except Exception as exc:
             self.last_error = str(exc)
             self.last_commit = {"error": str(exc)}
-            self._emit("memory_error", {"phase": "extract", "error": str(exc)})
+            self._emit("memory_error", {
+                "phase": "extract", "error": str(exc),
+                "reason": reason, "trailing": is_trailing,
+            })
 
     def _apply_memory_actions(self, items: list) -> tuple[list, int]:
         written = []
