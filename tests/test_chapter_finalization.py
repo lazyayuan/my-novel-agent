@@ -373,9 +373,9 @@ class ChapterFinalizationTests(unittest.TestCase):
     # validate_actions
     # ------------------------------------------------------------------
 
-    @patch("chapter_finalization.NovelGraphStore")
-    @patch("chapter_finalization.validate_character_card_updates")
-    @patch("chapter_finalization.validate_ledger_updates")
+    @patch("my_novel_agent.chapter_finalization.NovelGraphStore")
+    @patch("my_novel_agent.chapter_finalization.validate_character_card_updates")
+    @patch("my_novel_agent.chapter_finalization.validate_ledger_updates")
     def test_validate_actions_delegates_correctly(self, mock_ledger_val, mock_card_val, mock_graph_cls):
         mock_ledger_val.return_value = {"ok": True}
         mock_card_val.return_value = {"ok": True}
@@ -396,9 +396,9 @@ class ChapterFinalizationTests(unittest.TestCase):
         self.assertEqual({"ok": True}, result["cards"])
         self.assertEqual({"ok": True}, result["graph"])
 
-    @patch("chapter_finalization.NovelGraphStore")
-    @patch("chapter_finalization.validate_character_card_updates")
-    @patch("chapter_finalization.validate_ledger_updates")
+    @patch("my_novel_agent.chapter_finalization.NovelGraphStore")
+    @patch("my_novel_agent.chapter_finalization.validate_character_card_updates")
+    @patch("my_novel_agent.chapter_finalization.validate_ledger_updates")
     def test_validate_actions_defaults_card_actions_to_empty(self, mock_ledger_val, mock_card_val, mock_graph_cls):
         mock_ledger_val.return_value = {"ok": True}
         mock_card_val.return_value = {"ok": True}

@@ -56,14 +56,14 @@ class ReplInputTests(unittest.TestCase):
 
     def test_repl_uses_prompt_toolkit_input_wrapper(self):
         root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
 
         self.assertIn("create_repl_prompt()", source)
         self.assertIn("read_repl_input(repl_prompt", source)
 
     def test_repl_prompt_uses_novel_agent_label(self):
         root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
 
         self.assertIn("novel-agent >>", source)
         self.assertNotIn("s_full >>", source)

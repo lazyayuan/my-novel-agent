@@ -91,8 +91,8 @@ class ForceTruncateTests(unittest.TestCase):
 class StreamRetryTests(unittest.TestCase):
     """测试 stream_messages_create 的重试行为（仅测试非流式路径 print_stream=False）。"""
 
-    @patch("s_full.rule_compact_messages")
-    @patch("s_full.client")
+    @patch("my_novel_agent.s_full.rule_compact_messages")
+    @patch("my_novel_agent.s_full.client")
     def test_prompt_too_long_tier1_success(self, mock_client, mock_compact):
         """400(prompt-too-long) → tier1 压缩 → 重试成功。"""
         success_resp = _Response()
@@ -115,8 +115,8 @@ class StreamRetryTests(unittest.TestCase):
         mock_compact.assert_called_once()
         self.assertEqual(mock_compact.call_args[1]["tier"], 1)
 
-    @patch("s_full.rule_compact_messages")
-    @patch("s_full.client")
+    @patch("my_novel_agent.s_full.rule_compact_messages")
+    @patch("my_novel_agent.s_full.client")
     def test_prompt_too_long_tier1_fail_tier2_success(self, mock_client, mock_compact):
         """400 → tier1 压缩 → 仍失败 → tier2 压缩 → 成功。"""
         success_resp = _Response()
@@ -142,8 +142,8 @@ class StreamRetryTests(unittest.TestCase):
         self.assertEqual(mock_compact.call_args_list[0][1]["tier"], 1)
         self.assertEqual(mock_compact.call_args_list[1][1]["tier"], 2)
 
-    @patch("s_full.rule_compact_messages")
-    @patch("s_full.client")
+    @patch("my_novel_agent.s_full.rule_compact_messages")
+    @patch("my_novel_agent.s_full.client")
     def test_all_retries_fail_returns_none(self, mock_client, mock_compact):
         """所有重试均失败（tier1/tier2/force_truncate 都无法解决）→ return None。"""
         mock_client.messages.create.side_effect = [
@@ -167,8 +167,8 @@ class StreamRetryTests(unittest.TestCase):
         # rule_compact_messages 被调用 2 次（iter 0 tier1 一次 + iter 1 tier2 一次）；iter 2 走 force_truncate 不调 rule_compact_messages
         self.assertEqual(mock_compact.call_count, 2)
 
-    @patch("s_full.time.sleep")
-    @patch("s_full.client")
+    @patch("my_novel_agent.s_full.time.sleep")
+    @patch("my_novel_agent.s_full.client")
     def test_generic_error_backoff_retry(self, mock_client, mock_sleep):
         """非 400 错误 → 退避重试，不触发压缩。"""
         success_resp = _Response()
@@ -192,8 +192,8 @@ class StreamRetryTests(unittest.TestCase):
         mock_sleep.assert_any_call(2)
         mock_sleep.assert_any_call(3)
 
-    @patch("s_full.time.sleep")
-    @patch("s_full.client")
+    @patch("my_novel_agent.s_full.time.sleep")
+    @patch("my_novel_agent.s_full.client")
     def test_generic_error_all_retries_fail(self, mock_client, mock_sleep):
         """所有通用错误重试均失败 → return None。"""
         mock_client.messages.create.side_effect = [

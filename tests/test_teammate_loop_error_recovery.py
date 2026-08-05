@@ -8,6 +8,7 @@ TeammateManager 实例（跳过 __init__ 的文件 I/O），monkeypatch 实例�
 fake 响应为骨架契约形态（属性对象 + dict 化 content 块 + dict 化 usage）。
 """
 import json
+import threading
 import types
 import unittest
 from unittest import mock
@@ -54,11 +55,15 @@ class _FakeBus:
     def __init__(self, inbox_sequences):
         self._inbox_sequences = list(inbox_sequences)
         self.sent = []
+        self._wake_events = {}
 
     def read_inbox(self, name):
         if self._inbox_sequences:
             return self._inbox_sequences.pop(0)
         return []
+
+    def get_wake_event(self, name):
+        return self._wake_events.setdefault(name, threading.Event())
 
     def send(self, sender, to, content, msg_type="message", extra=None, msg_id=None):
         self.sent.append({"from": sender, "to": to, "content": content, "type": msg_type})

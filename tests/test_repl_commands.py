@@ -17,7 +17,7 @@ class ReplCommandHelpTests(unittest.TestCase):
 
     def test_repl_wires_slash_to_help_before_model_loop(self):
         root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
 
         help_branch = 'if cmd == "/":'
         self.assertIn(help_branch, source)

@@ -18,6 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from my_novel_agent.permissions import load_permissions
 from my_novel_agent.finalization_trial import trial_apply, format_trial_report, _TRIAL_TARGETS
+import my_novel_agent.permissions as _permissions_mod
+
+# 迁移后 config/permissions.json 仅作为包内资源存在（src/my_novel_agent/config/）
+_PACKAGE_DIR = Path(_permissions_mod.__file__).resolve().parent
 
 
 def _simulate_write_file_for_member(
@@ -99,7 +103,7 @@ class WriterTrialTriggerTests(unittest.TestCase):
         )
         # Load real permissions config
         proj_root = Path(__file__).resolve().parents[1]
-        self.perms = load_permissions(proj_root)
+        self.perms = load_permissions(proj_root, package_dir=_PACKAGE_DIR)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

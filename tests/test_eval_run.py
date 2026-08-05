@@ -50,6 +50,7 @@ class TestRunCase(unittest.TestCase):
         from my_novel_agent.eval.trace import TraceSession
         return TraceSession(session_id="202606201200-abcd", model="test-model")
 
+    @patch("builtins.input", return_value="y")
     @patch("my_novel_agent.eval.run.Neo4jIsolation")
     @patch("my_novel_agent.eval.run.WorktreeIsolation")
     @patch("my_novel_agent.eval.run.run_subject")
@@ -59,7 +60,7 @@ class TestRunCase(unittest.TestCase):
     @patch("my_novel_agent.eval.run.ArtifactScorer")
     @patch("my_novel_agent.eval.run.MetricDeltaScorer")
     @patch("my_novel_agent.eval.run.judge_run")
-    def test_run_case_full_flow(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j):
+    def test_run_case_full_flow(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j, mock_input):
         mock_wt_inst = MagicMock(); mock_wt_inst.setup.return_value = Path("/fake/worktree"); mock_wt.return_value = mock_wt_inst
         mock_n4j_inst = MagicMock(); mock_n4j_inst.setup.return_value = {"NEO4J_URI": "bolt://localhost:1", "NEO4J_PASSWORD": "x"}; mock_n4j.return_value = mock_n4j_inst
         mock_run_subject.return_value = "202606201200-abcd"
@@ -112,6 +113,7 @@ class TestRunCase(unittest.TestCase):
             mock_wt_inst.teardown.assert_called_once()
             mock_n4j_inst.teardown.assert_called_once()
 
+    @patch("builtins.input", return_value="y")
     @patch("my_novel_agent.eval.run.Neo4jIsolation")
     @patch("my_novel_agent.eval.run.WorktreeIsolation")
     @patch("my_novel_agent.eval.run.run_subject")
@@ -121,7 +123,7 @@ class TestRunCase(unittest.TestCase):
     @patch("my_novel_agent.eval.run.ArtifactScorer")
     @patch("my_novel_agent.eval.run.MetricDeltaScorer")
     @patch("my_novel_agent.eval.run.judge_run")
-    def test_run_case_artifact_incomplete_skips_metric(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j):
+    def test_run_case_artifact_incomplete_skips_metric(self, mock_judge, mock_metric, mock_art, mock_render_by_agent, mock_render, mock_parse, mock_run_subject, mock_wt, mock_n4j, mock_input):
         mock_wt_inst = MagicMock(); mock_wt_inst.setup.return_value = Path("/fake/wt"); mock_wt.return_value = mock_wt_inst
         mock_n4j_inst = MagicMock(); mock_n4j_inst.setup.return_value = {}; mock_n4j.return_value = mock_n4j_inst
         mock_run_subject.return_value = "s"

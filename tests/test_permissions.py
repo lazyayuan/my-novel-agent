@@ -19,6 +19,10 @@ from my_novel_agent.permissions import (
     load_permissions,
     _effective_rules,
 )
+import my_novel_agent.permissions as _permissions_mod
+
+# 迁移后 config/permissions.json 仅作为包内资源存在（src/my_novel_agent/config/）
+_PACKAGE_DIR = Path(_permissions_mod.__file__).resolve().parent
 
 
 class PathMatchTests(unittest.TestCase):
@@ -256,7 +260,7 @@ class DescribePermissionsTests(unittest.TestCase):
 class RepoConfigTests(unittest.TestCase):
     def test_repo_config_loads_and_has_expected_rules(self):
         repo_root = Path(__file__).resolve().parents[1]
-        cfg = load_permissions(repo_root)
+        cfg = load_permissions(repo_root, package_dir=_PACKAGE_DIR)
 
         read_allow_patterns = [r.pattern for r in cfg.global_rules.read_allow]
         self.assertIn("planning/outlines/chapters/*.md", read_allow_patterns)
@@ -279,7 +283,7 @@ class RepoConfigTests(unittest.TestCase):
 
         # write_allow 角色迁移自 write_roots
         self.assertEqual(
-            [r.pattern for r in cfg.roles["plan_agent"].write_allow], ["planning/outlines/chapters/"]
+            [r.pattern for r in cfg.roles["plan_agent"].write_allow], ["planning/outlines/"]
         )
         self.assertEqual(
             [r.pattern for r in cfg.roles["writer_agent"].write_allow],

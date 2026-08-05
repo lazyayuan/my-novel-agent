@@ -11,7 +11,7 @@ from pathlib import Path
 
 def _load_todo_manager_class():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
+    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
     module = ast.parse(source, filename="s_full.py")
     for node in module.body:
         if isinstance(node, ast.ClassDef) and node.name == "TodoManager":

@@ -49,7 +49,7 @@ python -m unittest tests.test_trial_integration -v
 python -m unittest tests.test_loop_runtime -v
 ```
 
-Neo4j live smoke（需 `RUN_LIVE_SMOKE=1`）：
+Neo4j live smoke / 交互 live 测试（如 `test_thinking_summary`，需 `RUN_LIVE_SMOKE=1`）：
 
 ```powershell
 $env:RUN_LIVE_SMOKE='1'; python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v

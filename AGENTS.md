@@ -206,7 +206,7 @@ python s_full.py
 - 改 lead 工具白名单、固定队友策略或 graph-explorer 暴露边界：
   - `python -m unittest tests.test_teammate_policy -v`
   - `python -m unittest tests.test_lead_tool_wiring -v`
-- 仅在明确需要时跑 Neo4j live smoke：
+- 仅在明确需要时跑 Neo4j live smoke / 交互 live 测试（如 `test_thinking_summary`）：
 ```powershell
 $env:RUN_LIVE_SMOKE='1'
 python -m unittest tests.test_novel_graph.Neo4jLiveSmokeTests -v

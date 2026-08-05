@@ -6,7 +6,7 @@ from pathlib import Path
 
 def _load_progress_symbols():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
+    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
     module = ast.parse(source, filename="s_full.py")
     wanted = []
     for node in module.body:
@@ -288,7 +288,7 @@ class RenderTodoProgressTests(unittest.TestCase):
     @staticmethod
     def _load():
         root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
         module = ast.parse(source, filename="s_full.py")
         for node in module.body:
             if isinstance(node, ast.FunctionDef) and node.name == "_render_todo_progress":
@@ -336,7 +336,7 @@ class ToolProgressSnapshotTests(unittest.TestCase):
     @staticmethod
     def _load():
         root = Path(__file__).resolve().parents[1]
-        source = (root / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
         module = ast.parse(source, filename="s_full.py")
         funcs = []
         for node in module.body:

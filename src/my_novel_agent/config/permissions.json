@@ -28,8 +28,7 @@
       "write_deny": []
     },
     "plan_agent": {
-      "write_allow": [{"pattern": "planning/outlines/"},
-                      {"pattern": "test_edit_file.md"}]
+      "write_allow": [{"pattern": "planning/outlines/"}]
     },
     "writer_agent": {
       "write_allow": [

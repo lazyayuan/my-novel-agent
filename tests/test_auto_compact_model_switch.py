@@ -36,7 +36,7 @@ class _FakeClient:
 
 def _load_auto_compact(globals_dict: dict):
     root = Path(__file__).resolve().parents[1]
-    source = (root / "s_full.py").read_text(encoding="utf-8")
+    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
     module = ast.parse(source, filename="s_full.py")
     node = next(item for item in module.body if isinstance(item, ast.FunctionDef) and item.name == "auto_compact")
     fragment = ast.Module(body=[node], type_ignores=[])

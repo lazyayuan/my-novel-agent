@@ -15,7 +15,7 @@ class TestMessageBusMsgId(unittest.TestCase):
         from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
-        with patch("s_full.INBOX_DIR", tmp):
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
             result = bus.send("lead", "writer_agent", "hello")
         self.assertIn("[msg_id=", result)
         self.assertTrue(result.startswith("Sent message to writer_agent"))
@@ -24,7 +24,7 @@ class TestMessageBusMsgId(unittest.TestCase):
         from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
-        with patch("s_full.INBOX_DIR", tmp):
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
             bus.send("lead", "writer_agent", "hello")
         lines = (tmp / "writer_agent.jsonl").read_text().strip().splitlines()
         msg = json.loads(lines[-1])
@@ -39,7 +39,7 @@ class TestMessageBusReplyTo(unittest.TestCase):
         from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
-        with patch("s_full.INBOX_DIR", tmp):
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
             # 模拟 writer_agent 发送 blocking 消息
             result = bus.send("writer_agent", "graph_agent", "查询角色关系")
             msg_id = result.split("[msg_id=")[-1].rstrip("]")
@@ -66,13 +66,13 @@ class TestMessageBusSendBlocking(unittest.TestCase):
         results = {}
 
         def sender():
-            with patch("s_full.INBOX_DIR", tmp):
+            with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
                 reply = bus.send_blocking("writer", "graph", "查询", timeout=5)
                 results["reply"] = reply
 
         def replier():
             time.sleep(0.2)  # 等 sender 先发
-            with patch("s_full.INBOX_DIR", tmp):
+            with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
                 # 读取 writer 发的消息获取 msg_id
                 inbox = bus.peek_inbox("graph")
                 if inbox:
@@ -92,7 +92,7 @@ class TestMessageBusSendBlocking(unittest.TestCase):
         from my_novel_agent.s_full import MessageBus
         bus = MessageBus()
         tmp = Path(tempfile.mkdtemp())
-        with patch("s_full.INBOX_DIR", tmp):
+        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
             reply = bus.send_blocking("writer", "graph", "查询", timeout=0.5)
         self.assertIn("error", reply)
         self.assertIn("Timeout", reply["error"])
@@ -255,7 +255,7 @@ class TestTaskGuard(unittest.TestCase):
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
         self._make_task(tmp, 2, "查图谱", "pending", owner="writer_agent")
         self._make_task(tmp, 3, "别的任务", "in_progress", owner="plan_agent")
-        with patch("s_full.TASKS_DIR", tmp):
+        with patch("my_novel_agent.s_full.TASKS_DIR", tmp):
             result = mgr.find_in_progress_by_owner("writer_agent")
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["id"], 1)
@@ -265,7 +265,7 @@ class TestTaskGuard(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "pending", owner="writer_agent")
-        with patch("s_full.TASKS_DIR", tmp):
+        with patch("my_novel_agent.s_full.TASKS_DIR", tmp):
             result = mgr.find_in_progress_by_owner("writer_agent")
         self.assertEqual(len(result), 0)
 
@@ -274,7 +274,7 @@ class TestTaskGuard(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="plan_agent")
-        with patch("s_full.TASKS_DIR", tmp):
+        with patch("my_novel_agent.s_full.TASKS_DIR", tmp):
             result = mgr.find_in_progress_by_owner("writer_agent")
         self.assertEqual(len(result), 0)
 
@@ -284,7 +284,7 @@ class TestTaskGuard(unittest.TestCase):
         mgr = TaskManager()
         self._make_task(tmp, 1, "写大纲", "in_progress", owner="writer_agent")
         (tmp / "task_2.json").write_text("", encoding="utf-8")
-        with patch("s_full.TASKS_DIR", tmp):
+        with patch("my_novel_agent.s_full.TASKS_DIR", tmp):
             result = mgr.find_in_progress_by_owner("writer_agent")
         self.assertEqual(1, len(result))
         self.assertEqual(1, result[0]["id"])

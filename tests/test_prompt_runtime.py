@@ -8,6 +8,10 @@ from my_novel_agent.prompt_runtime import PromptRuntime
 from my_novel_agent.prompt_runtime import PromptRuntimeError
 from my_novel_agent.permissions import load_permissions
 from my_novel_agent.teammate_policy import lead_tool_names
+import my_novel_agent.prompt_runtime as _prompt_runtime_mod
+
+# 迁移后 prompts 仅作为包内资源存在（src/my_novel_agent/prompts/）
+_PACKAGE_PROMPTS_DIR = Path(_prompt_runtime_mod.__file__).resolve().parent / "prompts"
 
 
 class PromptRuntimeTests(unittest.TestCase):
@@ -492,7 +496,7 @@ Return JSON only.
         runtime = PromptRuntime(
             workdir=repo_root,
             model="test-model",
-            prompts_dir=repo_root / "prompts",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
             tools_provider=lambda ctx: [
                 {"name": "graph_read_cypher", "description": "Read-only cypher.", "input_schema": {"properties": {}}},
                 {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
@@ -518,7 +522,7 @@ Return JSON only.
         runtime = PromptRuntime(
             workdir=repo_root,
             model="test-model",
-            prompts_dir=repo_root / "prompts",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
             tools_provider=lambda ctx: [
                 {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
                 {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
@@ -544,11 +548,11 @@ Return JSON only.
 
     def test_repository_update_sections_define_finalization_extraction_guidance(self):
         repo_root = Path(__file__).resolve().parents[1]
-        sections_dir = repo_root / "prompts" / "sections"
+        sections_dir = _PACKAGE_PROMPTS_DIR / "sections"
         runtime = PromptRuntime(
             workdir=repo_root,
             model="test-model",
-            prompts_dir=repo_root / "prompts",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
             tools_provider=lambda ctx: [
                 {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
                 {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
@@ -610,7 +614,7 @@ Return JSON only.
         runtime = PromptRuntime(
             workdir=repo_root,
             model="test-model",
-            prompts_dir=repo_root / "prompts",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
             tools_provider=lambda ctx: [{"name": "task", "description": "delegate", "input_schema": {"properties": {}}}],
             skills_provider=lambda: [],
         )

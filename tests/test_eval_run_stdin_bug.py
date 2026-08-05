@@ -231,9 +231,9 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
         traces_root = Path(__file__).resolve().parent.parent / ".traces_for_test"
         traces_root.mkdir(parents=True, exist_ok=True)
         # mock _wait_for_completion 立刻返回 True（完成），避免真等 3 分钟
-        with mock.patch("eval_run.subprocess.Popen", side_effect=patched_popen), \
-             mock.patch("eval_run._wait_for_completion", return_value=True) as mock_wait, \
-             mock.patch("eval_run._latest_session_id", return_value="test-sess"):
+        with mock.patch("my_novel_agent.eval.run.subprocess.Popen", side_effect=patched_popen), \
+             mock.patch("my_novel_agent.eval.run._wait_for_completion", return_value=True) as mock_wait, \
+             mock.patch("my_novel_agent.eval.run._latest_session_id", return_value="test-sess"):
             import my_novel_agent.eval.run as eval_run
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent
@@ -285,9 +285,9 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
 
         traces_root = Path(__file__).resolve().parent.parent / ".traces_for_test"
         traces_root.mkdir(parents=True, exist_ok=True)
-        with mock.patch("eval_run.subprocess.Popen", side_effect=patched_popen), \
-             mock.patch("eval_run._wait_for_completion", return_value=True), \
-             mock.patch("eval_run._latest_session_id", return_value="test-sess"):
+        with mock.patch("my_novel_agent.eval.run.subprocess.Popen", side_effect=patched_popen), \
+             mock.patch("my_novel_agent.eval.run._wait_for_completion", return_value=True), \
+             mock.patch("my_novel_agent.eval.run._latest_session_id", return_value="test-sess"):
             import my_novel_agent.eval.run as eval_run
             from pathlib import Path as _P
             worktree = _P(__file__).resolve().parent.parent

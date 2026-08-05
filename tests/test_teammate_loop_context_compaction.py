@@ -6,6 +6,7 @@ monkeypatch 实例依赖；直接同步调用 tm._loop。fixed teammate 的 idle
 phase 不会超时退出，通过 inbox 的 shutdown_request 收尾。
 fake 响应为骨架契约形态（属性对象 + dict 化 content 块 + dict 化 usage）。
 """
+import threading
 import types
 import unittest
 from unittest import mock
@@ -48,11 +49,15 @@ class _FakeBus:
     def __init__(self, inbox_sequences):
         self._inbox_sequences = list(inbox_sequences)
         self.sent = []
+        self._wake_events = {}
 
     def read_inbox(self, name):
         if self._inbox_sequences:
             return self._inbox_sequences.pop(0)
         return []
+
+    def get_wake_event(self, name):
+        return self._wake_events.setdefault(name, threading.Event())
 
     def send(self, sender, to, content, msg_type="message", extra=None, msg_id=None):
         self.sent.append({"from": sender, "to": to, "content": content, "type": msg_type})

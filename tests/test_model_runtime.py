@@ -104,7 +104,6 @@ class ModelRuntimeTests(unittest.TestCase):
                     "default": 60000,
                     "Explore": 30000,
                     "general-purpose": 45000,
-                    "graph_explorer": 25000,
                 },
             }
         )
@@ -113,7 +112,8 @@ class ModelRuntimeTests(unittest.TestCase):
 
         self.assertEqual(30000, runtime.subagent_token_budget("Explore"))
         self.assertEqual(45000, runtime.subagent_token_budget("general-purpose"))
-        self.assertEqual(25000, runtime.subagent_token_budget("graph_explorer"))
+        # graph_explorer 无专属预算，回退 default（与 _subagent_profile 回退 Explore 语义一致）
+        self.assertEqual(60000, runtime.subagent_token_budget("graph_explorer"))
         self.assertEqual(60000, runtime.subagent_token_budget("unknown"))
 
     def test_omitted_subagent_token_budgets_returns_none(self):

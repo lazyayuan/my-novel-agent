@@ -10,7 +10,7 @@
 用法（需 .env 配置好 API key）：
     python -m unittest tests.test_thinking_summary -v
 
-设 SKIP_LIVE=1 跳过真实 API 调用（仅跑离线断言）。
+默认跳过真实 API 调用（交互测试）；设 RUN_LIVE_SMOKE=1 时运行。
 """
 
 import json
@@ -25,7 +25,7 @@ try:
 except ImportError:
     pass
 
-SKIP_LIVE = os.getenv("SKIP_LIVE", "0") == "1"
+RUN_LIVE_SMOKE = os.getenv("RUN_LIVE_SMOKE", "0") == "1"
 
 # ── 提示词模板 ──────────────────────────────────────────────────────────────
 
@@ -178,7 +178,7 @@ def _make_api_call(system: str, label: str) -> dict:
     return result
 
 
-@unittest.skipIf(SKIP_LIVE, "SKIP_LIVE=1, 跳过真实 API 调用")
+@unittest.skipUnless(RUN_LIVE_SMOKE, "Set RUN_LIVE_SMOKE=1 运行真实 API 交互测试")
 class TestThinkingSummary(unittest.TestCase):
     """验证提示词引导思考摘要的可行性。"""
 
@@ -226,7 +226,7 @@ class TestThinkingSummary(unittest.TestCase):
         )
 
 
-@unittest.skipIf(SKIP_LIVE, "SKIP_LIVE=1, 跳过真实 API 调用")
+@unittest.skipUnless(RUN_LIVE_SMOKE, "Set RUN_LIVE_SMOKE=1 运行真实 API 交互测试")
 class TestThinkingSummaryComparison(unittest.TestCase):
     """对比基线 vs 摘要提示词的输出差异。"""
 

@@ -16,8 +16,10 @@ class TestTraceLoggerInit(unittest.TestCase):
     def test_disabled_by_default(self):
         """默认禁用"""
         with tempfile.TemporaryDirectory() as tmpdir:
-            logger = TraceLogger(log_dir=tmpdir)
-            self.assertFalse(logger.enabled)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NOVEL_AGENT_TRACE", None)
+                logger = TraceLogger(log_dir=tmpdir)
+                self.assertFalse(logger.enabled)
 
     def test_enabled_via_parameter(self):
         """通过参数启用"""
