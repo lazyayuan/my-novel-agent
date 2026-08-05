@@ -18,7 +18,7 @@
 
 **可观测 + 评测** — 双层观测体系（结构化日志 + 请求级 Trace），结合 Trace 驱动的自动化评测框架，从产物正确性、运行指标和 LLM Judge 多维度评估 Agent 能力。
 
-**可选长期记忆** — 集成 OpenViking，支持跨会话的语义记忆存储、检索与上下文注入。
+**文件记忆系统** — 零依赖的内置记忆系统，每条记忆独立 Markdown 文件，模型驱动的自动提取与召回，支持跨会话的长期记忆持久化。
 
 ## 快速开始
 
@@ -26,9 +26,6 @@
 
 ```bash
 pip install my-novel-agent
-
-# 带记忆功能（可选）
-pip install my-novel-agent[memory]
 ```
 
 创建项目目录并配置：
@@ -45,15 +42,13 @@ ANTHROPIC_BASE_URL=https://api.anthropic.com
 NEO4J_URI=bolt://localhost:7687
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=your_password
-
-# 记忆功能（可选，需要先配置 OpenViking）
-# OPENVIKING_PATH=./openviking-data
-# OPENVIKING_ENABLED=true
 EOF
 
 # 启动
 novel-agent
 ```
+
+记忆功能开箱即用（基于文件系统，零额外依赖）。
 
 如果需要图谱功能，先启动 Neo4j：
 
@@ -70,52 +65,6 @@ docker run -d --name neo4j \
 /setup              # 从 API 获取模型列表并选择
 /novel new 我的小说  # 初始化小说工作区
 ```
-
-#### 启用记忆功能（可选）
-
-记忆功能基于 [OpenViking](https://github.com/volcengine/OpenViking) 实现，提供跨会话的长期语义记忆。安装时使用 `pip install my-novel-agent[memory]` 会自动安装 OpenViking。
-
-**1. 配置模型**
-
-OpenViking 需要 VLM 和 Embedding 模型。首次配置推荐使用向导：
-
-```bash
-openviking-server init
-openviking-server doctor
-```
-
-或手动创建 `~/.openviking/ov.conf`：
-
-```json
-{
-  "embedding": {
-    "dense": {
-      "api_base": "<embedding-api-endpoint>",
-      "api_key": "<your-api-key>",
-      "provider": "<provider-type>",
-      "dimension": 1024,
-      "model": "<model-name>"
-    }
-  },
-  "vlm": {
-    "api_base": "<vlm-api-endpoint>",
-    "api_key": "<your-api-key>",
-    "provider": "<provider-type>",
-    "model": "<model-name>"
-  }
-}
-```
-
-支持的模型服务：火山引擎（推荐，成本低）、OpenAI、其他兼容 OpenAI API 格式的服务。详见 [OpenViking 配置指南](https://github.com/volcengine/OpenViking/blob/main/docs/guides/01-configuration.md)。
-
-**2. 在 .env 中启用**
-
-```bash
-OPENVIKING_PATH=./openviking-data
-OPENVIKING_ENABLED=true
-```
-
-`OPENVIKING_PATH` 是记忆数据存储目录，不存在会自动创建。
 
 ### 方式二：克隆源码运行
 
@@ -163,25 +112,43 @@ novel-agent
 | `NEO4J_URI` | 否 | Neo4j 连接地址（图谱功能需要） |
 | `NEO4J_USERNAME` | 否 | Neo4j 用户名 |
 | `NEO4J_PASSWORD` | 否 | Neo4j 密码 |
-| `OPENVIKING_PATH` | 否 | OpenViking 数据目录（记忆功能需要） |
-| `OPENVIKING_ENABLED` | 否 | 记忆功能开关（默认开启） |
+| `NOVEL_AGENT_LOG` | 否 | 运行日志目录（默认 `.logs/`） |
+| `NOVEL_AGENT_LOG_MAX_CHARS` | 否 | 单条日志最大字符数 |
+| `NOVEL_AGENT_TRACE` | 否 | 请求级 Trace 开关（设 `1` 启用） |
 
 ## REPL 命令
 
 | 命令 | 说明 |
 |------|------|
+| `/` | 显示所有可用命令 |
 | `/setup` | 从 API 获取可用模型列表并选择 |
+| `/model` | 查看当前模型和可用模型 |
+| `/model use <id>` | 切换到指定模型 |
 | `/novel new [name] [--pid id]` | 创建新小说（可指定 project_id） |
 | `/novel status` | 查看当前小说状态 |
 | `/novel list` | 列出已归档的小说 |
+| `/novel restore <id>` | 恢复已归档的小说 |
 | `/session current` | 当前会话信息 |
 | `/session list` | 列出所有会话 |
+| `/session show <id>` | 查看会话详情 |
+| `/session new` | 创建新会话 |
 | `/session switch <id>` | 切换会话 |
 | `/memory status` | 记忆功能状态 |
+| `/memory commit` | 手动触发记忆提取 |
 | `/memory on` / `/memory off` | 开关记忆 |
 | `/compact` | 手动压缩上下文 |
 | `/tasks` | 查看任务板 |
+| `/team` | 查看队友状态 |
+| `/inbox` | 查看收件箱 |
 | `/questions` | 查看待回答问题 |
+| `/answer <text>` | 回答待处理问题 |
+| `/msg <text>` | Agent 执行期间发送消息 |
+| `/checkpoint create [name]` | 创建检查点 |
+| `/checkpoint list` | 列出检查点 |
+| `/checkpoint restore <id>` | 恢复检查点 |
+| `/finalize_apply` | 应用已审阅的章节终稿 |
+| `/focus <agent>` | 切换 REPL 视角到指定 agent |
+| `/mcp status` | MCP 服务器和工具加载状态 |
 
 ## 代码结构
 
@@ -196,7 +163,8 @@ src/my_novel_agent/
 │   ├── novel_outlines.py      # 大纲路径规范化、ID 校验（CH-###/VOL-###）
 │   ├── character_cards.py     # 角色卡 CRUD，审阅式更新（old/new 局部替换）
 │   ├── story_time.py          # 小说内时间运算（日期偏移/比较/算术）
-│   └── chapter_finalization.py # 章节终稿闸门（引用校验 → 分域草案 → 按序落盘）
+│   ├── chapter_finalization.py # 章节终稿闸门（引用校验 → 分域草案 → 按序落盘）
+│   └── file_memory.py         # 文件记忆系统（提取/召回/删除，每条记忆一个 .md 文件）
 │
 ├── 运行时
 │   ├── model_runtime.py       # 模型注册表、context window 追踪、API 模型发现
@@ -207,7 +175,11 @@ src/my_novel_agent/
 │   ├── permissions.py         # 统一权限模型（读/写 allow/deny，global + 角色级）
 │   ├── novel_workspace.py     # 小说工作区管理（创建、归档、恢复）
 │   ├── checkpoint_manager.py  # 检查点管理（状态快照与回滚）
-│   └── openviking_memory.py   # OpenViking 长期记忆集成（可选）
+│   ├── memory_runtime.py      # 记忆运行时（Protocol + 工厂，自动选择文件/向量实现）
+│   ├── agent_loop.py          # Agent 循环抽象（单 agent 的 run/idle/work 状态机）
+│   ├── loop_runtime.py        # 循环运行时解析
+│   ├── task_messaging.py      # 任务板 + 消息总线（Agent 间通信）
+│   └── tool_runners.py        # 工具执行器
 │
 ├── 工具层
 │   ├── edit_tool.py           # 模型容错的文件编辑（模糊匹配、自动修正）
@@ -225,7 +197,8 @@ src/my_novel_agent/
 │   ├── finalization_trial.py  # 试落盘（隔离临时区 + file_diff 报告）
 │   ├── finalization_viewer.html    # 浏览器审阅 UI（逐条 apply/skip）
 │   ├── trace_viewer.html      # Trace 可视化（缓存命中率分析）
-│   └── log_viewer.html        # 日志可视化
+│   ├── log_viewer.html        # 日志可视化
+│   └── compact_test_viewer.html    # 压缩测试查看器
 │
 ├── REPL
 │   ├── repl_commands.py       # 斜杠命令定义
@@ -235,14 +208,20 @@ src/my_novel_agent/
 │   └── permissions.json       # 角色权限配置
 │
 ├── prompts/                   # Markdown prompt 模板
-│   ├── agents/                # 各 Agent 系统提示词（lead/plan/writer/graph）
-│   └── sections/              # 可复用提示词片段（职责、工具规则、协作边界）
+│   ├── agents/                # 各 Agent 系统提示词（lead/plan/writer/graph/subagent）
+│   ├── sections/              # 可复用提示词片段（职责、工具规则、协作边界）
+│   └── novel/                 # 小说专用 prompt（角色卡模板等）
+│
+├── mcp_server/                # MCP 服务器
+│   └── novel_hotspots_server.py  # 热点数据抓取（起点/番茄新书榜）
 │
 └── eval/                      # 评测框架
-    ├── run.py                 # 评测任务执行器
-    ├── judge.py               # LLM Judge 评分
-    ├── scorers.py             # 多维度评分器
-    └── trace.py               # Trace 解析与分析
+    ├── run.py                 # 评测编排（隔离 → 跑 s_full → 收 trace → 评分 → Judge）
+    ├── judge.py               # LLM Judge 评分（rubric + transcript 打分）
+    ├── scorers.py             # 确定性评分（ArtifactScorer / MetricDeltaScorer）
+    ├── trace.py               # Trace 解析与指标聚合
+    ├── isolation.py           # worktree + Neo4j 隔离（确保每次评测独立）
+    └── baseline_capture.py    # 基线捕获与对比
 ```
 
 **运行时产物目录**（小说工作区下，不提交 git）：
@@ -251,6 +230,7 @@ src/my_novel_agent/
 |------|------|
 | `.novels/` | 小说状态（current.json + 归档） |
 | `.sessions/` | 会话持久化（对话历史 + 元数据） |
+| `.checkpoints/` | 检查点快照（状态回滚） |
 | `.tasks/` | 任务板（Agent 协作的任务状态） |
 | `.team/` | 固定队友状态 + 收件箱 |
 | `.logs/` | JSONL 结构化日志 |
@@ -273,8 +253,40 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
 # 安装开发依赖
 pip install -e ".[memory]"
+```
 
-# 运行测试
+### 测试
+
+按模块运行测试：
+
+```bash
+python -m unittest tests.test_novel_ledgers -v
+python -m unittest tests.test_novel_outlines -v
+python -m unittest tests.test_novel_graph -v
+python -m unittest tests.test_story_time -v
+python -m unittest tests.test_character_cards -v
+python -m unittest tests.test_chapter_finalization -v
+python -m unittest tests.test_file_memory -v
+python -m unittest tests.test_memory_runtime -v
+python -m unittest tests.test_context_compaction -v
+python -m unittest tests.test_prompt_runtime -v
+python -m unittest tests.test_hook_runtime -v
+python -m unittest tests.test_runtime_logging -v
+python -m unittest tests.test_trace_logging -v
+python -m unittest tests.test_teammate_policy -v
+python -m unittest tests.test_lead_tool_wiring -v
+python -m unittest tests.test_permissions -v
+python -m unittest tests.test_graph_dryrun -v
+python -m unittest tests.test_message_bus -v
+python -m unittest tests.test_loop_runtime -v
+python -m unittest tests.test_checkpoint_manager -v
+python -m unittest tests.test_finalization_http_proxy -v
+python -m unittest tests.test_finalization_trial -v
+```
+
+或全量运行：
+
+```bash
 python -m unittest discover tests -v
 ```
 
