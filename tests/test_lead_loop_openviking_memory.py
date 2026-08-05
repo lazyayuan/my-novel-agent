@@ -60,7 +60,7 @@ class _FakeMemoryRuntime:
         self.prepare_calls = []
         self.used_calls = []
 
-    def prepare_turn(self, query: str):
+    def prepare_turn(self, query: str, agent: str = "lead"):
         self.prepare_calls.append(query)
         return dict(self.result)
 
@@ -134,8 +134,8 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
             s_full.agent_loop(messages, turn_query)
         return messages
 
-    def test_memory_block_appended_to_system_of_every_round(self):
-        """非空 memory_block → 本轮每一轮 stream 的 system 尾部都带记忆块。"""
+    def test_memory_block_injected_into_messages_tail(self):
+        """非空 memory_block → 以 user 消息注入 messages 尾部，不写 system。"""
         memory_block = "<openviking_memory>\n1. uri=viking://user/memories/x\n</openviking_memory>"
         self.memory_runtime = _FakeMemoryRuntime({
             "ok": True,
@@ -154,12 +154,14 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
         self.assertEqual(["回忆一下主角的旧秘密"], self.memory_runtime.prepare_calls)
         self.assertEqual([["viking://user/memories/x"]], self.memory_runtime.used_calls)
         self.assertEqual(2, len(self.stream.calls))
-        expected_system = "lead system prompt\n\n" + memory_block
-        self.assertEqual(expected_system, self.stream.calls[0]["system"])
-        self.assertEqual(expected_system, self.stream.calls[1]["system"])
+        # system 不含记忆块；记忆块拼进尾部 user 消息
+        self.assertEqual("lead system prompt", self.stream.calls[0]["system"])
+        tail_content = self.stream.calls[0]["messages"][-1]["content"]
+        self.assertIn("回忆一下主角的旧秘密", tail_content)
+        self.assertIn(memory_block, tail_content)
 
-    def test_empty_memory_result_keeps_plain_system(self):
-        """prepare_turn 返回 ok=False → system 为纯 prompt，不注入记忆块。"""
+    def test_empty_memory_result_keeps_plain_messages(self):
+        """prepare_turn 返回 ok=False → messages 不注入记忆块。"""
         self.memory_runtime = _FakeMemoryRuntime({"ok": False, "memory_block": "", "used_contexts": []})
         self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
 
@@ -169,6 +171,36 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
         self.assertEqual([], self.memory_runtime.used_calls)
         self.assertEqual(1, len(self.stream.calls))
         self.assertEqual("lead system prompt", self.stream.calls[0]["system"])
+        # 无注入：messages 仍是原始单条
+        self.assertEqual("hello", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual(1, len(self.stream.calls[0]["messages"]))
+
+
+class ResolveTurnQueryTextTests(unittest.TestCase):
+    """_resolve_turn_query_text：记忆块拼进 user 消息后 query 解析仍取真实文本。"""
+
+    def test_prefers_explicit_turn_query(self):
+        messages = [{"role": "user", "content": "旧输入"}]
+        self.assertEqual("显式输入", s_full._resolve_turn_query_text(messages, "显式输入"))
+
+    def test_fallback_to_last_user_message(self):
+        messages = [{"role": "user", "content": "第一句"}, {"role": "assistant", "content": "回复"}]
+        self.assertEqual("第一句", s_full._resolve_turn_query_text(messages, ""))
+
+    def test_trims_injected_memory_block_from_tail(self):
+        # lead 注入把记忆块拼进尾部 user 消息：真实文本在 <novel_memory> 前
+        content = "回忆一下主角的秘密\n\n<novel_memory>\n过去记忆块\n</novel_memory>"
+        messages = [{"role": "user", "content": content}]
+        self.assertEqual("回忆一下主角的秘密", s_full._resolve_turn_query_text(messages, ""))
+
+    def test_skips_pure_memory_message(self):
+        # 若一条 user 消息本身就是记忆块（无真实文本），整条无效 → 继续往前找
+        messages = [
+            {"role": "user", "content": "真实问题"},
+            {"role": "assistant", "content": "回答"},
+            {"role": "user", "content": "<novel_memory>\n记忆块\n</novel_memory>"},
+        ]
+        self.assertEqual("真实问题", s_full._resolve_turn_query_text(messages, ""))
 
 
 if __name__ == "__main__":

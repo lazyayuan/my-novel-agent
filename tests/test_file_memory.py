@@ -755,5 +755,167 @@ class CursorCountTests(unittest.TestCase):
         self.assertEqual(2, self.runtime.count_new_messages(messages))
 
 
+class PerAgentSlotTests(unittest.TestCase):
+    """per-agent 槽位：游标/并发/排除集按 agent 隔离，lead 行为不变。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_cursors_isolated_per_agent(self):
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home)
+        messages = [
+            {"role": "user", "content": "任务消息"},
+            {"role": "assistant", "content": "回复"},
+        ]
+        runtime.reset_cursor(messages, agent="writer_agent")
+        # writer_agent 游标到尾部；lead 游标不受影响、仍按全量计数
+        self.assertEqual(2, runtime._slot("writer_agent")["cursor"])
+        self.assertEqual(0, runtime._cursor)
+        self.assertEqual(0, runtime.count_new_messages(messages, agent="writer_agent"))
+        self.assertEqual(2, runtime.count_new_messages(messages, agent="lead"))
+
+    def test_extraction_advances_only_own_slot(self):
+        # lead 触发推进 lead 槽位；teammate 槽位独立不受影响
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        messages = [{"role": "user", "content": "写章纲"}]
+        runtime.on_round_end(messages=messages)
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(1, runtime._cursor)
+        self.assertEqual(0, runtime._slot("plan_agent")["cursor"])
+
+    def test_teammate_requires_user_direct_to_trigger(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        # 只有 lead 任务消息：teammate 不触发提取
+        task_only = [{"role": "user", "content": "请写下一章"}]
+        result = runtime.on_round_end(messages=task_only, agent="writer_agent")
+        self.assertEqual({"ok": False, "skipped": "no_user_input"}, result)
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(0, len(runtime._model_call.calls))
+        self.assertEqual(0, runtime._slot("writer_agent")["cursor"])
+
+    def test_teammate_triggers_on_user_direct_message(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        with_user = [
+            {"role": "user", "content": "任务"},
+            {"role": "user", "content": "<user_direct_message>\n以后不要用第三人称\n</user_direct_message>"},
+        ]
+        result = runtime.on_round_end(messages=with_user, agent="writer_agent")
+        self.assertTrue(result["ok"])
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(1, len(runtime._model_call.calls))
+        self.assertEqual(len(with_user), runtime._slot("writer_agent")["cursor"])
+
+    def test_lead_still_triggers_without_user_direct(self):
+        # lead 槽位行为不变：游标后新消息即触发（无需 user_direct）
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        messages = [{"role": "user", "content": "普通任务"}]
+        result = runtime.on_round_end(messages=messages)
+        self.assertTrue(result["ok"])
+        runtime.wait_pending(timeout=5)
+        self.assertEqual(1, len(runtime._model_call.calls))
+
+    def test_note_compaction_per_agent(self):
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home)
+        runtime.note_compaction(agent="graph_agent")
+        self.assertFalse(runtime._slot("lead")["compacted"])
+        self.assertTrue(runtime._slot("graph_agent")["compacted"])
+
+
+class RecallExclusionTests(unittest.TestCase):
+    """召回排除集：已注入记忆不重复选择；会话切换清空。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+        self.runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home)
+        _write_memory_file(
+            self.runtime.memory_dir, "style.md",
+            name="文风", description="用户偏好", mtype="user", body="偏好内容",
+        )
+        _write_memory_file(
+            self.runtime.memory_dir, "goal.md",
+            name="目标", description="项目目标", mtype="project", body="目标内容",
+        )
+
+    def _recall_model(self):
+        return _ModelCall([json.dumps({"selected_memories": ["style.md"]})])
+
+    def test_second_recall_excludes_injected_file(self):
+        model = _ModelCall([
+            json.dumps({"selected_memories": ["style.md"]}),
+            json.dumps({"selected_memories": ["style.md"]}),
+        ])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        first = runtime.prepare_turn("文风", agent="writer_agent")
+        self.assertEqual(["style.md"], first["used_contexts"])
+        # 排除集记录已注入；模型若仍返回 style.md，选择层过滤掉
+        second = runtime.prepare_turn("文风", agent="writer_agent")
+        self.assertEqual([], second["used_contexts"])
+        # 第二次调用明确告知模型排除集
+        prompt_text = model.calls[1]["messages"][-1]["content"]
+        self.assertIn("style.md", prompt_text)
+
+    def test_exclusion_isolated_per_agent(self):
+        model = _ModelCall([
+            json.dumps({"selected_memories": ["style.md"]}),
+            json.dumps({"selected_memories": ["style.md"]}),
+        ])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        runtime.prepare_turn("文风", agent="writer_agent")
+        # plan_agent 排除集独立：仍可注入
+        other = runtime.prepare_turn("文风", agent="plan_agent")
+        self.assertEqual(["style.md"], other["used_contexts"])
+
+    def test_reset_cursor_clears_exclusion_set(self):
+        model = _ModelCall([
+            json.dumps({"selected_memories": ["style.md"]}),
+            json.dumps({"selected_memories": ["style.md"]}),
+        ])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+        runtime.prepare_turn("文风", agent="writer_agent")
+        runtime.reset_cursor([], agent="writer_agent")
+        again = runtime.prepare_turn("文风", agent="writer_agent")
+        self.assertEqual(["style.md"], again["used_contexts"])
+
+
+class ExtractionInstructionRuleTests(unittest.TestCase):
+    """提取指令：<novel_memory> 记忆块不提取。"""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.workdir = self.home / "work"
+        self.workdir.mkdir()
+
+    def test_instruction_excludes_novel_memory_blocks(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [
+            {"role": "user", "content": "偏好消息"},
+            {"role": "user", "content": "<user_direct_message>\n纠正\n</user_direct_message>"},
+        ]
+        runtime.on_round_end(messages=transcript, agent="writer_agent")
+        runtime.wait_pending(timeout=5)
+        instruction = runtime._model_call.calls[0]["messages"][-1]["content"]
+        self.assertIn("<novel_memory>", instruction)
+        self.assertIn("不要", instruction)
+
+
 if __name__ == "__main__":
     unittest.main()

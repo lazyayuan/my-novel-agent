@@ -254,6 +254,9 @@ TRACE = None
 MEMORY_RUNTIME = None
 _LAST_LEAD_SYSTEM_PROMPT = ""
 _LAST_LEAD_TOOLS = []
+# 每 agent 捕获触发轮 system/tools，供 teammate 提取请求复用（缓存前缀同构）
+_LAST_TEAM_SYSTEM_PROMPTS: dict = {}
+_LAST_TEAM_TOOLS: dict = {}
 MCP_RUNTIME = None
 PROGRESS = None
 SESSION_STORE = None
@@ -3023,6 +3026,12 @@ class TeammateManager:
         else:
             messages = [{"role": "user", "content": prompt or f"You are {name}. Continue your assigned work."}]
             self._append_member_history(name, messages)
+        # 记忆游标初始化：teammate 启动/重启时置于历史末尾（历史消息视为已处理）
+        if MEMORY_RUNTIME is not None:
+            try:
+                MEMORY_RUNTIME.reset_cursor(messages, agent=name)
+            except Exception as exc:
+                log_event("memory_error", "memory", {"phase": "team_start_cursor", "agent": name, "error": str(exc)})
         tools = self.tools_for_agent(name)
         skip_work_once = start_in_idle
         round_index = 0
@@ -3080,6 +3089,15 @@ class TeammateManager:
                 self._append_member_history(name, new_msgs)
             persisted_cursor = len(current_messages)
 
+        def _notify_team_compaction():
+            """teammate history 被压缩原地改写时给该 agent 记忆游标置兜底标志。"""
+            if MEMORY_RUNTIME is None:
+                return
+            try:
+                MEMORY_RUNTIME.note_compaction(agent=name)
+            except Exception as exc:
+                log_event("memory_error", "memory", {"phase": "team_compaction", "agent": name, "error": str(exc)})
+
         def _model_call(*, model, system, messages, tools, max_tokens):
             """每轮：inbox 注入 / prompt 重建 / 压缩 / 观测 / trace + stream 调用 + 归一化。"""
             nonlocal round_index, auto_tier3_failures, auto_tier3_disabled
@@ -3091,6 +3109,7 @@ class TeammateManager:
                     "team",
                     {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
                 )
+            recall_parts = []
             for msg in inbox:
                 incoming_msg_id = msg.get("_msg_id")
                 if incoming_msg_id:
@@ -3101,6 +3120,11 @@ class TeammateManager:
                     seg_state["shutdown_request_id"] = msg.get("request_id")
                     raise LoopExit("shutdown_request")
                 messages.append({"role": "user", "content": format_inbox_message(msg)})
+                # 仅 lead 派发任务与用户直发消息参与记忆召回 query
+                if msg.get("from") in ("lead_agent", "user"):
+                    content = str(msg.get("content") or "").strip()
+                    if content:
+                        recall_parts.append(content)
             if inbox:
                 progress_emit_fn(
                     name,
@@ -3151,15 +3175,25 @@ class TeammateManager:
                             ),
                             auto_compact=auto_compact,
                             log_event=log_event,
+                            on_compacted=_notify_team_compaction,
                         ),
                         agent=name,
                         log_category="team",
                         round_log_ctx=round_log_ctx,
                     )
 
+                # 记忆召回注入：仅当本轮收到 lead/user 消息时，以消息文本为 query 召回
+                if recall_parts and MEMORY_RUNTIME is not None:
+                    recall_query = "\n".join(recall_parts)[:2000]
+                    mem_block = _prepare_turn_memory_block(MEMORY_RUNTIME, recall_query, agent=name)
+                    _inject_memory_to_messages(messages, mem_block)
+
                 # 模型请求（共享流水线）
                 trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
                 seg_state["trace_request_id"] = trace_request_id
+                # 捕获每 agent 注入前 system/tools 供提取复用（缓存前缀同构）
+                _LAST_TEAM_SYSTEM_PROMPTS[name] = sys_prompt
+                _LAST_TEAM_TOOLS[name] = tools
                 raw, _ = execute_model_round(
                     messages,
                     ModelRoundInfra(
@@ -3247,6 +3281,20 @@ class TeammateManager:
                 seg_state["used_todo"] = True
             return ToolResult(output=str(output), is_error=True if status == "error" else None)
 
+        def _team_memory_round_end(round_messages):
+            """teammate 记忆增量提取：仅用户直发消息触发；游标/并发在 runtime 内部处理。"""
+            if MEMORY_RUNTIME is None:
+                return
+            try:
+                MEMORY_RUNTIME.on_round_end(
+                    messages=round_messages,
+                    system=_LAST_TEAM_SYSTEM_PROMPTS.get(name, ""),
+                    tools=_LAST_TEAM_TOOLS.get(name),
+                    agent=name,
+                )
+            except Exception as exc:
+                log_event("memory_error", "memory", {"phase": "team_round_trigger", "agent": name, "error": str(exc)})
+
         def _on_round_end(round_messages):
             """轮末：trace 汇总 / todo 提醒 / 增量落盘 / idle 出口。"""
             nonlocal rounds_without_todo
@@ -3264,6 +3312,8 @@ class TeammateManager:
             if TODO.has_open_items(agent_name=name) and rounds_without_todo > 0 and rounds_without_todo % 5 == 0:
                 round_messages[-1]["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                 log_event("todo_reminder", "team", {**seg_state["round_log_ctx"], "rounds_without_todo": rounds_without_todo})
+            # 记忆增量提取（teammate 槽位；游标/并发在 runtime 内部处理）
+            _team_memory_round_end(round_messages)
             _persist_new_messages(round_messages)
             seg_state["round_tool_details"] = []
             seg_state["round_tool_total_ms"] = 0
@@ -3361,6 +3411,9 @@ class TeammateManager:
                             return
                         messages[:] = result.messages
                         _persist_new_messages(result.messages)
+                        # 记忆增量提取收尾：覆盖纯文本收尾轮（AgentLoop 仅在工具轮触发
+                        # on_messages_changed）；游标保护避免与 _on_round_end 重复
+                        _team_memory_round_end(result.messages)
                         if result.reason in ("end_turn", "idle"):
                             # -- 退出守卫：end_turn / idle 检查 --
                             guard_blocked = self._check_exit_guards(
@@ -4592,8 +4645,31 @@ def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
             continue
         content = message.get("content")
         if isinstance(content, str) and content.strip():
-            return content.strip()
+            # 注入记忆块拼在 user 消息尾部：取 <novel_memory> 标记前的真实文本作 query
+            marker = content.find("<novel_memory>")
+            if marker >= 0:
+                content = content[:marker]
+            if content.strip():
+                return content.strip()
     return ""
+
+
+def _inject_memory_to_messages(messages: list, memory_block: str) -> None:
+    """把记忆块以 user 消息注入 messages 尾部，保持 user/assistant 严格交替。
+
+    尾部是 user 消息则拼进该消息 content，否则新建一条 user 消息。
+    """
+    if not memory_block:
+        return
+    if messages and messages[-1].get("role") == "user":
+        tail = messages[-1]
+        content = tail.get("content")
+        if isinstance(content, str):
+            tail["content"] = content + "\n\n" + memory_block
+        else:
+            messages.append({"role": "user", "content": memory_block})
+    else:
+        messages.append({"role": "user", "content": memory_block})
 
 
 def _notify_memory_compaction() -> None:
@@ -4606,11 +4682,11 @@ def _notify_memory_compaction() -> None:
             pass
 
 
-def _prepare_turn_memory_block(memory_runtime, turn_query_text: str) -> str:
+def _prepare_turn_memory_block(memory_runtime, turn_query_text: str, agent: str = "lead") -> str:
     if memory_runtime is None or not turn_query_text:
         return ""
     try:
-        memory_result = memory_runtime.prepare_turn(turn_query_text)
+        memory_result = memory_runtime.prepare_turn(turn_query_text, agent=agent)
     except Exception as exc:
         memory_result = {"ok": False, "error": str(exc)}
     if memory_result.get("ok"):
@@ -4811,6 +4887,8 @@ def agent_loop(messages: list, turn_query: str = ""):
         "round_tool_total_ms": 0,
         "used_todo": False,
         "trace_request_id": "",
+        "memory_block": memory_block,
+        "memory_injected": False,
     }
 
     def _model_call(*, model, system, messages, tools, max_tokens):
@@ -4869,9 +4947,8 @@ def agent_loop(messages: list, turn_query: str = ""):
                 "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
             },
         )
-        if memory_block:
-            system_prompt = system_prompt + "\n\n" + memory_block
-        # 捕获最终 system（含 memory_block）与工具 schema：记忆提取请求需与
+        # 记忆已作为 user 消息注入 messages 尾部，system 不再含记忆块。
+        # 捕获最终 system（不含记忆）与工具 schema：记忆提取请求需与
         # 触发轮 lead 请求逐字节同构以共享 prompt cache
         _LAST_LEAD_SYSTEM_PROMPT = system_prompt
         lead_tool_schemas = lead_tools()
@@ -4909,6 +4986,11 @@ def agent_loop(messages: list, turn_query: str = ""):
             agent="lead",
             log_category="lead_loop",
         )
+
+        # 记忆以 user 消息注入 messages 尾部（压缩决策之后，保持交替）；每用户轮注入一次
+        if loop_state["memory_block"] and not loop_state["memory_injected"]:
+            _inject_memory_to_messages(messages, loop_state["memory_block"])
+            loop_state["memory_injected"] = True
 
         # 模型请求（共享流水线）
         trace_request_id = f"req_{uuid.uuid4().hex[:8]}"

@@ -47,8 +47,9 @@ EXTRACTION_INSTRUCTION_TEMPLATE = """[记忆提取指令]
    - project：小说项目的决策、方向或里程碑；相对日期必须换算为绝对日期（今天是 {today}）。
    - reference：外部系统或资源的指针。
 2. 禁止记录：图谱事实、账本内容、章节正文与大纲（这些以图谱和文件系统为权威），以及可从日志或会话历史恢复的临时状态。
-3. 对照已有记忆清单：同一主题已存在时，复用其 filename 更新该文件，不要新建重复文件。
-4. 没有值得记录的内容时输出 {{"memories": []}}。
+3. 对话中 <novel_memory> 与 </novel_memory> 标签内是已注入的上下文记忆块，只用于理解指代，不要将其内容提取为新记忆。
+4. 对照已有记忆清单：同一主题已存在时，复用其 filename 更新该文件，不要新建重复文件。
+5. 没有值得记录的内容时输出 {{"memories": []}}。
 
 已有记忆清单：
 {manifest}
@@ -124,15 +125,42 @@ class FileMemoryRuntime:
         self.last_error = ""
         self.last_search = {}
         self.last_commit = {}
-        self._worker: Optional[threading.Thread] = None
-        # 增量提取状态：长度游标（已处理消息数）+ 压缩兜底标志 + trailing 合并
-        self._cursor = 0
-        self._compacted = False
-        self._trailing_requested = False
         self._state_lock = threading.Lock()
-        self._turns_since_last_extraction = 0
-        # 会话替换代数：提取进行中发生替换时，作废其游标推进
-        self._generation = 0
+        # per-agent 增量提取状态：游标/压缩标志/trailing/worker/节流/代数/已注入排除集
+        self._slots: dict = {}
+        self._slot("lead")
+
+    def _slot(self, agent: str) -> dict:
+        """按 agent 槽位返回提取状态；不存在时创建（默认游标 0、空排除集）。"""
+        slot = self._slots.get(agent)
+        if slot is None:
+            slot = {
+                "cursor": 0,
+                "compacted": False,
+                "trailing_requested": False,
+                "worker": None,
+                "turns_since_last_extraction": 0,
+                "generation": 0,
+                "injected": set(),
+            }
+            self._slots[agent] = slot
+        return slot
+
+    @property
+    def _cursor(self) -> int:
+        return self._slot("lead")["cursor"]
+
+    @_cursor.setter
+    def _cursor(self, value: int) -> None:
+        self._slot("lead")["cursor"] = int(value)
+
+    @property
+    def _compacted(self) -> bool:
+        return self._slot("lead")["compacted"]
+
+    @_compacted.setter
+    def _compacted(self, value: bool) -> None:
+        self._slot("lead")["compacted"] = bool(value)
 
     # === Protocol 基础面 ===
 
@@ -158,7 +186,7 @@ class FileMemoryRuntime:
 
     # === 召回 ===
 
-    def prepare_turn(self, query: str) -> dict:
+    def prepare_turn(self, query: str, agent: str = "lead") -> dict:
         if not self.enabled:
             return {"ok": False, "skipped": "disabled"}
         try:
@@ -170,12 +198,16 @@ class FileMemoryRuntime:
             self.last_search = {"query": str(query or ""), "memory_count": 0, "injected_count": 0}
             return {"ok": True, "memory_block": "", "used_contexts": [], "result": {"memories": []}}
         known = {entry["file"] for entry in entries}
+        slot = self._slot(agent)
+        excluded = set(slot.get("injected", set()))
         try:
-            selected = self._select_memories(str(query or ""), entries, known)
+            selected = self._select_memories(str(query or ""), entries, known, excluded)
         except Exception as exc:
             self.last_error = str(exc)
             return {"ok": False, "error": str(exc)}
         used_entries = [entry for entry in entries if entry["file"] in selected]
+        # 注入后记入该 agent 槽位的排除集：同会话不重复注入同一记忆文件
+        slot["injected"].update(selected)
         memory_block = self._render_memory_block(used_entries)
         self.last_error = ""
         self.last_search = {
@@ -190,9 +222,10 @@ class FileMemoryRuntime:
             "result": {"memories": [dict(entry) for entry in used_entries]},
         }
 
-    def _select_memories(self, query: str, entries: list, known: set) -> list:
+    def _select_memories(self, query: str, entries: list, known: set, excluded: set = None) -> list:
         if self._model_call is None:
             return []
+        excluded = set(excluded or ())
         manifest_text = "\n".join(
             f"{idx}. {entry['file']} — {entry['name']}：{entry['description']}（{entry['type']}）"
             for idx, entry in enumerate(entries, 1)
@@ -203,6 +236,12 @@ class FileMemoryRuntime:
             f"选出与当前查询相关的记忆文件（最多 {MAX_SELECTED_MEMORIES} 个），"
             '输出 JSON：{"selected_memories": ["文件名.md", ...]}。'
         )
+        if excluded:
+            excluded_text = "、".join(sorted(excluded))
+            prompt += (
+                "\n\n以下记忆已在当前上下文中（最近注入过），不要重复选择：\n"
+                f"{excluded_text}"
+            )
         raw = self._model_call(
             system=RECALL_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
@@ -215,7 +254,7 @@ class FileMemoryRuntime:
         picked = []
         for item in parsed.get("selected_memories") or []:
             name = str(item or "").strip()
-            if name in known and name not in picked:
+            if name in known and name not in excluded and name not in picked:
                 picked.append(name)
             if len(picked) >= MAX_SELECTED_MEMORIES:
                 break
@@ -295,40 +334,61 @@ class FileMemoryRuntime:
 
     # === 增量提取：游标与触发判断 ===
 
-    def note_compaction(self) -> None:
+    def note_compaction(self, agent: str = "lead") -> None:
         """history 被压缩流水线原地删改后调用：下次提取窗口从 0 兜底。"""
-        self._compacted = True
+        self._slot(agent)["compacted"] = True
 
-    def reset_cursor(self, messages: Optional[list]) -> None:
+    def reset_cursor(self, messages: Optional[list], agent: str = "lead") -> None:
         """history 被替换（novel_new/restore、session_new/切换）时把游标置到新列表末尾。
 
         被替换的消息上一进程/阶段已见过，不重新提取；不触发提取。
+        会话替换同时清空该 agent 槽位的已注入排除集（上下文已重置，记忆可重新注入）。
         """
+        slot = self._slot(agent)
         transcript = [m for m in (messages or []) if isinstance(m, dict)]
-        self._cursor = len(transcript)
-        self._compacted = False
-        self._generation += 1
+        slot["cursor"] = len(transcript)
+        slot["compacted"] = False
+        slot["generation"] += 1
+        slot["injected"].clear()
         with self._state_lock:
-            self._trailing_requested = False
+            slot["trailing_requested"] = False
 
-    def count_new_messages(self, messages: Optional[list]) -> int:
+    def count_new_messages(self, messages: Optional[list], agent: str = "lead") -> int:
         """游标之后新增的 user/assistant 消息数（跳过 tool 等其他角色）。
 
         压缩标志在此消费：压缩原地删改 history 会使长度游标失效，兜底把
         游标重置为 0，窗口覆盖压缩后的完整列表（摘要 + 保护尾部 + 新增）。
         """
-        if self._compacted:
-            self._cursor = 0
-            self._compacted = False
+        slot = self._slot(agent)
+        if slot["compacted"]:
+            slot["cursor"] = 0
+            slot["compacted"] = False
         transcript = [m for m in (messages or []) if isinstance(m, dict)]
         return sum(
-            1 for m in transcript[self._cursor:]
+            1 for m in transcript[slot["cursor"]:]
             if m.get("role") in ("user", "assistant")
         )
 
+    def _window_has_user_direct(self, messages: Optional[list], agent: str) -> bool:
+        """游标后窗口内是否存在用户直发消息（user_input 渲染为 <user_direct_message>）。"""
+        slot = self._slot(agent)
+        transcript = [m for m in (messages or []) if isinstance(m, dict)]
+        for m in transcript[slot["cursor"]:]:
+            if m.get("role") != "user":
+                continue
+            content = m.get("content")
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            if "<user_direct_message>" in str(text):
+                return True
+        return False
+
     def on_round_end(self, *, messages: Optional[list] = None, system: str = "",
-                     tools: Optional[list] = None) -> dict:
+                     tools: Optional[list] = None, agent: str = "lead") -> dict:
         """每轮回复结束的自动判断：游标后有新消息即触发提取。
+
+        lead 槽位行为与之前一致（游标后新 user/assistant 消息即触发）。
+        teammate 槽位仅当窗口内含用户直发消息（<user_direct_message>）时触发；
+        无用户直发的轮（lead 任务、队友消息、写作过程）不触发也不推进游标。
 
         节流门结构与 Claude Code extractMemories.ts 同构，阈值恒为 1
         （每轮通过）；trailing 在 _extract_loop 内跳门直接执行。
@@ -337,35 +397,40 @@ class FileMemoryRuntime:
             return {"ok": False, "skipped": "disabled"}
         if self._model_call is None:
             return {"ok": False, "skipped": "no_model"}
-        new_count = self.count_new_messages(messages)
+        new_count = self.count_new_messages(messages, agent=agent)
         if new_count == 0:
             return {"ok": False, "skipped": "no_new_messages"}
-        self._turns_since_last_extraction += 1
-        if self._turns_since_last_extraction < EXTRACTION_THROTTLE_TURNS:
+        # teammate：仅用户直发消息触发提取
+        if agent != "lead" and not self._window_has_user_direct(messages, agent):
+            return {"ok": False, "skipped": "no_user_input"}
+        slot = self._slot(agent)
+        slot["turns_since_last_extraction"] += 1
+        if slot["turns_since_last_extraction"] < EXTRACTION_THROTTLE_TURNS:
             return {"ok": False, "skipped": "throttled"}
-        self._turns_since_last_extraction = 0
-        return self._request_extraction(messages, system, tools, reason="round")
+        slot["turns_since_last_extraction"] = 0
+        return self._request_extraction(messages, system, tools, agent=agent, reason="round")
 
     def _request_extraction(self, messages: Optional[list], system: str,
-                            tools: Optional[list], *, reason: str) -> dict:
-        """并发合并入口：在跑则只暂存 trailing，任意时刻最多 1 在跑 + 1 trailing。"""
+                            tools: Optional[list], *, agent: str, reason: str) -> dict:
+        """并发合并入口：在跑则只暂存 trailing，任意时刻每 agent 最多 1 在跑 + 1 trailing。"""
+        slot = self._slot(agent)
         with self._state_lock:
-            if self._worker is not None and self._worker.is_alive():
-                self._trailing_requested = True
+            if slot["worker"] is not None and slot["worker"].is_alive():
+                slot["trailing_requested"] = True
                 return {"ok": True, "async": True, "merged": "trailing"}
             worker = threading.Thread(
                 target=self._extract_loop,
-                args=(messages, str(system or ""), tools, reason),
+                args=(messages, str(system or ""), tools, agent, reason),
                 daemon=True,
             )
-            self._worker = worker
+            slot["worker"] = worker
             worker.start()
         return {"ok": True, "async": True}
 
     # === 提取 ===
 
     def commit(self, *, allow_disabled: bool = True, messages: Optional[list] = None,
-               system: str = "", tools: Optional[list] = None) -> dict:
+               system: str = "", tools: Optional[list] = None, agent: str = "lead") -> dict:
         """手动强制增量提取（/memory commit）：游标到尾部，语义与自动触发一致。"""
         if not allow_disabled and not self.enabled:
             return {"ok": False, "skipped": "disabled"}
@@ -374,37 +439,42 @@ class FileMemoryRuntime:
             return {"ok": False, "skipped": "no_messages"}
         if self._model_call is None:
             return {"ok": False, "skipped": "no_model"}
-        return self._request_extraction(messages, system, tools, reason="manual")
+        return self._request_extraction(messages, system, tools, agent=agent, reason="manual")
 
     def wait_pending(self, timeout: Optional[float] = None) -> None:
-        if self._worker is not None:
-            self._worker.join(timeout=timeout)
+        for slot in self._slots.values():
+            worker = slot.get("worker")
+            if worker is not None:
+                worker.join(timeout=timeout)
 
     def _extract_loop(self, messages: Optional[list], system: str,
-                      tools: Optional[list], reason: str) -> None:
+                      tools: Optional[list], agent: str, reason: str) -> None:
         """单次提取 + trailing 合并：跑完后若有暂存触发，用最新 history 再跑一次。"""
         is_trailing = False
         current_reason = reason
         while True:
-            self._run_one_extraction(messages, system, tools,
+            self._run_one_extraction(messages, system, tools, agent=agent,
                                      reason=current_reason, is_trailing=is_trailing)
+            slot = self._slot(agent)
             with self._state_lock:
-                if self._trailing_requested:
-                    self._trailing_requested = False
+                if slot["trailing_requested"]:
+                    slot["trailing_requested"] = False
                     is_trailing = True
                     current_reason = "trailing"
                     continue
                 break
 
     def _run_one_extraction(self, messages: Optional[list], system: str,
-                            tools: Optional[list], *, reason: str, is_trailing: bool) -> None:
+                            tools: Optional[list], *, agent: str,
+                            reason: str, is_trailing: bool) -> None:
         """一次提取：快照 → 模型调用 → 落盘 → 成功才推进游标。"""
+        slot = self._slot(agent)
         try:
-            new_count = self.count_new_messages(messages)
+            new_count = self.count_new_messages(messages, agent=agent)
             if new_count == 0:
                 # trailing 与会话替换竞态、重复手动 commit 等场景：窗口为空则不发模型调用
                 return
-            generation = self._generation
+            generation = slot["generation"]
             snapshot = [m for m in (messages or []) if isinstance(m, dict)]
             entries = self._load_manifest()
             manifest_text = "\n".join(
@@ -423,6 +493,7 @@ class FileMemoryRuntime:
                     "reason": reason,
                     "window": new_count,
                     "trailing": is_trailing,
+                    "agent": agent,
                 },
             }
             if tools is not None:
@@ -433,8 +504,8 @@ class FileMemoryRuntime:
             if written:
                 self._rebuild_index()
             # 提取期间会话被替换（generation 变化）则作废推进，避免游标越过新 history
-            if generation == self._generation:
-                self._cursor = len(snapshot)
+            if generation == slot["generation"]:
+                slot["cursor"] = len(snapshot)
             self.last_error = ""
             self.last_commit = {"written": written, "skipped": skipped}
             self._emit("memory_commit_done", {
