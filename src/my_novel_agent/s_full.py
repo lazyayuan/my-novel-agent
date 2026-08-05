@@ -3073,6 +3073,7 @@ class TeammateManager:
             "trace_request_id": "",
             "shutdown_request_id": None,
             "phase": "model",  # "model" | "dispatch" | "round_end"
+            "recall_parts": [],  # idle/work 消费的 lead/user 消息，供首轮召回注入
         }
         persisted_cursor = len(messages)
 
@@ -3102,6 +3103,8 @@ class TeammateManager:
             """每轮：inbox 注入 / prompt 重建 / 压缩 / 观测 / trace + stream 调用 + 归一化。"""
             nonlocal round_index, auto_tier3_failures, auto_tier3_disabled
             seg_state["phase"] = "model"
+            recall_parts = list(seg_state.get("recall_parts") or [])
+            seg_state["recall_parts"] = []
             inbox = self.bus.read_inbox(name)
             if inbox:
                 log_event(
@@ -3109,7 +3112,6 @@ class TeammateManager:
                     "team",
                     {**base_log_ctx, "phase": "work", "count": len(inbox), "messages": inbox},
                 )
-            recall_parts = []
             for msg in inbox:
                 incoming_msg_id = msg.get("_msg_id")
                 if incoming_msg_id:
@@ -3312,8 +3314,7 @@ class TeammateManager:
             if TODO.has_open_items(agent_name=name) and rounds_without_todo > 0 and rounds_without_todo % 5 == 0:
                 round_messages[-1]["content"].append({"type": "text", "text": "<reminder>Update your todos.</reminder>"})
                 log_event("todo_reminder", "team", {**seg_state["round_log_ctx"], "rounds_without_todo": rounds_without_todo})
-            # 记忆增量提取（teammate 槽位；游标/并发在 runtime 内部处理）
-            _team_memory_round_end(round_messages)
+            # 记忆提取改在 work 段末统一触发（见 WORK PHASE），此处不再每轮触发
             _persist_new_messages(round_messages)
             seg_state["round_tool_details"] = []
             seg_state["round_tool_total_ms"] = 0
@@ -3411,8 +3412,8 @@ class TeammateManager:
                             return
                         messages[:] = result.messages
                         _persist_new_messages(result.messages)
-                        # 记忆增量提取收尾：覆盖纯文本收尾轮（AgentLoop 仅在工具轮触发
-                        # on_messages_changed）；游标保护避免与 _on_round_end 重复
+                        # 记忆提取唯一触发点：work 段末（teammate 槽位，游标/并发在
+                        # runtime 内部处理）；不再在每轮 on_messages_changed 触发
                         _team_memory_round_end(result.messages)
                         if result.reason in ("end_turn", "idle"):
                             # -- 退出守卫：end_turn / idle 检查 --
@@ -3553,6 +3554,12 @@ class TeammateManager:
                                 close_usage_scope()
                                 return
                             append_message({"role": "user", "content": format_inbox_message(msg)})
+                            # 召回内容跨 idle→work 传递：idle 已消费 inbox，
+                            # work 的 _model_call 再读时已空，需在此累积。
+                            if msg.get("from") in ("lead_agent", "user"):
+                                _content = str(msg.get("content") or "").strip()
+                                if _content:
+                                    seg_state["recall_parts"].append(_content)
                         resume = True
                         resume_source = "inbox"
                         break
