@@ -78,7 +78,6 @@ _FIXED_TEAMMATE_POLICY = {
 }
 
 _LEAD_TOOL_NAMES = [
-    "bash",
     "read_file",
     "get_ledger_brief",
     "shift_story_date",

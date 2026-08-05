@@ -28,6 +28,7 @@ class TeammatePolicyTests(unittest.TestCase):
     def test_lead_tools_exclude_direct_execution_and_mutation(self):
         lead_tools = lead_tool_names()
         excluded = {
+            "bash",
             "write_file",
             "edit_file",
             "task",
