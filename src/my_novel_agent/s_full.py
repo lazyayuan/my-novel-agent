@@ -263,6 +263,10 @@ SESSION_STORE = None
 USAGE_SCOPES = threading.local()
 
 
+def _callable_or_default(candidate, default):
+    return candidate if callable(candidate) else default
+
+
 def current_model_id() -> str:
     runtime = globals().get("MODEL_RUNTIME")
     if runtime is not None and hasattr(runtime, "active_model_id"):
@@ -1835,46 +1839,24 @@ def estimate_tokens(messages: list) -> int:
     return len(json.dumps(messages, default=str)) // 4
 
 def auto_compact(messages: list) -> list:
-    current_model_id_fn = globals().get("current_model_id")
-    if not callable(current_model_id_fn):
-        current_model_id_fn = lambda: str(globals().get("MODEL", ""))
-    current_usage_scope_fn = globals().get("current_usage_scope")
-    if not callable(current_usage_scope_fn):
-        current_usage_scope_fn = lambda: None
-    begin_usage_scope_fn = globals().get("begin_usage_scope")
-    if not callable(begin_usage_scope_fn):
-        begin_usage_scope_fn = lambda _agent: None
-    end_usage_scope_fn = globals().get("end_usage_scope")
-    if not callable(end_usage_scope_fn):
-        end_usage_scope_fn = lambda _scope: None
-    observe_context_estimate_fn = globals().get("observe_context_estimate")
-    if not callable(observe_context_estimate_fn):
-        observe_context_estimate_fn = lambda *_args, **_kwargs: {}
-    observe_context_actual_fn = globals().get("observe_context_actual")
-    if not callable(observe_context_actual_fn):
-        observe_context_actual_fn = lambda *_args, **_kwargs: {}
-    emit_token_summary_fn = globals().get("emit_token_summary")
-    if not callable(emit_token_summary_fn):
-        emit_token_summary_fn = lambda *_args, **_kwargs: None
-    snapshot_usage_fn = globals().get("snapshot_usage")
-    if not callable(snapshot_usage_fn):
-        snapshot_usage_fn = lambda _resp: {}
-    rule_compact_messages_fn = globals().get("rule_compact_messages")
-    if not callable(rule_compact_messages_fn):
-        rule_compact_messages_fn = lambda msgs, **_kwargs: {"messages": list(msgs), "changed": False, "tier": 2, "stats": {}}
-    split_messages_for_summary_fn = globals().get("split_messages_for_summary")
-    if not callable(split_messages_for_summary_fn):
-        split_messages_for_summary_fn = lambda msgs, **_kwargs: (
-            list(msgs[:-8]),
-            list(msgs[-8:]),
-            max(0, len(msgs) - 8),
-        )
-    extract_summary_text_fn = globals().get("extract_summary_text")
-    if not callable(extract_summary_text_fn):
-        extract_summary_text_fn = lambda text: str(text or "").strip()
-    shrink_summary_delta_fn = globals().get("shrink_summary_delta")
-    if not callable(shrink_summary_delta_fn):
-        shrink_summary_delta_fn = lambda msgs: list(msgs[max(0, len(msgs) // 2):])
+    current_model_id_fn = _callable_or_default(globals().get("current_model_id"), lambda: str(globals().get("MODEL", "")))
+    current_usage_scope_fn = _callable_or_default(globals().get("current_usage_scope"), lambda: None)
+    begin_usage_scope_fn = _callable_or_default(globals().get("begin_usage_scope"), lambda _agent: None)
+    end_usage_scope_fn = _callable_or_default(globals().get("end_usage_scope"), lambda _scope: None)
+    observe_context_estimate_fn = _callable_or_default(globals().get("observe_context_estimate"), lambda *_args, **_kwargs: {})
+    observe_context_actual_fn = _callable_or_default(globals().get("observe_context_actual"), lambda *_args, **_kwargs: {})
+    emit_token_summary_fn = _callable_or_default(globals().get("emit_token_summary"), lambda *_args, **_kwargs: None)
+    snapshot_usage_fn = _callable_or_default(globals().get("snapshot_usage"), lambda _resp: {})
+    rule_compact_messages_fn = _callable_or_default(
+        globals().get("rule_compact_messages"),
+        lambda msgs, **_kwargs: {"messages": list(msgs), "changed": False, "tier": 2, "stats": {}},
+    )
+    split_messages_for_summary_fn = _callable_or_default(
+        globals().get("split_messages_for_summary"),
+        lambda msgs, **_kwargs: (list(msgs[:-8]), list(msgs[-8:]), max(0, len(msgs) - 8)),
+    )
+    extract_summary_text_fn = _callable_or_default(globals().get("extract_summary_text"), lambda text: str(text or "").strip())
+    shrink_summary_delta_fn = _callable_or_default(globals().get("shrink_summary_delta"), lambda msgs: list(msgs[max(0, len(msgs) // 2):]))
     TRANSCRIPT_DIR.mkdir(exist_ok=True)
     path = TRANSCRIPT_DIR / f"transcript_{int(time.time())}.jsonl"
     with open(path, "w", encoding="utf-8") as f:
