@@ -3,7 +3,9 @@
 seam：model_call 构造注入（召回与提取共用），tempdir 真实文件读写。
 """
 import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -190,6 +192,61 @@ class PrepareTurnTests(unittest.TestCase):
         self.assertIn("记忆", result["memory_block"])
         self.assertIn("现状", result["memory_block"])
 
+    def test_recall_manifest_sorted_by_mtime_with_relative_age(self):
+        now = time.time()
+        _write_memory_file(
+            self.runtime.memory_dir, "old.md",
+            name="旧记忆", description="十天前的", mtype="user", body="旧内容",
+        )
+        os.utime(self.runtime.memory_dir / "old.md", (now, now - 10 * 86400))
+        _write_memory_file(
+            self.runtime.memory_dir, "new.md",
+            name="新记忆", description="今天的", mtype="user", body="新内容",
+        )
+        os.utime(self.runtime.memory_dir / "new.md", (now, now))
+        model = _ModelCall([json.dumps({"selected_memories": ["new.md"]})])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+
+        runtime.prepare_turn("查询")
+
+        prompt = model.calls[0]["messages"][-1]["content"]
+        # 新记忆排在旧记忆前面
+        self.assertLess(prompt.index("new.md"), prompt.index("old.md"))
+        self.assertIn("today", prompt)
+        self.assertIn("10 days ago", prompt)
+
+    def test_recall_manifest_capped_at_200_most_recent(self):
+        now = time.time()
+        for i in range(205):
+            _write_memory_file(
+                self.runtime.memory_dir, f"m{i:03d}.md",
+                name=f"记忆{i}", description=f"描述{i}", mtype="user", body=f"内容{i}",
+            )
+            # i 越小 mtime 越新
+            os.utime(self.runtime.memory_dir / f"m{i:03d}.md", (now, now - i * 60))
+        model = _ModelCall([json.dumps({"selected_memories": []})])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+
+        runtime.prepare_turn("查询")
+
+        prompt = model.calls[0]["messages"][-1]["content"]
+        self.assertIn("m000.md", prompt)
+        self.assertNotIn("m204.md", prompt)
+
+    def test_memory_block_includes_relative_age(self):
+        now = time.time()
+        _write_memory_file(
+            self.runtime.memory_dir, "real.md",
+            name="真实记忆", description="存在的记忆", mtype="user", body="内容A",
+        )
+        os.utime(self.runtime.memory_dir / "real.md", (now, now - 3 * 86400))
+        model = _ModelCall([json.dumps({"selected_memories": ["real.md"]})])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+
+        result = runtime.prepare_turn("查询")
+
+        self.assertIn("3 days ago", result["memory_block"])
+
 
 class CommitTests(unittest.TestCase):
     def setUp(self):
@@ -312,6 +369,50 @@ class CommitTests(unittest.TestCase):
 
         files = sorted(p.name for p in runtime.memory_dir.glob("*.md"))
         self.assertEqual(["MEMORY.md", "good.md"], files)
+
+    def test_removals_delete_known_memory_files_and_rebuild_index(self):
+        memory_dir = self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory"
+        _write_memory_file(
+            memory_dir, "stale.md",
+            name="过时记忆", description="已失效", mtype="user", body="旧内容",
+        )
+        _write_memory_file(
+            memory_dir, "keep.md",
+            name="保留记忆", description="仍有效", mtype="user", body="新内容",
+        )
+        model_response = json.dumps({
+            "memories": [],
+            "removals": ["stale.md"],
+        })
+        runtime = self._runtime([model_response])
+
+        self._commit_and_join(runtime)
+
+        self.assertFalse((memory_dir / "stale.md").exists())
+        self.assertTrue((memory_dir / "keep.md").is_file())
+        index = (memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+        self.assertNotIn("stale.md", index)
+        self.assertIn("keep.md", index)
+        self.assertEqual({"written": [], "removed": ["stale.md"], "skipped": 0}, runtime.last_commit)
+
+    def test_removals_skip_unsafe_and_unknown_files(self):
+        memory_dir = self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory"
+        _write_memory_file(
+            memory_dir, "known.md",
+            name="已知记忆", description="应被删除", mtype="user", body="内容",
+        )
+        model_response = json.dumps({
+            "memories": [],
+            "removals": ["../escape.md", "MEMORY.md", "ghost.md", "known.md"],
+        })
+        runtime = self._runtime([model_response])
+
+        self._commit_and_join(runtime)
+
+        # 仅删除清单已知的 known.md；路径逃逸/索引/不存在的文件跳过
+        self.assertFalse((memory_dir / "known.md").exists())
+        self.assertTrue((memory_dir / "MEMORY.md").is_file())
+        self.assertEqual({"written": [], "removed": ["known.md"], "skipped": 3}, runtime.last_commit)
 
     def test_second_commit_with_empty_window_skips_model_call(self):
         runtime = self._runtime([json.dumps({"memories": []})])
@@ -546,6 +647,42 @@ class ExtractionWindowTests(unittest.TestCase):
         self.assertIn("existing.md", instruction)
         # 全量转录仍在，指令是最后一条
         self.assertEqual(transcript, runtime._model_call.calls[0]["messages"][:-1])
+
+    def test_instruction_requires_project_why_how_to_apply(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [
+            {"role": "user", "content": "一"},
+            {"role": "assistant", "content": "二"},
+        ]
+        runtime.on_round_end(messages=transcript)
+        runtime.wait_pending(timeout=5)
+
+        instruction = runtime._model_call.calls[0]["messages"][-1]["content"]
+        project_line = next(
+            line for line in instruction.splitlines()
+            if line.strip().startswith("- project")
+        )
+        self.assertIn("**Why:**", project_line)
+        self.assertIn("**How to apply:**", project_line)
+
+    def test_instruction_documents_removals_schema(self):
+        runtime = FileMemoryRuntime(
+            workdir=self.workdir, home=self.home,
+            model_call=_ModelCall([json.dumps({"memories": []})]),
+        )
+        transcript = [
+            {"role": "user", "content": "一"},
+            {"role": "assistant", "content": "二"},
+        ]
+        runtime.on_round_end(messages=transcript)
+        runtime.wait_pending(timeout=5)
+
+        instruction = runtime._model_call.calls[0]["messages"][-1]["content"]
+        self.assertIn("removals", instruction)
+        self.assertIn("删除", instruction)
 
 
 class ThrottleGateTests(unittest.TestCase):

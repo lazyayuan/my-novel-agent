@@ -11,6 +11,7 @@ import datetime
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from typing import Optional
@@ -21,6 +22,8 @@ import yaml
 MEMORY_TYPES = ("user", "feedback", "project", "reference")
 INDEX_FILENAME = "MEMORY.md"
 MAX_SELECTED_MEMORIES = 5
+# 召回候选上限：按 mtime 最新截断，防止清单过长挤占上下文
+RECALL_CANDIDATE_LIMIT = 200
 # 节流门阈值：与 Claude Code extractMemories.ts 同构保留门结构，恒为 1（每轮通过）
 EXTRACTION_THROTTLE_TURNS = 1
 
@@ -44,18 +47,19 @@ EXTRACTION_INSTRUCTION_TEMPLATE = """[记忆提取指令]
 1. 只记录以下四类：
    - user：用户的稳定偏好、习惯或身份信息。
    - feedback：用户对 agent 行为的纠正或肯定；正文必须包含 **Why:** 与 **How to apply:** 两部分。
-   - project：小说项目的决策、方向或里程碑；相对日期必须换算为绝对日期（今天是 {today}）。
+   - project：小说项目的决策、方向或里程碑；相对日期必须换算为绝对日期（今天是 {today}）；正文必须包含 **Why:** 与 **How to apply:** 两部分。
    - reference：外部系统或资源的指针。
 2. 禁止记录：图谱事实、账本内容、章节正文与大纲（这些以图谱和文件系统为权威），以及可从日志或会话历史恢复的临时状态。
 3. 对话中 <novel_memory> 与 </novel_memory> 标签内是已注入的上下文记忆块，只用于理解指代，不要将其内容提取为新记忆。
 4. 对照已有记忆清单：同一主题已存在时，复用其 filename 更新该文件，不要新建重复文件。
-5. 没有值得记录的内容时输出 {{"memories": []}}。
+5. 删除过时记忆：仅当新消息**明确推翻**某条已有记忆（用户撤回/纠正，或新事实与之直接矛盾）时，把它列入 removals 输出；拿不准时用更新而不是删除。
+6. 没有值得记录的内容时输出 {{"memories": []}}。
 
 已有记忆清单：
 {manifest}
 
 只输出 JSON，格式：
-{{"memories": [{{"filename": "xxx.md", "type": "user|feedback|project|reference", "name": "简短名称", "description": "一行描述", "content": "记忆正文"}}]}}"""
+{{"memories": [{{"filename": "xxx.md", "type": "user|feedback|project|reference", "name": "简短名称", "description": "一行描述", "content": "记忆正文"}}], "removals": ["被推翻的已有记忆文件名.md"]}}"""
 
 
 def sanitize_project_key(workdir_text: str) -> str:
@@ -226,9 +230,14 @@ class FileMemoryRuntime:
         if self._model_call is None:
             return []
         excluded = set(excluded or ())
+        # 按 mtime 最新截断候选清单，只让模型在最近 RECALL_CANDIDATE_LIMIT 条内选择
+        recent = sorted(
+            entries, key=lambda e: self._mtime_of(e["file"]), reverse=True
+        )[:RECALL_CANDIDATE_LIMIT]
         manifest_text = "\n".join(
-            f"{idx}. {entry['file']} — {entry['name']}：{entry['description']}（{entry['type']}）"
-            for idx, entry in enumerate(entries, 1)
+            f"{idx}. {entry['file']} — {entry['name']}：{entry['description']}"
+            f"（{entry['type']}）（{self._relative_age(entry['file'])}）"
+            for idx, entry in enumerate(recent, 1)
         )
         prompt = (
             f"当前查询：{query}\n\n"
@@ -270,13 +279,26 @@ class FileMemoryRuntime:
                 continue
             name = str(meta.get("name") or entry["name"] or entry["file"])
             mtype = str(meta.get("type") or entry["type"] or "memory")
-            lines.append(f"### {name}（{mtype}）")
+            lines.append(f"### {name}（{mtype}）（{self._relative_age(entry['file'])}）")
             lines.append(body.strip())
             lines.append("")
         if len(lines) <= 3:
             return ""
         lines.append("</novel_memory>")
         return "\n".join(lines)
+
+    def _mtime_of(self, filename: str) -> float:
+        try:
+            return (self.memory_dir / filename).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _relative_age(self, filename: str) -> str:
+        """文件最后写入距今的粗略天数描述（纯天粒度）。"""
+        days = int((time.time() - self._mtime_of(filename)) // 86400)
+        if days <= 0:
+            return "today"
+        return f"{days} days ago"
 
     def _read_memory_file(self, filename: str) -> tuple[dict, str]:
         path = self.memory_dir / filename
@@ -500,16 +522,16 @@ class FileMemoryRuntime:
                 call_kwargs["tools"] = tools
             raw = self._model_call(**call_kwargs)
             parsed = _parse_json_object(raw)
-            written, skipped = self._apply_memory_actions(parsed.get("memories") or [])
-            if written:
-                self._rebuild_index()
+            written, removed, skipped = self._apply_memory_actions(
+                parsed.get("memories") or [], removals=parsed.get("removals") or []
+            )
             # 提取期间会话被替换（generation 变化）则作废推进，避免游标越过新 history
             if generation == slot["generation"]:
                 slot["cursor"] = len(snapshot)
             self.last_error = ""
-            self.last_commit = {"written": written, "skipped": skipped}
+            self.last_commit = {"written": written, "removed": removed, "skipped": skipped}
             self._emit("memory_commit_done", {
-                "written": written, "skipped": skipped,
+                "written": written, "removed": removed, "skipped": skipped,
                 "reason": reason, "trailing": is_trailing, "window": new_count,
             })
         except Exception as exc:
@@ -520,8 +542,9 @@ class FileMemoryRuntime:
                 "reason": reason, "trailing": is_trailing,
             })
 
-    def _apply_memory_actions(self, items: list) -> tuple[list, int]:
+    def _apply_memory_actions(self, items: list, removals: list = None) -> tuple[list, list, int]:
         written = []
+        removed = []
         skipped = 0
         for item in items:
             if not isinstance(item, dict):
@@ -537,7 +560,17 @@ class FileMemoryRuntime:
                 continue
             self._write_memory_file(filename, name=name, description=description, mtype=mtype, body=content)
             written.append(filename)
-        return written, skipped
+        known = {entry["file"] for entry in self._load_manifest()}
+        for name in removals or []:
+            filename = self._safe_filename(name)
+            if not filename or filename not in known:
+                skipped += 1
+                continue
+            (self.memory_dir / filename).unlink(missing_ok=True)
+            removed.append(filename)
+        if written or removed:
+            self._rebuild_index()
+        return written, removed, skipped
 
     def _safe_filename(self, value) -> str:
         name = str(value or "").strip().replace("\\", "/")
