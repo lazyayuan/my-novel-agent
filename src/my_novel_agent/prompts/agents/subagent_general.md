@@ -2,7 +2,6 @@
 name: subagent_general
 sections:
   - core
-  - novel
   - tool_rules
   - humanizer
 dynamic:

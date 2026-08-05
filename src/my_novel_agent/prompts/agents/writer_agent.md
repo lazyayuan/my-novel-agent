@@ -11,7 +11,8 @@ sections:
   - tool_rules
   - update_ledgers
   - update_characters
-  - novel
+  - shared
+  - writer_agent
   - humanizer
 dynamic:
   - tools

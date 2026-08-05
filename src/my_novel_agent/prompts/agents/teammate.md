@@ -3,7 +3,7 @@ name: teammate
 sections:
   - core
   - subagent_delegation
-  - novel
+  - shared
   - tasking
   - tool_rules
   - humanizer

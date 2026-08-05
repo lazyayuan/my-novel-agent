@@ -4,7 +4,8 @@ sections:
   - core
   - lead_teammates
   - lead_coordination
-  - novel
+  - shared
+  - lead
   - skills
   - tool_rules
   - humanizer

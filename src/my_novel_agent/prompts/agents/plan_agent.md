@@ -8,7 +8,8 @@ sections:
   - subagent_delegation
   - owned_tasking
   - tool_rules
-  - novel
+  - shared
+  - plan_agent
   - humanizer
 dynamic:
   - tools

@@ -85,6 +85,7 @@ openspec/
 .logs/
 .traces/
 .novels/
+/novel/
 *.swo
 temp_*.json
 

@@ -2,7 +2,6 @@
 name: subagent_explore
 sections:
   - core
-  - novel
   - tool_rules
   - humanizer
 dynamic:

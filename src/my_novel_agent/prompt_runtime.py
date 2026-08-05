@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Callable
@@ -130,6 +131,17 @@ class PromptRuntime:
         return self._parse_prompt_file(path.read_text(encoding="utf-8"), path)
 
     def _load_section(self, section_name: str) -> str:
+        # Novel user sections are editable artifacts in workdir/novel/; if
+        # missing, seed them from the package template (prompts/novel/) so the
+        # entry point is visible to the user.
+        workdir_path = self.workdir / "novel" / f"{section_name}.md"
+        if workdir_path.exists():
+            return workdir_path.read_text(encoding="utf-8")
+        template_path = self.prompts_dir / "novel" / f"{section_name}.md"
+        if template_path.exists():
+            workdir_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(template_path, workdir_path)
+            return template_path.read_text(encoding="utf-8")
         path = self.prompts_dir / "sections" / f"{section_name}.md"
         if not path.exists():
             raise PromptRuntimeError(f"Missing section prompt file: {path}")
