@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 class TaskCreateBatchTests(unittest.TestCase):
@@ -94,23 +95,29 @@ class TaskCreateBatchTests(unittest.TestCase):
         # Pre-create an external task
         ext = self._run_guard(chapter_id="CH-002", tasks=[{"subject": "ext", "context": "ext"}])
         ext_id = ext["created"][0]["id"]
-        result = self._run_guard(
-            chapter_id="CH-003",
-            tasks=[{"subject": "new", "context": "new", "blocked_by": [ext_id]}],
-        )
+        # 模拟上一章任务已完成，避免 guard 拦截跨章节创建
+        import my_novel_agent.s_full as s_full
+        with mock.patch.object(s_full.TASK_MGR, "has_pending_tasks", return_value=False):
+            result = self._run_guard(
+                chapter_id="CH-003",
+                tasks=[{"subject": "new", "context": "new", "blocked_by": [ext_id]}],
+            )
         self.assertTrue(result["ok"])
         self.assertEqual(result["created"][0]["blockedBy"], [ext_id])
 
     def test_mixed_blocked_by_and_ref(self):
         ext = self._run_guard(chapter_id="CH-002", tasks=[{"subject": "ext", "context": "ext"}])
         ext_id = ext["created"][0]["id"]
-        result = self._run_guard(
-            chapter_id="CH-003",
-            tasks=[
-                {"subject": "A", "context": "a"},
-                {"subject": "B", "context": "b", "blocked_by": [ext_id], "blocked_by_ref": [0]},
-            ],
-        )
+        # 模拟上一章任务已完成，避免 guard 拦截跨章节创建
+        import my_novel_agent.s_full as s_full
+        with mock.patch.object(s_full.TASK_MGR, "has_pending_tasks", return_value=False):
+            result = self._run_guard(
+                chapter_id="CH-003",
+                tasks=[
+                    {"subject": "A", "context": "a"},
+                    {"subject": "B", "context": "b", "blocked_by": [ext_id], "blocked_by_ref": [0]},
+                ],
+            )
         self.assertTrue(result["ok"])
         t0, t1 = result["created"]
         self.assertEqual(sorted(t1["blockedBy"]), sorted([ext_id, t0["id"]]))

@@ -73,7 +73,8 @@ class ContextUsageTrackerTests(unittest.TestCase):
         self.assertEqual(170, summary["output_tokens"])
         self.assertEqual(11, summary["cache_creation_input_tokens"])
         self.assertEqual(22, summary["cache_read_input_tokens"])
-        self.assertEqual(1300, summary["last_context_input_tokens"])
+        # last_context_input_tokens 含缓存：input 1300 + cache_read 2 + cache_creation 1
+        self.assertEqual(1303, summary["last_context_input_tokens"])
 
 
 if __name__ == "__main__":
