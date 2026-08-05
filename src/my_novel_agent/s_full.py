@@ -4415,7 +4415,14 @@ def _memory_model_call(*, system: str, messages: list, tools: list = None,
         )
     if response is None:
         return ""
-    return flatten_text_content(getattr(response, "content", ""))
+    content = getattr(response, "content", "") or []
+    # 只保留 text block：thinking 可能含花括号，混入后 _parse_json_object
+    # 会从 thinking 里的 { 起解析而失败，导致召回/提取选中为空。
+    text_blocks = [
+        b for b in content
+        if (getattr(b, "type", None) == "text") or (isinstance(b, dict) and b.get("type") == "text")
+    ]
+    return flatten_text_content(text_blocks)
 
 
 MEMORY_RUNTIME = create_memory_runtime(

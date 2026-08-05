@@ -41,9 +41,20 @@ class MemoryRuntime(Protocol):
     def render_status(self) -> str: ...
 
 
+_FALSE_VALUES = {"0", "false", "off", "no"}
+
+
+def _env_truthy(value: Optional[str], *, default: bool) -> bool:
+    if value is None:
+        return bool(default)
+    return value.strip().lower() not in _FALSE_VALUES
+
+
 def create_memory_runtime(workdir, env=None, *, model_call=None, log_event=None) -> MemoryRuntime:
     env_map = os.environ if env is None else env
-    if str(env_map.get("OPENVIKING_PATH") or "").strip():
+    if str(env_map.get("OPENVIKING_PATH") or "").strip() and _env_truthy(
+        env_map.get("OPENVIKING_ENABLED"), default=True
+    ):
         from my_novel_agent.openviking_memory import OpenVikingMemoryRuntime
         return OpenVikingMemoryRuntime.from_env(env=env_map)
     from my_novel_agent.file_memory import FileMemoryRuntime

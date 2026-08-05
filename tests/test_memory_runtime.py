@@ -27,6 +27,18 @@ class FactorySelectionTests(unittest.TestCase):
         runtime = create_memory_runtime(self.workdir, {"OPENVIKING_PATH": "   "})
         self.assertIsInstance(runtime, FileMemoryRuntime)
 
+    def test_disabled_openviking_falls_back_to_file_runtime(self):
+        runtime = create_memory_runtime(
+            self.workdir, {"OPENVIKING_PATH": "/tmp/ov-store", "OPENVIKING_ENABLED": "0"}
+        )
+        self.assertIsInstance(runtime, FileMemoryRuntime)
+
+    def test_enabled_openviking_still_selects_openviking(self):
+        runtime = create_memory_runtime(
+            self.workdir, {"OPENVIKING_PATH": "/tmp/ov-store", "OPENVIKING_ENABLED": "1"}
+        )
+        self.assertIsInstance(runtime, OpenVikingMemoryRuntime)
+
 
 class _RecordingRuntime:
     """记录 commit 参数的 Protocol 替身。"""
@@ -146,6 +158,36 @@ class MemoryModelCallTests(unittest.TestCase):
     def test_recall_tools_default_empty(self):
         captured = self._call(system="s", messages=[{"role": "user", "content": "hi"}])
         self.assertEqual([], captured["tools"])
+
+    def test_returns_text_block_only_not_thinking(self):
+        """返回只含 text block；thinking 中带花括号不得污染 JSON 解析。"""
+        class _Block:
+            def __init__(self, btype, text):
+                self.type = btype
+                self.text = text
+
+        class _Resp:
+            stop_reason = "end_turn"
+            content = [
+                _Block("thinking", '注意格式：{"selected_memories": ["x.md"]}'),
+                _Block("text", '{"selected_memories": ["user_writing_style_preference.md"]}'),
+            ]
+
+            class usage:
+                input_tokens = output_tokens = 1
+                cache_creation_input_tokens = cache_read_input_tokens = 0
+
+        patches = {
+            "current_model_id": lambda: "claude-test",
+            "stream_messages_create": lambda **kw: _Resp(),
+            "max_output_tokens_for_model": lambda _model: 128,
+            "TRACE": None,
+        }
+        with mock.patch.dict(self.s_full.__dict__, patches):
+            out = self.s_full._memory_model_call(
+                system="s", messages=[{"role": "user", "content": "hi"}]
+            )
+        self.assertEqual(out, '{"selected_memories": ["user_writing_style_preference.md"]}')
 
 
 class MemoryTraceTests(unittest.TestCase):
