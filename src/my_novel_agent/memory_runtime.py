@@ -1,6 +1,6 @@
 """记忆运行时 Protocol 与工厂选择。
 
-s_full.py 只依赖 MemoryRuntime 方法面；工厂按 OPENVIKING_PATH 是否
+novel_agent.py 只依赖 MemoryRuntime 方法面；工厂按 OPENVIKING_PATH 是否
 配置在 OpenViking 与默认文件记忆之间选择。
 """
 

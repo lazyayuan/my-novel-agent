@@ -1,6 +1,6 @@
 """run_subagent 迁移到 AgentLoop 后的行为回归测试。
 
-harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+harness：直接 import my_novel_agent.novel_agent，用 mock.patch.dict 替换
 stream_messages_create 等模块级依赖；fake 响应为骨架契约形态
 （属性对象 + dict 化 content 块 + dict 化 usage）。
 """
@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 
 
 class _FakeResponse:
@@ -88,8 +88,8 @@ class RunSubagentAgentLoopTests(unittest.TestCase):
         }
 
     def _run(self, prompt="请执行任务", agent_type="Explore", caller_name=""):
-        with mock.patch.dict(s_full.__dict__, self.patches):
-            return s_full.run_subagent(prompt, agent_type=agent_type, caller_name=caller_name)
+        with mock.patch.dict(novel_agent.__dict__, self.patches):
+            return novel_agent.run_subagent(prompt, agent_type=agent_type, caller_name=caller_name)
 
     def _events(self, name):
         return [(e, c, p) for (e, c, p) in self.events if e == name]

@@ -38,8 +38,8 @@ from my_novel_agent.context_compaction import rule_compact_messages
 from my_novel_agent.context_compaction import shrink_summary_delta
 from my_novel_agent.context_compaction import split_messages_for_summary
 from dotenv import load_dotenv
-# check_permission 在工具函数移入 tool_runners 后仍须保留为 s_full 模块属性：
-# tool_runners 通过模块命名空间（_ctx）读取它，测试也通过 s_full 对其打补丁。
+# check_permission 在工具函数移入 tool_runners 后仍须保留为 novel_agent 模块属性：
+# tool_runners 通过模块命名空间（_ctx）读取它，测试也通过 novel_agent 对其打补丁。
 from my_novel_agent.permissions import check_permission, load_permissions
 
 from my_novel_agent.hook_runtime import HookManager
@@ -1673,7 +1673,7 @@ def auto_compact(messages: list) -> list:
             end_usage_scope_fn(usage_scope)
 
 
-# 退出守卫阈值（TeammateManager 退出守卫使用，随 messaging 域抽取留在 s_full）
+# 退出守卫阈值（TeammateManager 退出守卫使用，随 messaging 域抽取留在 novel_agent）
 _REPLY_GUARD_MAX_REMINDERS = 2
 _TASK_GUARD_MAX_REMINDERS = 2
 

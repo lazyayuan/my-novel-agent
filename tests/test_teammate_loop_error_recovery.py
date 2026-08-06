@@ -1,6 +1,6 @@
 """TeammateManager._loop work 段迁移到 AgentLoop.run() 后的错误恢复回归测试。
 
-harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+harness：直接 import my_novel_agent.novel_agent，用 mock.patch.dict 替换
 stream_messages_create 等模块级依赖；以 object.__new__ 构造真实
 TeammateManager 实例（跳过 __init__ 的文件 I/O），monkeypatch 实例依赖
 （bus/dispatch/status/history/guards）；直接同步调用 tm._loop，
@@ -13,7 +13,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 
 
 class _FakeResponse:
@@ -81,7 +81,7 @@ class _FakeBus:
 
 def _make_teammate(bus, dispatch):
     """构造真实 TeammateManager 实例（跳过 __init__）并注入测试依赖。"""
-    tm = object.__new__(s_full.TeammateManager)
+    tm = object.__new__(novel_agent.TeammateManager)
     tm.config = {"team_name": "default", "members": []}
     tm.bus = bus
     tm.task_mgr = None
@@ -162,7 +162,7 @@ class TeammateLoopToolErrorRecoveryTests(unittest.TestCase):
     def _run(self, name="worker-1"):
         bus = _FakeBus(self.inbox_sequences)
         tm = _make_teammate(bus, self.dispatch)
-        with mock.patch.dict(s_full.__dict__, self.patches):
+        with mock.patch.dict(novel_agent.__dict__, self.patches):
             tm._loop(name, "writer", "do work")
         return tm, bus
 

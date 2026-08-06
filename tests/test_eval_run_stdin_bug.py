@@ -12,7 +12,7 @@ CPython 的 communicate 实现会立刻派发 stdin 写线程，当 input 为 No
     而且 stdin 已被 communicate 关闭，write 直接失败。
 
 本测试不依赖 eval_run.py 内部，只用一个"逐行读 stdin 并打时间戳"的子进程
-模拟 s_full.py 的 REPL 输入循环，重现 communicate(input=None) 抢先关 stdin。
+模拟 novel_agent.py 的 REPL 输入循环，重现 communicate(input=None) 抢先关 stdin。
 """
 import os
 import subprocess
@@ -262,7 +262,7 @@ class RunSubjectKillBehaviorTests(unittest.TestCase):
     def test_run_subject_task_bytes_end_with_newline(self):
         """run_subject 写入子进程 stdin 的 task 必须以 \\n 结尾。
 
-        背景：s_full.py 在非 TTY 下走 ``input()`` 按行读取，stdin 没换行会永久阻塞，
+        背景：novel_agent.py 在非 TTY 下走 ``input()`` 按行读取，stdin 没换行会永久阻塞，
         agent 拿不到任务、无任何产出，3 分钟后被 _wait_for_completion 当作完成 kill。
         """
         from unittest import mock

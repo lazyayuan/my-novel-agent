@@ -1,5 +1,5 @@
 # eval_run.py
-"""评测执行引擎编排：隔离 → 跑 s_full.py → 收 trace → 确定性评分 → Judge → 归档。"""
+"""评测执行引擎编排：隔离 → 跑 novel_agent.py → 收 trace → 确定性评分 → Judge → 归档。"""
 
 import argparse
 import json
@@ -136,9 +136,9 @@ def _load_case(case_dir: Path) -> Dict[str, Any]:
 
 def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Path,
                 out_dir: Optional[Path] = None) -> str:
-    """在 worktree 启动 s_full.py，stdin 注入写章指令，等完成后再退出。
+    """在 worktree 启动 novel_agent.py，stdin 注入写章指令，等完成后再退出。
 
-    out_dir 若提供，则将 s_full.py 的完整 stdout/stderr/returncode 落盘到该目录，
+    out_dir 若提供，则将 novel_agent.py 的完整 stdout/stderr/returncode 落盘到该目录，
     便于事后诊断进程退出原因（崩溃 traceback、lead 端诊断文字等不随控制台滚动丢失）。
     """
     import threading
@@ -159,10 +159,10 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
         env=env,
     )
 
-    # 只发任务文本，不再发 /exit：s_full.py 的 REPL 在跑完任务后会回到 input()
+    # 只发任务文本，不再发 /exit：novel_agent.py 的 REPL 在跑完任务后会回到 input()
     # 阻塞等待下一条命令，此时我们用 .logs 静默 3 分钟作为完成信号直接 kill 子进程，
     # 不依赖 stdin EOF 或 /exit，规避 communicate(input=None) 抢关 stdin 等 race。
-    # ⚠️ 必须追加换行符：s_full.py 非 TTY 走 input() 读行，没 \n 会永久阻塞，
+    # ⚠️ 必须追加换行符：novel_agent.py 非 TTY 走 input() 读行，没 \n 会永久阻塞，
     # agent 拿不到任务，故把多行任务压成一行后追加 "\n" 让 input() 返回。
     task_bytes = (task_text.replace("\n", " ").strip() + "\n").encode("utf-8")
     _t_start = time.time()
@@ -232,9 +232,9 @@ def run_subject(worktree: Path, task_text: str, timeout_s: int, traces_root: Pat
     print(f"[eval-diag] subject killed at {datetime.now().strftime('%H:%M:%S')}, "
           f"returncode={proc.returncode}, proc.stdin.closed={proc.stdin.closed}", flush=True)
 
-    # 记录 s_full.py 输出用于诊断
+    # 记录 novel_agent.py 输出用于诊断
     if proc.returncode != 0:
-        print(f"[eval]   [WARN] s_full.py exit code: {proc.returncode}")
+        print(f"[eval]   [WARN] novel_agent.py exit code: {proc.returncode}")
         if stderr:
             print(f"[eval]   stderr ({len(stderr.splitlines())} lines):")
             for line in stderr.splitlines()[-30:]:

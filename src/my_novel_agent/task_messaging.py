@@ -1,14 +1,14 @@
-"""任务板/后台任务/消息总线深模块（从 s_full.py 抽取）。
+"""任务板/后台任务/消息总线深模块（从 novel_agent.py 抽取）。
 
 包含任务板（TaskManager）、后台命令（BackgroundManager）、teammate 消息总线
-（MessageBus）与提醒/格式化辅助函数。这些类与 s_full 的编排逻辑无耦合，
+（MessageBus）与提醒/格式化辅助函数。这些类与 novel_agent 的编排逻辑无耦合，
 仅依赖少量运行时上下文。
 
-依赖注入：_ctx 指向 s_full 的模块命名空间（globals() 字典本身，由
+依赖注入：_ctx 指向 novel_agent 的模块命名空间（globals() 字典本身，由
 init_task_messaging 接入）。各类在调用时从 _ctx 读取
 TASKS_DIR / INBOX_DIR / WORKDIR，语义与抽取前的模块级全局变量查找完全一致
-（运行时对 s_full 模块属性的替换——包括测试 monkey-patch——仍然生效），
-同时避免 task_messaging 反向 import s_full 造成循环导入。
+（运行时对 novel_agent 模块属性的替换——包括测试 monkey-patch——仍然生效），
+同时避免 task_messaging 反向 import novel_agent 造成循环导入。
 """
 
 import json
@@ -25,9 +25,9 @@ _ctx: dict = {}
 
 
 def init_task_messaging(module_globals: dict):
-    """在 s_full.py 完成 TASKS_DIR/INBOX_DIR 定义后调用。
+    """在 novel_agent.py 完成 TASKS_DIR/INBOX_DIR 定义后调用。
 
-    传入 s_full 的模块命名空间（globals()），_ctx 直接指向该字典。
+    传入 novel_agent 的模块命名空间（globals()），_ctx 直接指向该字典。
     """
     global _ctx
     _ctx = module_globals

@@ -36,11 +36,16 @@ class _FakeClient:
 
 def _load_auto_compact(globals_dict: dict):
     root = Path(__file__).resolve().parents[1]
-    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    node = next(item for item in module.body if isinstance(item, ast.FunctionDef) and item.name == "auto_compact")
-    fragment = ast.Module(body=[node], type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
+    source = (root / "src" / "my_novel_agent" / "novel_agent.py").read_text(encoding="utf-8")
+    module = ast.parse(source, filename="novel_agent.py")
+    # auto_compact 内部调用模块级辅助函数 _callable_or_default，需一并提取
+    # 否则单独 exec 后命名空间缺该函数名，运行时报 NameError。
+    nodes = [
+        item for item in module.body
+        if isinstance(item, ast.FunctionDef) and item.name in ("auto_compact", "_callable_or_default")
+    ]
+    fragment = ast.Module(body=nodes, type_ignores=[])
+    code = compile(fragment, filename="novel_agent.py", mode="exec")
     namespace = dict(globals_dict)
     exec(code, namespace)
     return namespace["auto_compact"]

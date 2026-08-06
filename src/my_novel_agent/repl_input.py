@@ -20,7 +20,7 @@ except ImportError:
     CompleteStyle = None
 
 # patch_stdout needs a TTY output to create StdoutProxy;
-# when stdin is piped (eval mode), disable it so s_full.py falls back to _dummy_context().
+# when stdin is piped (eval mode), disable it so novel_agent.py falls back to _dummy_context().
 if patch_stdout is not None and not sys.stdin.isatty():
     patch_stdout = None
 

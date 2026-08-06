@@ -1,7 +1,7 @@
 """tests/test_normalize_chapter_path.py — normalize_chapter_path 单元测试."""
 import unittest
 
-from my_novel_agent.s_full import normalize_chapter_path
+from my_novel_agent.novel_agent import normalize_chapter_path
 
 
 class TestNormalizeChapterPath(unittest.TestCase):

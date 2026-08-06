@@ -64,7 +64,7 @@ class TestLeadSessionIdleWork(unittest.TestCase):
             calls.append(turn_query)
         session, bus = self._make_session(None, fake_loop)
         tmp = Path(tempfile.mkdtemp())
-        with patch("my_novel_agent.s_full.INBOX_DIR", tmp):
+        with patch("my_novel_agent.novel_agent.INBOX_DIR", tmp):
             session.start()
             bus.send("writer_agent", "lead_agent", "任务完成")
             time.sleep(0.5)

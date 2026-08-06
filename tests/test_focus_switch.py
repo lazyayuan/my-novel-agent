@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 from my_novel_agent.repl_commands import REPL_COMMANDS
 
 
@@ -21,7 +21,7 @@ class ProgressReporterFocusTests(unittest.TestCase):
 
     def _make_reporter(self):
         lines = []
-        reporter = s_full.ProgressReporter(emit_fn=lines.append)
+        reporter = novel_agent.ProgressReporter(emit_fn=lines.append)
         return reporter, lines
 
     def test_set_focus_restricts_output_to_single_agent(self):
@@ -61,62 +61,62 @@ class FocusCommandTests(unittest.TestCase):
     """接缝 2：_handle_repl_focus_command 行为。"""
 
     def setUp(self):
-        self._orig_focus = s_full._current_focus
+        self._orig_focus = novel_agent._current_focus
 
     def tearDown(self):
-        s_full._current_focus = self._orig_focus
+        novel_agent._current_focus = self._orig_focus
 
     def test_focus_no_args_shows_current(self):
-        s_full._current_focus = "lead"
-        with mock.patch.object(s_full, "safe_print_text") as prt:
-            result = s_full._handle_repl_focus_command("/focus", "/focus", [])
+        novel_agent._current_focus = "lead"
+        with mock.patch.object(novel_agent, "safe_print_text") as prt:
+            result = novel_agent._handle_repl_focus_command("/focus", "/focus", [])
         self.assertEqual("continue", result)
         prt.assert_called_once()
         self.assertIn("lead", prt.call_args[0][0])
 
     def test_focus_invalid_target(self):
-        s_full._current_focus = "lead"
-        with mock.patch.object(s_full, "safe_print_text") as prt:
-            result = s_full._handle_repl_focus_command("/focus bad_agent", "/focus bad_agent", [])
+        novel_agent._current_focus = "lead"
+        with mock.patch.object(novel_agent, "safe_print_text") as prt:
+            result = novel_agent._handle_repl_focus_command("/focus bad_agent", "/focus bad_agent", [])
         self.assertEqual("continue", result)
         self.assertIn("无效目标", prt.call_args[0][0])
-        self.assertEqual("lead", s_full._current_focus)
+        self.assertEqual("lead", novel_agent._current_focus)
 
     def test_focus_switch_to_teammate(self):
-        s_full._current_focus = "lead"
+        novel_agent._current_focus = "lead"
         fake_team = types.SimpleNamespace(_load_member_history=lambda name: [])
-        with mock.patch.object(s_full, "TEAM", fake_team), \
-             mock.patch.object(s_full, "PROGRESS") as prog, \
-             mock.patch.object(s_full, "safe_print_text"), \
-             mock.patch.object(s_full, "os") as os_mod, \
-             mock.patch.object(s_full, "print_formatted_text"), \
-             mock.patch.object(s_full, "log_event"):
-            os_mod.path = s_full.os.path
+        with mock.patch.object(novel_agent, "TEAM", fake_team), \
+             mock.patch.object(novel_agent, "PROGRESS") as prog, \
+             mock.patch.object(novel_agent, "safe_print_text"), \
+             mock.patch.object(novel_agent, "os") as os_mod, \
+             mock.patch.object(novel_agent, "print_formatted_text"), \
+             mock.patch.object(novel_agent, "log_event"):
+            os_mod.path = novel_agent.os.path
             os_mod.system = mock.Mock()
-            result = s_full._handle_repl_focus_command("/focus writer_agent", "/focus writer_agent", [])
+            result = novel_agent._handle_repl_focus_command("/focus writer_agent", "/focus writer_agent", [])
         self.assertEqual("continue", result)
-        self.assertEqual("writer_agent", s_full._current_focus)
+        self.assertEqual("writer_agent", novel_agent._current_focus)
         prog.set_focus.assert_called_once_with("writer_agent")
 
     def test_focus_switch_back_to_lead(self):
-        s_full._current_focus = "writer_agent"
-        with mock.patch.object(s_full, "PROGRESS") as prog, \
-             mock.patch.object(s_full, "safe_print_text"), \
-             mock.patch.object(s_full, "log_event"):
-            result = s_full._handle_repl_focus_command("/focus lead", "/focus lead", [])
+        novel_agent._current_focus = "writer_agent"
+        with mock.patch.object(novel_agent, "PROGRESS") as prog, \
+             mock.patch.object(novel_agent, "safe_print_text"), \
+             mock.patch.object(novel_agent, "log_event"):
+            result = novel_agent._handle_repl_focus_command("/focus lead", "/focus lead", [])
         self.assertEqual("continue", result)
-        self.assertEqual("lead", s_full._current_focus)
+        self.assertEqual("lead", novel_agent._current_focus)
         prog.set_focus_all.assert_called_once()
 
     def test_focus_same_target_noop(self):
-        s_full._current_focus = "plan_agent"
-        with mock.patch.object(s_full, "safe_print_text") as prt:
-            result = s_full._handle_repl_focus_command("/focus plan_agent", "/focus plan_agent", [])
+        novel_agent._current_focus = "plan_agent"
+        with mock.patch.object(novel_agent, "safe_print_text") as prt:
+            result = novel_agent._handle_repl_focus_command("/focus plan_agent", "/focus plan_agent", [])
         self.assertEqual("continue", result)
         self.assertIn("已在", prt.call_args[0][0])
 
     def test_focus_replays_last_10_assistant_messages(self):
-        s_full._current_focus = "lead"
+        novel_agent._current_focus = "lead"
         history = [{"role": "user", "content": "hello"}]
         history += [
             {"role": "assistant", "content": [{"type": "text", "text": f"msg-{i}"}]}
@@ -124,14 +124,14 @@ class FocusCommandTests(unittest.TestCase):
         ]
         fake_team = types.SimpleNamespace(_load_member_history=lambda name: history)
         printed = []
-        with mock.patch.object(s_full, "TEAM", fake_team), \
-             mock.patch.object(s_full, "PROGRESS"), \
-             mock.patch.object(s_full, "safe_print_text"), \
-             mock.patch.object(s_full, "os") as os_mod, \
-             mock.patch.object(s_full, "print_formatted_text", side_effect=lambda x: printed.append(str(x))), \
-             mock.patch.object(s_full, "log_event"):
+        with mock.patch.object(novel_agent, "TEAM", fake_team), \
+             mock.patch.object(novel_agent, "PROGRESS"), \
+             mock.patch.object(novel_agent, "safe_print_text"), \
+             mock.patch.object(novel_agent, "os") as os_mod, \
+             mock.patch.object(novel_agent, "print_formatted_text", side_effect=lambda x: printed.append(str(x))), \
+             mock.patch.object(novel_agent, "log_event"):
             os_mod.system = mock.Mock()
-            s_full._handle_repl_focus_command("/focus graph_agent", "/focus graph_agent", [])
+            novel_agent._handle_repl_focus_command("/focus graph_agent", "/focus graph_agent", [])
         # 只回放最后 10 条 assistant 消息
         self.assertEqual(10, len(printed))
         self.assertIn("msg-5", printed[0])
@@ -153,11 +153,11 @@ class TodoWriteNoLeadBroadcastTests(unittest.TestCase):
             update=lambda todos, agent_name="": "ok",
             render=lambda agent_name="": "[x] task",
         )
-        team = s_full.TeammateManager.__new__(s_full.TeammateManager)
+        team = novel_agent.TeammateManager.__new__(novel_agent.TeammateManager)
         team.bus = fake_bus
 
-        with mock.patch.object(s_full, "TODO", fake_todo), \
-             mock.patch.object(s_full, "TOOLS", []):
+        with mock.patch.object(novel_agent, "TODO", fake_todo), \
+             mock.patch.object(novel_agent, "TOOLS", []):
             result = team._dispatch_tool("writer_agent", "TodoWrite", {"todos": []})
 
         self.assertEqual("ok", result)
@@ -169,40 +169,40 @@ class AutoDrainRemovedTests(unittest.TestCase):
     """接缝 4：auto-drain 和 eval-fallback 循环已从 main() 中删除（LeadSession 替代）。"""
 
     def test_no_drain_max_wait_in_source(self):
-        source = inspect.getsource(s_full)
+        source = inspect.getsource(novel_agent)
         self.assertNotIn("_drain_max_wait", source)
 
     def test_eval_fallback_removed(self):
-        source = inspect.getsource(s_full)
+        source = inspect.getsource(novel_agent)
         self.assertNotIn("_eval_wait_max", source)
 
     def test_lead_session_class_exists(self):
-        self.assertTrue(hasattr(s_full, "LeadSession"))
+        self.assertTrue(hasattr(novel_agent, "LeadSession"))
 
 
 class FocusInputRoutingTests(unittest.TestCase):
     """接缝 5：focus=teammate 时用户输入走 BUS.send。"""
 
     def setUp(self):
-        self._orig_focus = s_full._current_focus
+        self._orig_focus = novel_agent._current_focus
 
     def tearDown(self):
-        s_full._current_focus = self._orig_focus
+        novel_agent._current_focus = self._orig_focus
 
     def test_dispatch_blocks_non_focus_commands_in_teammate_view(self):
-        s_full._current_focus = "writer_agent"
-        with mock.patch.object(s_full, "safe_print_text") as prt:
-            result = s_full._dispatch_repl_command("/tasks", [])
+        novel_agent._current_focus = "writer_agent"
+        with mock.patch.object(novel_agent, "safe_print_text") as prt:
+            result = novel_agent._dispatch_repl_command("/tasks", [])
         self.assertEqual("continue", result)
         self.assertIn("切回 lead", prt.call_args[0][0])
 
     def test_dispatch_allows_focus_command_in_teammate_view(self):
-        s_full._current_focus = "writer_agent"
-        with mock.patch.object(s_full, "safe_print_text"), \
-             mock.patch.object(s_full, "log_event"):
-            result = s_full._dispatch_repl_command("/focus lead", [])
+        novel_agent._current_focus = "writer_agent"
+        with mock.patch.object(novel_agent, "safe_print_text"), \
+             mock.patch.object(novel_agent, "log_event"):
+            result = novel_agent._dispatch_repl_command("/focus lead", [])
         self.assertEqual("continue", result)
-        self.assertEqual("lead", s_full._current_focus)
+        self.assertEqual("lead", novel_agent._current_focus)
 
 
 class FocusCommandRegistrationTests(unittest.TestCase):
@@ -222,17 +222,17 @@ class ResolveStreamEnabledFocusTests(unittest.TestCase):
     """_resolve_stream_enabled 对 focused agent 返回 True。"""
 
     def setUp(self):
-        self._orig_focus = s_full._current_focus
+        self._orig_focus = novel_agent._current_focus
 
     def tearDown(self):
-        s_full._current_focus = self._orig_focus
+        novel_agent._current_focus = self._orig_focus
 
     def test_focused_teammate_gets_stream(self):
-        s_full._current_focus = "writer_agent"
+        novel_agent._current_focus = "writer_agent"
         with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertTrue(s_full._resolve_stream_enabled("writer_agent"))
-            self.assertFalse(s_full._resolve_stream_enabled("lead"))
-            self.assertFalse(s_full._resolve_stream_enabled("graph_agent"))
+            self.assertTrue(novel_agent._resolve_stream_enabled("writer_agent"))
+            self.assertFalse(novel_agent._resolve_stream_enabled("lead"))
+            self.assertFalse(novel_agent._resolve_stream_enabled("graph_agent"))
 
 
 class FormatInboxMessageTests(unittest.TestCase):
@@ -240,14 +240,14 @@ class FormatInboxMessageTests(unittest.TestCase):
 
     def test_user_input_formatted_as_direct_message(self):
         msg = {"type": "user_input", "from": "user", "content": "[from: user]\nhi"}
-        text = s_full.format_inbox_message(msg)
+        text = novel_agent.format_inbox_message(msg)
         self.assertIn("<user_direct_message>", text)
         self.assertIn("hi", text)
         self.assertIn("文本输出会实时显示给用户", text)
 
     def test_other_messages_stay_json(self):
         msg = {"type": "message", "from": "lead_agent", "content": "do task"}
-        text = s_full.format_inbox_message(msg)
+        text = novel_agent.format_inbox_message(msg)
         self.assertIn('"from": "lead_agent"', text)
         self.assertNotIn("<user_direct_message>", text)
 

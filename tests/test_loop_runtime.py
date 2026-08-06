@@ -1,15 +1,15 @@
 """loop_runtime 单元测试：resolve 命中 / 兜底形状 / 组装映射 / 惰性解析回归锁。
 
 只测外部行为：给定依赖来源 Mapping，产出的 runtime 各字段在调用时表现出
-正确的兜底形状；组装出的回调对象字段映射正确；s_full._loop_runtime() 在
-mock.patch.dict(s_full.__dict__, {...}) 下必须拿到被 patch 的值（禁止在
+正确的兜底形状；组装出的回调对象字段映射正确；novel_agent._loop_runtime() 在
+mock.patch.dict(novel_agent.__dict__, {...}) 下必须拿到被 patch 的值（禁止在
 import/启动期提前固化解析）。
 """
 import dataclasses
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 from my_novel_agent.agent_loop import CompactionCallbacks
 from my_novel_agent.agent_loop import ModelRoundCallbacks
 from my_novel_agent.loop_runtime import LoopRuntime
@@ -146,22 +146,22 @@ class AdapterAssemblyTests(unittest.TestCase):
 
 
 class LazyResolutionRegressionTests(unittest.TestCase):
-    """可执行契约：解析必须惰性发生在 _loop_runtime() 调用时的 s_full globals() 上。"""
+    """可执行契约：解析必须惰性发生在 _loop_runtime() 调用时的 novel_agent globals() 上。"""
 
     def test_patch_dict_injection_is_visible_to_loop_runtime(self):
         fake_plan = lambda **kw: ({"tier": 7}, {})
         fake_model_id = lambda: "patched-model"
-        with mock.patch.dict(s_full.__dict__, {
+        with mock.patch.dict(novel_agent.__dict__, {
             "plan_context_compaction": fake_plan,
             "current_model_id": fake_model_id,
         }):
-            rt = s_full._loop_runtime()
+            rt = novel_agent._loop_runtime()
             self.assertIs(rt.plan_compaction, fake_plan)
             self.assertEqual(rt.current_model_id(), "patched-model")
         # 退出 patch 后重新解析必须拿到模块真实依赖（证明无缓存单例）
-        rt_after = s_full._loop_runtime()
+        rt_after = novel_agent._loop_runtime()
         self.assertIsNot(rt_after.plan_compaction, fake_plan)
-        self.assertEqual(s_full.plan_context_compaction, rt_after.plan_compaction)
+        self.assertEqual(novel_agent.plan_context_compaction, rt_after.plan_compaction)
 
 
 if __name__ == "__main__":

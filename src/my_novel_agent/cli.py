@@ -2,5 +2,5 @@
 
 
 def main():
-    from my_novel_agent.s_full import main as s_full_main
-    s_full_main()
+    from my_novel_agent.novel_agent import main as novel_agent_main
+    novel_agent_main()

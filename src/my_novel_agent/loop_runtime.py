@@ -1,10 +1,10 @@
-"""LoopRuntime 适配器：s_full 三个 loop 调用点共用协作闭包的唯一解析入口。
+"""LoopRuntime 适配器：novel_agent 三个 loop 调用点共用协作闭包的唯一解析入口。
 
-单向依赖 agent_loop.py（回调 dataclass 所在模块），不反向 import s_full。
+单向依赖 agent_loop.py（回调 dataclass 所在模块），不反向 import novel_agent。
 
-解析必须惰性发生在每次 loop 入口函数体内（对 s_full 的 globals() 调
+解析必须惰性发生在每次 loop 入口函数体内（对 novel_agent 的 globals() 调
 resolve_loop_runtime），绝不能在 import/启动时预绑定或缓存为模块级单例——
-回归测试靠调用时 mock.patch.dict(s_full.__dict__, {...}) 注入假依赖。
+回归测试靠调用时 mock.patch.dict(novel_agent.__dict__, {...}) 注入假依赖。
 """
 
 import dataclasses
@@ -14,7 +14,7 @@ from my_novel_agent.agent_loop import CompactionCallbacks
 from my_novel_agent.agent_loop import ModelRoundCallbacks
 
 
-# LoopRuntime 字段名 → 来源命名空间（s_full globals）中的依赖键名
+# LoopRuntime 字段名 → 来源命名空间（novel_agent globals）中的依赖键名
 _SOURCE_KEYS = {
     "summarize_log": "summarize_log_value",
     "tool_output_log_fields": "tool_output_log_fields",
@@ -96,7 +96,7 @@ class LoopRuntime:
 
 
 def resolve_loop_runtime(source: Mapping) -> LoopRuntime:
-    """从来源命名空间（调用点传 s_full 的 globals()）惰性解析 LoopRuntime。
+    """从来源命名空间（调用点传 novel_agent 的 globals()）惰性解析 LoopRuntime。
 
     逐字段：source.get(依赖键) 为 callable 则用之，否则落字段默认。
     每次 loop 入口调用时重新解析，禁止缓存结果。

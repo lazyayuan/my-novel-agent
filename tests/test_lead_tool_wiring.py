@@ -1,13 +1,13 @@
 """lead 工具接线回归测试。
 
-lead 循环已迁移到 AgentLoop.run（s_full.agent_loop 内 _model_call / _dispatch /
-_on_round_end 三个闭包），旧版基于仓库根 s_full.py 源码文本的断言全部腐烂。
-本文件改为对已安装的 my_novel_agent.s_full 做行为断言与内省：
+lead 循环已迁移到 AgentLoop.run（novel_agent.agent_loop 内 _model_call / _dispatch /
+_on_round_end 三个闭包），旧版基于仓库根 novel_agent.py 源码文本的断言全部腐烂。
+本文件改为对已安装的 my_novel_agent.novel_agent 做行为断言与内省：
 
 - lead 循环行为：harness 与 tests/test_subagent_error_recovery.py 同构——
-  mock.patch.dict(s_full.__dict__, {...}) 替换模块级依赖，fake 响应为骨架契约
+  mock.patch.dict(novel_agent.__dict__, {...}) 替换模块级依赖，fake 响应为骨架契约
   形态（属性对象 + dict 化 content 块 + dict usage）。
-- 工具表 / schema / handler 接线：直接内省 s_full.TOOLS / TOOL_HANDLERS /
+- 工具表 / schema / handler 接线：直接内省 novel_agent.TOOLS / TOOL_HANDLERS /
   lead_tools() 等真实对象。
 - teammate 循环尚未迁移，其源码片段断言改用 inspect.getsource。
 """
@@ -16,13 +16,13 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 from my_novel_agent.mcp_runtime import MCPRuntime
 from my_novel_agent.teammate_policy import is_fixed_teammate, lead_tool_names
 
 
 def _tool_schema(name: str) -> dict:
-    return next(tool for tool in s_full.TOOLS if tool["name"] == name)
+    return next(tool for tool in novel_agent.TOOLS if tool["name"] == name)
 
 
 class _FakeResponse:
@@ -103,8 +103,8 @@ class LeadLoopBehaviorTests(unittest.TestCase):
 
     def _run(self, messages=None):
         messages = messages if messages is not None else [{"role": "user", "content": "请推进第三章"}]
-        with mock.patch.dict(s_full.__dict__, self.patches):
-            s_full.agent_loop(messages)
+        with mock.patch.dict(novel_agent.__dict__, self.patches):
+            novel_agent.agent_loop(messages)
         return messages
 
     def _events(self, name):
@@ -130,7 +130,7 @@ class LeadLoopBehaviorTests(unittest.TestCase):
     def test_lead_idle_tool_ends_turn_without_second_request(self):
         """lead 调用 idle 立即结束 turn：turn_complete 标记 idle，且不发第二轮请求。"""
         # 用真实 lead_tools()，顺带验证 lead 工具表真的含 idle schema
-        self.patches["lead_tools"] = s_full.lead_tools
+        self.patches["lead_tools"] = novel_agent.lead_tools
         self.stream = _FakeStream([
             _FakeResponse("tool_use", [_tool_use("idle", {}, tool_id="t-idle")]),
         ])
@@ -152,7 +152,7 @@ class LeadLoopBehaviorTests(unittest.TestCase):
 
 
 class LeadToolWiringTests(unittest.TestCase):
-    """lead 工具表 / schema / handler 接线：对导入的 s_full 做行为与内省断言。"""
+    """lead 工具表 / schema / handler 接线：对导入的 novel_agent 做行为与内省断言。"""
 
     def test_lead_tool_names_include_idle_and_restart(self):
         names = lead_tool_names()
@@ -162,25 +162,25 @@ class LeadToolWiringTests(unittest.TestCase):
 
     def test_lead_tool_table_is_narrowed_and_includes_idle(self):
         """lead 工具表是 TOOLS 的真子集：含 idle，无直写与原始 Cypher。"""
-        with mock.patch.dict(s_full.__dict__, {"MCP_RUNTIME": None}):
-            tools = s_full.lead_tools()
+        with mock.patch.dict(novel_agent.__dict__, {"MCP_RUNTIME": None}):
+            tools = novel_agent.lead_tools()
         names = {t["name"] for t in tools}
         self.assertIn("idle", names)
         self.assertIn("shutdown_request", names)
         self.assertIn("restart_teammate", names)
         self.assertNotIn("write_file", names)
         self.assertNotIn("graph_read_cypher", names)
-        self.assertLess(names, {t["name"] for t in s_full.TOOLS})
+        self.assertLess(names, {t["name"] for t in novel_agent.TOOLS})
 
     def test_generic_teammate_default_tools_include_task(self):
         """通用队友默认工具表含 task/ask_user（teammate 循环未迁移，直接调方法）。"""
-        names = s_full.TeammateManager._default_tool_names(object())
+        names = novel_agent.TeammateManager._default_tool_names(object())
         self.assertIn("task", names)
         self.assertIn("ask_user", names)
 
     def test_teammate_dispatch_threads_caller_identity(self):
         """teammate 派发 task/ask_user 时透传调用方身份（源码片段仍存在）。"""
-        source = inspect.getsource(s_full.TeammateManager._dispatch_tool)
+        source = inspect.getsource(novel_agent.TeammateManager._dispatch_tool)
         self.assertIn('if tool_name == "task":', source)
         self.assertIn("caller_name=name", source)
         self.assertIn('if tool_name == "ask_user":', source)
@@ -189,16 +189,16 @@ class LeadToolWiringTests(unittest.TestCase):
         """graph_agent 是固定队友，不是子代理 profile。"""
         self.assertTrue(is_fixed_teammate("graph_agent"))
         # 未知 agent_type 回退到 Explore，不存在 graph_explorer 专属 profile
-        self.assertEqual("subagent_explore", s_full._subagent_profile("graph_explorer")["prompt_name"])
-        self.assertFalse(hasattr(s_full, "GRAPH_EXPLORER"))
+        self.assertEqual("subagent_explore", novel_agent._subagent_profile("graph_explorer")["prompt_name"])
+        self.assertFalse(hasattr(novel_agent, "GRAPH_EXPLORER"))
 
     def test_non_graph_subagent_profiles_exclude_bash(self):
         for agent_type in ("Explore", "general-purpose"):
-            profile = s_full._subagent_profile(agent_type)
+            profile = novel_agent._subagent_profile(agent_type)
             self.assertNotIn("bash", profile["tool_names"], agent_type)
 
     def test_graph_explorer_tools_are_not_exposed_in_global_tools_list(self):
-        names = {t["name"] for t in s_full.TOOLS}
+        names = {t["name"] for t in novel_agent.TOOLS}
         self.assertIn("ask_user", names)
         self.assertIn("graph_read_cypher", names)
         for banned in ("get_graph_contract", "get_graph_context", "lookup_graph"):
@@ -206,8 +206,8 @@ class LeadToolWiringTests(unittest.TestCase):
 
     def test_mcp_tools_are_dynamic_role_scoped_tools(self):
         """MCP 工具按角色动态注入，不静态挂在 TOOLS 上。"""
-        self.assertIsInstance(s_full.MCP_RUNTIME, MCPRuntime)
-        for tool in s_full.TOOLS:
+        self.assertIsInstance(novel_agent.MCP_RUNTIME, MCPRuntime)
+        for tool in novel_agent.TOOLS:
             self.assertFalse(tool["name"].startswith("mcp__"), tool["name"])
         # lead_tools() 按 "lead" 角色动态扩展 MCP 工具
         calls = []
@@ -217,13 +217,13 @@ class LeadToolWiringTests(unittest.TestCase):
                 calls.append(agent_name)
                 return [{"name": f"mcp__fake__{agent_name}", "input_schema": {}}]
 
-        with mock.patch.dict(s_full.__dict__, {"MCP_RUNTIME": _FakeMCP()}):
-            tools = s_full.lead_tools()
+        with mock.patch.dict(novel_agent.__dict__, {"MCP_RUNTIME": _FakeMCP()}):
+            tools = novel_agent.lead_tools()
         self.assertIn("mcp__fake__lead", {t["name"] for t in tools})
         self.assertIn("lead", calls)
         # lead / teammate 派发都接线了 MCP call_tool
-        self.assertIn("MCP_RUNTIME.call_tool(", inspect.getsource(s_full.agent_loop))
-        self.assertIn("MCP_RUNTIME.call_tool(", inspect.getsource(s_full.TeammateManager._dispatch_tool))
+        self.assertIn("MCP_RUNTIME.call_tool(", inspect.getsource(novel_agent.agent_loop))
+        self.assertIn("MCP_RUNTIME.call_tool(", inspect.getsource(novel_agent.TeammateManager._dispatch_tool))
 
     def test_resolve_character_ids_schema_is_registered(self):
         schema = _tool_schema("resolve_character_ids")
@@ -275,9 +275,9 @@ class LeadToolWiringTests(unittest.TestCase):
             calls.append((role, action))
             return types.SimpleNamespace(allowed=False, reason="denied-by-test")
 
-        with mock.patch.dict(s_full.__dict__, {"check_permission": fake_check_permission}):
-            read_out = s_full.run_read("chapters/chapter_1.md", role="lead")
-            write_out = s_full.run_write("chapters/chapter_1.md", "x", role="lead")
+        with mock.patch.dict(novel_agent.__dict__, {"check_permission": fake_check_permission}):
+            read_out = novel_agent.run_read("chapters/chapter_1.md", role="lead")
+            write_out = novel_agent.run_write("chapters/chapter_1.md", "x", role="lead")
 
         self.assertIn("denied-by-test", read_out)
         self.assertIn("denied-by-test", write_out)
@@ -291,12 +291,12 @@ class LeadToolWiringTests(unittest.TestCase):
         self.assertIn("blocked_by_ref", item_props)
 
     def test_task_create_handler_uses_guard_function(self):
-        self.assertIs(s_full.TOOL_HANDLERS["task_create"], s_full._task_create_with_guard)
+        self.assertIs(novel_agent.TOOL_HANDLERS["task_create"], novel_agent._task_create_with_guard)
 
     def test_finalize_apply_only_no_chapter_done(self):
         """REPL finalization 命令只保留 /finalize_apply，旧命令一律不处理。"""
         for legacy in ("/chapter_done", "/finalize_retry_graph", "/finalize_skip"):
-            self.assertIsNone(s_full._handle_repl_finalization_commands(legacy, "", []), legacy)
+            self.assertIsNone(novel_agent._handle_repl_finalization_commands(legacy, "", []), legacy)
 
         applied = []
         cleared = []
@@ -312,18 +312,18 @@ class LeadToolWiringTests(unittest.TestCase):
             clear_all=lambda: cleared.append(True),
         )
         quiet = {"FINALIZATION": fake_fin, "safe_print_text": lambda text: None, "log_event": lambda *a: None}
-        with mock.patch.dict(s_full.__dict__, quiet):
-            result = s_full._handle_repl_finalization_commands("/finalize_apply", "", [])
+        with mock.patch.dict(novel_agent.__dict__, quiet):
+            result = novel_agent._handle_repl_finalization_commands("/finalize_apply", "", [])
 
         self.assertEqual("continue", result)
         self.assertEqual(["ledger", "cards", "graph"], [domain for domain, _ in applied])
-        self.assertTrue(all(graph_apply is s_full.apply_graph_actions for _, graph_apply in applied))
+        self.assertTrue(all(graph_apply is novel_agent.apply_graph_actions for _, graph_apply in applied))
         self.assertEqual([True], cleared)
 
         # 无待落盘内容时提示并结束
         quiet["FINALIZATION"] = types.SimpleNamespace(has_pending_actions=lambda: False)
-        with mock.patch.dict(s_full.__dict__, quiet):
-            self.assertEqual("continue", s_full._handle_repl_finalization_commands("/finalize_apply", "", []))
+        with mock.patch.dict(novel_agent.__dict__, quiet):
+            self.assertEqual("continue", novel_agent._handle_repl_finalization_commands("/finalize_apply", "", []))
 
 
 if __name__ == "__main__":

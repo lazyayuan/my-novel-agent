@@ -28,19 +28,19 @@ def _simulate_write_file_for_member(
     name: str, path: str, content: str,
     workdir: Path, ledger_root: Path, permissions_config,
 ) -> str:
-    """Replicate s_full._write_file_for_member logic exactly.
+    """Replicate novel_agent._write_file_for_member logic exactly.
 
     Uses real run_write (permission check + disk I/O) and real trial_apply.
     """
     # Import here to allow module-level patching of WORKDIR/LEDGER_ROOT/PERMISSIONS_CONFIG
-    import my_novel_agent.s_full as s_full
-    with mock.patch.object(s_full, "WORKDIR", workdir), \
-         mock.patch.object(s_full, "LEDGER_ROOT", ledger_root), \
-         mock.patch.object(s_full, "PERMISSIONS_CONFIG", permissions_config):
-        base = s_full.run_write(path, content, role=name)
+    import my_novel_agent.novel_agent as novel_agent
+    with mock.patch.object(novel_agent, "WORKDIR", workdir), \
+         mock.patch.object(novel_agent, "LEDGER_ROOT", ledger_root), \
+         mock.patch.object(novel_agent, "PERMISSIONS_CONFIG", permissions_config):
+        base = novel_agent.run_write(path, content, role=name)
         if name == "writer_agent" and not base.startswith("Error:"):
             try:
-                resolved = s_full.safe_path(path)
+                resolved = novel_agent.safe_path(path)
                 norm = resolved.relative_to(workdir).as_posix()
             except (ValueError, OSError):
                 norm = path.replace("\\", "/")
@@ -53,7 +53,7 @@ def _simulate_write_file_for_member(
                     actions = actions_data.get("actions", []) if isinstance(actions_data, dict) else []
                 except (json.JSONDecodeError, TypeError):
                     return base
-                chapter_id = s_full.read_finalization_chapter_id(workdir)
+                chapter_id = novel_agent.read_finalization_chapter_id(workdir)
                 report = trial_apply(workdir, ledger_root, chapter_id, domain, actions)
                 base = base + "\n" + format_trial_report(domain, chapter_id, report)
     return base

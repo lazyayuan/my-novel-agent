@@ -112,7 +112,7 @@ python -m unittest tests.test_trace_logging -v
 
 ```
 src/my_novel_agent/
-├── s_full.py  (REPL + 编排：工具注册、模型调用循环、团队协作、运行时接线)
+├── novel_agent.py  (REPL + 编排：工具注册、模型调用循环、团队协作、运行时接线)
 ├── cli.py               入口点（novel-agent 命令 / python -m my_novel_agent）
 ├── __main__.py          python -m 支持
 ├── 领域模块

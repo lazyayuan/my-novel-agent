@@ -2,7 +2,7 @@
 
 Extracts the shared loop skeleton (model calling, tool dispatch, compaction,
 token observation, error circuit-breaking) from the three duplicate loops
-in s_full.py (lead / teammate / subagent).
+in novel_agent.py (lead / teammate / subagent).
 """
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
@@ -282,7 +282,7 @@ def _emit_token_summary(config: AgentLoopConfig, usage: Dict[str, Any]) -> None:
 # Shared model-round infrastructure (Issue #4/#5 内置化)
 #
 # 三处 _model_call 闭包（lead/teammate/subagent）共享的请求流水线与压缩逻辑。
-# 通过显式回调注入依赖，保持骨架可测试、不耦合 s_full 全局。
+# 通过显式回调注入依赖，保持骨架可测试、不耦合 novel_agent 全局。
 # ---------------------------------------------------------------------------
 
 @dataclass

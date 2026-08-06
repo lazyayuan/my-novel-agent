@@ -5,7 +5,7 @@ from pathlib import Path
 class NovelReplWiringTests(unittest.TestCase):
     def test_repl_wires_novel_commands(self):
         root = Path(__file__).resolve().parents[1]
-        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
+        source = (root / "src" / "my_novel_agent" / "novel_agent.py").read_text(encoding="utf-8")
 
         self.assertIn('if cmd == "/novel status":', source)
         self.assertIn('if cmd == "/novel list":', source)

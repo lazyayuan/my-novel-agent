@@ -21,8 +21,8 @@ class ProgressReporterTests(unittest.TestCase):
             emit_fn=lines.append,
         )
 
-        first = reporter.emit("lead", "执行中", "读取 s_full.py", "下一步分析输出")
-        second = reporter.emit("lead", "执行中", "读取 s_full.py", "下一步分析输出")
+        first = reporter.emit("lead", "执行中", "读取 novel_agent.py", "下一步分析输出")
+        second = reporter.emit("lead", "执行中", "读取 novel_agent.py", "下一步分析输出")
 
         self.assertTrue(first)
         self.assertTrue(second)
@@ -39,8 +39,8 @@ class ProgressReporterTests(unittest.TestCase):
             emit_fn=lines.append,
         )
 
-        first = reporter.emit("lead", "执行中", "读取 s_full.py", "下一步分析输出")
-        second = reporter.emit("lead", "执行中", "读取 s_full.py", "下一步检查测试")
+        first = reporter.emit("lead", "执行中", "读取 novel_agent.py", "下一步分析输出")
+        second = reporter.emit("lead", "执行中", "读取 novel_agent.py", "下一步检查测试")
 
         self.assertTrue(first)
         self.assertTrue(second)
@@ -257,17 +257,17 @@ class ProgressReporterTests(unittest.TestCase):
 
 
 class RenderTodoProgressTests(unittest.TestCase):
-    """Test _render_todo_progress function loaded from s_full.py."""
+    """Test _render_todo_progress function loaded from novel_agent.py."""
 
     @staticmethod
     def _load():
         root = Path(__file__).resolve().parents[1]
-        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-        module = ast.parse(source, filename="s_full.py")
+        source = (root / "src" / "my_novel_agent" / "novel_agent.py").read_text(encoding="utf-8")
+        module = ast.parse(source, filename="novel_agent.py")
         for node in module.body:
             if isinstance(node, ast.FunctionDef) and node.name == "_render_todo_progress":
                 fragment = ast.Module(body=[node], type_ignores=[])
-                code = compile(fragment, filename="s_full.py", mode="exec")
+                code = compile(fragment, filename="novel_agent.py", mode="exec")
                 namespace = {}
                 exec(code, namespace)
                 return namespace["_render_todo_progress"]
@@ -305,19 +305,19 @@ class RenderTodoProgressTests(unittest.TestCase):
 
 
 class ToolProgressSnapshotTests(unittest.TestCase):
-    """Test _tool_progress_snapshot function loaded from s_full.py."""
+    """Test _tool_progress_snapshot function loaded from novel_agent.py."""
 
     @staticmethod
     def _load():
         root = Path(__file__).resolve().parents[1]
-        source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-        module = ast.parse(source, filename="s_full.py")
+        source = (root / "src" / "my_novel_agent" / "novel_agent.py").read_text(encoding="utf-8")
+        module = ast.parse(source, filename="novel_agent.py")
         funcs = []
         for node in module.body:
             if isinstance(node, ast.FunctionDef) and node.name in {"_render_todo_progress", "_tool_progress_snapshot"}:
                 funcs.append(node)
         fragment = ast.Module(body=funcs, type_ignores=[])
-        code = compile(fragment, filename="s_full.py", mode="exec")
+        code = compile(fragment, filename="novel_agent.py", mode="exec")
         namespace = {}
         exec(code, namespace)
         return namespace["_tool_progress_snapshot"]

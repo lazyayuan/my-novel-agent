@@ -1,6 +1,6 @@
 """lead agent_loop 迁移到 AgentLoop 后的 OpenViking 记忆注入回归测试。
 
-harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+harness：直接 import my_novel_agent.novel_agent，用 mock.patch.dict 替换
 stream_messages_create 等模块级依赖；_prepare_turn_memory_block 与
 _resolve_turn_query_text 走真实模块函数，fake runtime 满足其接口
 （prepare_turn 返回 ok/result/memory_block/used_contexts，session_id
@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 
 
 class _FakeResponse:
@@ -130,8 +130,8 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
         }
 
     def _run(self, messages, turn_query=""):
-        with mock.patch.dict(s_full.__dict__, self._base_patches()):
-            s_full.agent_loop(messages, turn_query)
+        with mock.patch.dict(novel_agent.__dict__, self._base_patches()):
+            novel_agent.agent_loop(messages, turn_query)
         return messages
 
     def test_memory_block_injected_into_messages_tail(self):
@@ -181,17 +181,17 @@ class ResolveTurnQueryTextTests(unittest.TestCase):
 
     def test_prefers_explicit_turn_query(self):
         messages = [{"role": "user", "content": "旧输入"}]
-        self.assertEqual("显式输入", s_full._resolve_turn_query_text(messages, "显式输入"))
+        self.assertEqual("显式输入", novel_agent._resolve_turn_query_text(messages, "显式输入"))
 
     def test_fallback_to_last_user_message(self):
         messages = [{"role": "user", "content": "第一句"}, {"role": "assistant", "content": "回复"}]
-        self.assertEqual("第一句", s_full._resolve_turn_query_text(messages, ""))
+        self.assertEqual("第一句", novel_agent._resolve_turn_query_text(messages, ""))
 
     def test_trims_injected_memory_block_from_tail(self):
         # lead 注入把记忆块拼进尾部 user 消息：真实文本在 <novel_memory> 前
         content = "回忆一下主角的秘密\n\n<novel_memory>\n过去记忆块\n</novel_memory>"
         messages = [{"role": "user", "content": content}]
-        self.assertEqual("回忆一下主角的秘密", s_full._resolve_turn_query_text(messages, ""))
+        self.assertEqual("回忆一下主角的秘密", novel_agent._resolve_turn_query_text(messages, ""))
 
     def test_skips_pure_memory_message(self):
         # 若一条 user 消息本身就是记忆块（无真实文本），整条无效 → 继续往前找
@@ -200,7 +200,7 @@ class ResolveTurnQueryTextTests(unittest.TestCase):
             {"role": "assistant", "content": "回答"},
             {"role": "user", "content": "<novel_memory>\n记忆块\n</novel_memory>"},
         ]
-        self.assertEqual("真实问题", s_full._resolve_turn_query_text(messages, ""))
+        self.assertEqual("真实问题", novel_agent._resolve_turn_query_text(messages, ""))
 
 
 if __name__ == "__main__":

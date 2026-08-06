@@ -1,4 +1,4 @@
-"""记忆运行时工厂选择与 s_full commit 接线测试。"""
+"""记忆运行时工厂选择与 novel_agent commit 接线测试。"""
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,8 +59,8 @@ class _RecordingRuntime:
 
 class CommitWiringTests(unittest.TestCase):
     def setUp(self):
-        from my_novel_agent import s_full
-        self.s_full = s_full
+        from my_novel_agent import novel_agent
+        self.novel_agent = novel_agent
 
     def _call(self, runtime, **kwargs):
         patches = {
@@ -68,8 +68,8 @@ class CommitWiringTests(unittest.TestCase):
             "_LAST_LEAD_SYSTEM_PROMPT": kwargs.pop("_last_system", ""),
             "log_event": lambda *a, **k: None,
         }
-        with mock.patch.dict(self.s_full.__dict__, patches):
-            return self.s_full._request_openviking_commit("manual", allow_disabled=True, **kwargs)
+        with mock.patch.dict(self.novel_agent.__dict__, patches):
+            return self.novel_agent._request_openviking_commit("manual", allow_disabled=True, **kwargs)
 
     def test_commit_passes_messages_and_system_through(self):
         runtime = _RecordingRuntime()
@@ -126,8 +126,8 @@ class MemoryModelCallTests(unittest.TestCase):
     """_memory_model_call 的 tools 透传（提取同构 / 召回为空）。"""
 
     def setUp(self):
-        from my_novel_agent import s_full
-        self.s_full = s_full
+        from my_novel_agent import novel_agent
+        self.novel_agent = novel_agent
 
     def _call(self, **kwargs):
         captured = {}
@@ -145,8 +145,8 @@ class MemoryModelCallTests(unittest.TestCase):
             "stream_messages_create": fake_stream,
             "max_output_tokens_for_model": lambda _model: 128,
         }
-        with mock.patch.dict(self.s_full.__dict__, patches):
-            self.s_full._memory_model_call(**kwargs)
+        with mock.patch.dict(self.novel_agent.__dict__, patches):
+            self.novel_agent._memory_model_call(**kwargs)
         return captured
 
     def test_extraction_tools_forwarded(self):
@@ -183,8 +183,8 @@ class MemoryModelCallTests(unittest.TestCase):
             "max_output_tokens_for_model": lambda _model: 128,
             "TRACE": None,
         }
-        with mock.patch.dict(self.s_full.__dict__, patches):
-            out = self.s_full._memory_model_call(
+        with mock.patch.dict(self.novel_agent.__dict__, patches):
+            out = self.novel_agent._memory_model_call(
                 system="s", messages=[{"role": "user", "content": "hi"}]
             )
         self.assertEqual(out, '{"selected_memories": ["user_writing_style_preference.md"]}')
@@ -194,8 +194,8 @@ class MemoryTraceTests(unittest.TestCase):
     """记忆调用 trace：agent='memory' + purpose/触发元数据 + cache token。"""
 
     def setUp(self):
-        from my_novel_agent import s_full
-        self.s_full = s_full
+        from my_novel_agent import novel_agent
+        self.novel_agent = novel_agent
 
     def _patch(self, trace):
         class _Resp:
@@ -231,8 +231,8 @@ class MemoryTraceTests(unittest.TestCase):
 
         trace = _Trace()
         meta = {"purpose": "extraction", "reason": "round", "window": 4, "trailing": False}
-        with mock.patch.dict(self.s_full.__dict__, self._patch(trace)):
-            self.s_full._memory_model_call(
+        with mock.patch.dict(self.novel_agent.__dict__, self._patch(trace)):
+            self.novel_agent._memory_model_call(
                 system="s", messages=[{"role": "user", "content": "hi"}],
                 tools=[{"name": "t"}], trace_meta=meta,
             )
@@ -268,8 +268,8 @@ class MemoryTraceTests(unittest.TestCase):
                 pass
 
         trace = _Trace()
-        with mock.patch.dict(self.s_full.__dict__, self._patch(trace)):
-            self.s_full._memory_model_call(
+        with mock.patch.dict(self.novel_agent.__dict__, self._patch(trace)):
+            self.novel_agent._memory_model_call(
                 system="s", messages=[{"role": "user", "content": "hi"}],
                 trace_meta={"purpose": "recall"},
             )
@@ -285,8 +285,8 @@ class MemoryTraceTests(unittest.TestCase):
             def log_response(self, **kw):
                 raise AssertionError("不应记录")
 
-        with mock.patch.dict(self.s_full.__dict__, self._patch(_Trace())):
-            result = self.s_full._memory_model_call(
+        with mock.patch.dict(self.novel_agent.__dict__, self._patch(_Trace())):
+            result = self.novel_agent._memory_model_call(
                 system="s", messages=[{"role": "user", "content": "hi"}],
             )
         self.assertEqual("", result)

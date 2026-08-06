@@ -10,7 +10,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 
 
 class _FakeResponse:
@@ -98,7 +98,7 @@ class _FakeMemoryRuntime:
 
 
 def _make_teammate(bus, dispatch):
-    tm = object.__new__(s_full.TeammateManager)
+    tm = object.__new__(novel_agent.TeammateManager)
     tm.config = {"team_name": "default", "members": []}
     tm.bus = bus
     tm.task_mgr = None
@@ -175,7 +175,7 @@ class TeammateMemoryRecallTests(unittest.TestCase):
     def _run(self, name="writer_agent"):
         bus = _FakeBus(self.inbox_sequences)
         tm = _make_teammate(bus, self.dispatch)
-        with mock.patch.dict(s_full.__dict__, self.patches):
+        with mock.patch.dict(novel_agent.__dict__, self.patches):
             tm._loop(name, "writer", "do work")
         return tm, bus
 

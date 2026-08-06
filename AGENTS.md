@@ -65,12 +65,12 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - 除代码与命令示例外，沟通与说明统一使用中文。
 
 ## 项目概览
-- 这是一个 Python 3.9+ 的 novel-agent 原型，主入口是 `s_full.py`（必须在仓库根目录运行）。
+- 这是一个 Python 3.9+ 的 novel-agent 原型，主入口是 `novel_agent.py`（必须在仓库根目录运行）。
 - 当前已实现 8 个能力层：三账本、Neo4j 图谱、Prompt/Hook 运行时、章节终稿闸门、大纲+角色卡、固定三人协作管线、非 lead 日志扩展、graph-explorer 子代理。
 - 真实实现在仓库根目录；`src/` 目录目前未启用。
 
 ## 核心文件职责（精简）
-- `s_full.py`：REPL 与编排层（工具注册、模型循环、团队协作、运行时接线）。
+- `novel_agent.py`：REPL 与编排层（工具注册、模型循环、团队协作、运行时接线）。
 - `novel_ledgers.py`：账本解析/校验/预检/落盘与 brief。
 - `novel_outlines.py`：规范大纲路径、ID 校验、越界防护、brief。
 - `character_cards.py`：基础角色卡校验、运行时拼装、审阅式更新。
@@ -90,11 +90,11 @@ python -m venv .venv
 pip install -e .
 # 可选：复制模型模板并填入真实模型
 # Copy-Item config/models.example.json config/models.json
-python s_full.py
+python novel_agent.py
 ```
 
 ## 运行环境
-- `.env` 会被 `s_full.py` 自动加载。
+- `.env` 会被 `novel_agent.py` 自动加载。
 - 模型配置优先级：`config/models.json`（若存在） > `MODEL_ID`（fallback）。
 - `MODEL_ID`：当 `config/models.json` 缺失时必需。
 - `config/models.json` 必须满足：
@@ -173,7 +173,7 @@ python s_full.py
 - lead 仅是协调者：只拿只读上下文、`send_message`（含图谱查询）、任务板、队友通信、计划审批、`TodoWrite`、`load_skill`。
 - lead 禁止直接拿：shell、文件写、直接起子代理、后台命令、直接 teammate spawn、直接 claim task、idle、`graph_read_cypher`、任何故事状态写入工具。
 - 固定队友与通用队友可使用 `task` 做受控短期子代理委派；固定队友委派仍受原有写路径与任务归属边界限制。
-- 继续保持 `s_full.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
+- 继续保持 `novel_agent.py` 做编排、领域规则留在各自模块；不要把代码迁入 `src/`（除非用户明确要求）。
 
 ## 控制台进展播报约定
 - lead 与 teammate 的进展播报格式统一为：`[{agent}] {phase}: {summary} -> {next_step}`。

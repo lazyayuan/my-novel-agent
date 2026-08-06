@@ -32,7 +32,7 @@ class PromptTooLongDetectionTests(unittest.TestCase):
     """测试 _is_prompt_too_long 对不同错误消息的兼容性。"""
 
     def _call(self, message: str) -> bool:
-        from my_novel_agent.s_full import _is_prompt_too_long
+        from my_novel_agent.novel_agent import _is_prompt_too_long
         return _is_prompt_too_long(_make_bad_request_error(message))
 
     def test_standard_message(self):
@@ -61,7 +61,7 @@ class ForceTruncateTests(unittest.TestCase):
     """测试 _force_truncate_messages 的裁剪逻辑。"""
 
     def _call(self, messages: list, target: int = 100) -> list:
-        from my_novel_agent.s_full import _force_truncate_messages
+        from my_novel_agent.novel_agent import _force_truncate_messages
         return _force_truncate_messages(messages, target_tokens=target)
 
     def test_short_messages_unchanged(self):
@@ -83,7 +83,7 @@ class ForceTruncateTests(unittest.TestCase):
     def test_respects_target_tokens(self):
         msgs = [{"role": "user", "content": "x " * 1000} for _ in range(20)]
         result = self._call(msgs, target=200)
-        from my_novel_agent.s_full import estimate_tokens
+        from my_novel_agent.novel_agent import estimate_tokens
         total = estimate_tokens(result)
         self.assertLessEqual(total, 2500)
 
@@ -91,8 +91,8 @@ class ForceTruncateTests(unittest.TestCase):
 class StreamRetryTests(unittest.TestCase):
     """测试 stream_messages_create 的重试行为（仅测试非流式路径 print_stream=False）。"""
 
-    @patch("my_novel_agent.s_full.rule_compact_messages")
-    @patch("my_novel_agent.s_full.client")
+    @patch("my_novel_agent.novel_agent.rule_compact_messages")
+    @patch("my_novel_agent.novel_agent.client")
     def test_prompt_too_long_tier1_success(self, mock_client, mock_compact):
         """400(prompt-too-long) → tier1 压缩 → 重试成功。"""
         success_resp = _Response()
@@ -105,7 +105,7 @@ class StreamRetryTests(unittest.TestCase):
             changed=True, tier=1, stats={},
         )
 
-        from my_novel_agent.s_full import stream_messages_create
+        from my_novel_agent.novel_agent import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -115,8 +115,8 @@ class StreamRetryTests(unittest.TestCase):
         mock_compact.assert_called_once()
         self.assertEqual(mock_compact.call_args[1]["tier"], 1)
 
-    @patch("my_novel_agent.s_full.rule_compact_messages")
-    @patch("my_novel_agent.s_full.client")
+    @patch("my_novel_agent.novel_agent.rule_compact_messages")
+    @patch("my_novel_agent.novel_agent.client")
     def test_prompt_too_long_tier1_fail_tier2_success(self, mock_client, mock_compact):
         """400 → tier1 压缩 → 仍失败 → tier2 压缩 → 成功。"""
         success_resp = _Response()
@@ -130,7 +130,7 @@ class StreamRetryTests(unittest.TestCase):
             MagicMock(messages=[{"role": "user", "content": "t2"}], changed=True, tier=2, stats={}),
         ]
 
-        from my_novel_agent.s_full import stream_messages_create
+        from my_novel_agent.novel_agent import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -142,8 +142,8 @@ class StreamRetryTests(unittest.TestCase):
         self.assertEqual(mock_compact.call_args_list[0][1]["tier"], 1)
         self.assertEqual(mock_compact.call_args_list[1][1]["tier"], 2)
 
-    @patch("my_novel_agent.s_full.rule_compact_messages")
-    @patch("my_novel_agent.s_full.client")
+    @patch("my_novel_agent.novel_agent.rule_compact_messages")
+    @patch("my_novel_agent.novel_agent.client")
     def test_all_retries_fail_returns_none(self, mock_client, mock_compact):
         """所有重试均失败（tier1/tier2/force_truncate 都无法解决）→ return None。"""
         mock_client.messages.create.side_effect = [
@@ -157,7 +157,7 @@ class StreamRetryTests(unittest.TestCase):
             changed=True, tier=2, stats={},
         )
 
-        from my_novel_agent.s_full import stream_messages_create
+        from my_novel_agent.novel_agent import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "x" * 10000}],
@@ -167,8 +167,8 @@ class StreamRetryTests(unittest.TestCase):
         # rule_compact_messages 被调用 2 次（iter 0 tier1 一次 + iter 1 tier2 一次）；iter 2 走 force_truncate 不调 rule_compact_messages
         self.assertEqual(mock_compact.call_count, 2)
 
-    @patch("my_novel_agent.s_full.time.sleep")
-    @patch("my_novel_agent.s_full.client")
+    @patch("my_novel_agent.novel_agent.time.sleep")
+    @patch("my_novel_agent.novel_agent.client")
     def test_generic_error_backoff_retry(self, mock_client, mock_sleep):
         """非 400 错误 → 退避重试，不触发压缩。"""
         success_resp = _Response()
@@ -179,7 +179,7 @@ class StreamRetryTests(unittest.TestCase):
             success_resp,                       # 迭代 3
         ]
 
-        from my_novel_agent.s_full import stream_messages_create
+        from my_novel_agent.novel_agent import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "hello"}],
@@ -192,8 +192,8 @@ class StreamRetryTests(unittest.TestCase):
         mock_sleep.assert_any_call(2)
         mock_sleep.assert_any_call(3)
 
-    @patch("my_novel_agent.s_full.time.sleep")
-    @patch("my_novel_agent.s_full.client")
+    @patch("my_novel_agent.novel_agent.time.sleep")
+    @patch("my_novel_agent.novel_agent.client")
     def test_generic_error_all_retries_fail(self, mock_client, mock_sleep):
         """所有通用错误重试均失败 → return None。"""
         mock_client.messages.create.side_effect = [
@@ -203,7 +203,7 @@ class StreamRetryTests(unittest.TestCase):
             Exception("server error"),  # 迭代 3
         ]
 
-        from my_novel_agent.s_full import stream_messages_create
+        from my_novel_agent.novel_agent import stream_messages_create
         result = stream_messages_create(
             model="test", system="sys",
             messages=[{"role": "user", "content": "hello"}],

@@ -1,6 +1,6 @@
 """lead agent_loop 迁移到 AgentLoop 后的上下文压缩回归测试。
 
-harness：直接 import my_novel_agent.s_full，用 mock.patch.dict 替换
+harness：直接 import my_novel_agent.novel_agent，用 mock.patch.dict 替换
 stream_messages_create 等模块级依赖；fake 响应为骨架契约形态
 （属性对象 + dict 化 content 块 + dict 化 usage）。
 """
@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from my_novel_agent import s_full
+from my_novel_agent import novel_agent
 
 
 class _FakeResponse:
@@ -130,8 +130,8 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
 
     def _run(self, messages=None, turn_query=""):
         msgs = messages if messages is not None else [{"role": "user", "content": "hello"}]
-        with mock.patch.dict(s_full.__dict__, self._base_patches()):
-            s_full.agent_loop(msgs, turn_query)
+        with mock.patch.dict(novel_agent.__dict__, self._base_patches()):
+            novel_agent.agent_loop(msgs, turn_query)
         return msgs
 
     def _events(self, name):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 class TrialIntegrationTests(unittest.TestCase):
-    """模拟 _write_file_for_member 的 trial 触发逻辑（不依赖 s_full 导入）。"""
+    """模拟 _write_file_for_member 的 trial 触发逻辑（不依赖 novel_agent 导入）。"""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="novel_trial_integ_")

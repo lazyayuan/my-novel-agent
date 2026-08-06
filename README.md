@@ -154,7 +154,7 @@ novel-agent
 
 ```
 src/my_novel_agent/
-├── s_full.py                  # REPL 主循环 + 编排引擎（工具注册、模型调用、团队协作）
+├── novel_agent.py              # REPL 主循环 + 编排引擎（工具注册、模型调用、团队协作）
 ├── cli.py                     # CLI 入口点（novel-agent 命令）
 │
 ├── 领域层
@@ -216,7 +216,7 @@ src/my_novel_agent/
 │   └── novel_hotspots_server.py  # 热点数据抓取（起点/番茄新书榜）
 │
 └── eval/                      # 评测框架
-    ├── run.py                 # 评测编排（隔离 → 跑 s_full → 收 trace → 评分 → Judge）
+    ├── run.py                 # 评测编排（隔离 → 跑 novel_agent → 收 trace → 评分 → Judge）
     ├── judge.py               # LLM Judge 评分（rubric + transcript 打分）
     ├── scorers.py             # 确定性评分（ArtifactScorer / MetricDeltaScorer）
     ├── trace.py               # Trace 解析与指标聚合

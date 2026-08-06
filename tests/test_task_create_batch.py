@@ -26,26 +26,26 @@ class TaskCreateBatchTests(unittest.TestCase):
         """Build a minimal _task_create_with_guard-like function using real TaskManager."""
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from my_novel_agent.s_full import TaskManager
+        from my_novel_agent.novel_agent import TaskManager
         mgr = TaskManager.__new__(TaskManager)
         # Patch TASKS_DIR
-        import my_novel_agent.s_full as s_full
-        orig = s_full.TASKS_DIR
-        s_full.TASKS_DIR = self.tasks_dir
+        import my_novel_agent.novel_agent as novel_agent
+        orig = novel_agent.TASKS_DIR
+        novel_agent.TASKS_DIR = self.tasks_dir
         mgr.__init__()
         # Patch FINALIZATION to a no-op stub
         class StubFinalization:
             def load_plan(self): return None
             def has_pending_actions(self): return False
             def update_chapter_id(self, cid): pass
-        orig_fin = s_full.FINALIZATION
-        s_full.FINALIZATION = StubFinalization()
+        orig_fin = novel_agent.FINALIZATION
+        novel_agent.FINALIZATION = StubFinalization()
 
         def guard(**kw):
-            from my_novel_agent.s_full import _task_create_with_guard
+            from my_novel_agent.novel_agent import _task_create_with_guard
             return _task_create_with_guard(**kw)
 
-        return guard, lambda: setattr(s_full, 'TASKS_DIR', orig), lambda: setattr(s_full, 'FINALIZATION', orig_fin)
+        return guard, lambda: setattr(novel_agent, 'TASKS_DIR', orig), lambda: setattr(novel_agent, 'FINALIZATION', orig_fin)
 
     def _run_guard(self, **kw):
         guard, _, _ = self._create_guard()
@@ -96,8 +96,8 @@ class TaskCreateBatchTests(unittest.TestCase):
         ext = self._run_guard(chapter_id="CH-002", tasks=[{"subject": "ext", "context": "ext"}])
         ext_id = ext["created"][0]["id"]
         # 模拟上一章任务已完成，避免 guard 拦截跨章节创建
-        import my_novel_agent.s_full as s_full
-        with mock.patch.object(s_full.TASK_MGR, "has_pending_tasks", return_value=False):
+        import my_novel_agent.novel_agent as novel_agent
+        with mock.patch.object(novel_agent.TASK_MGR, "has_pending_tasks", return_value=False):
             result = self._run_guard(
                 chapter_id="CH-003",
                 tasks=[{"subject": "new", "context": "new", "blocked_by": [ext_id]}],
@@ -109,8 +109,8 @@ class TaskCreateBatchTests(unittest.TestCase):
         ext = self._run_guard(chapter_id="CH-002", tasks=[{"subject": "ext", "context": "ext"}])
         ext_id = ext["created"][0]["id"]
         # 模拟上一章任务已完成，避免 guard 拦截跨章节创建
-        import my_novel_agent.s_full as s_full
-        with mock.patch.object(s_full.TASK_MGR, "has_pending_tasks", return_value=False):
+        import my_novel_agent.novel_agent as novel_agent
+        with mock.patch.object(novel_agent.TASK_MGR, "has_pending_tasks", return_value=False):
             result = self._run_guard(
                 chapter_id="CH-003",
                 tasks=[
