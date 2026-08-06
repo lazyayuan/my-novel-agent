@@ -1,39 +1,13 @@
 import ast
-import types
 import unittest
 from pathlib import Path
 
+from my_novel_agent.progress_reporter import ProgressReporter
+from my_novel_agent.progress_reporter import to_public_progress
+
 
 def _load_progress_symbols():
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    wanted = []
-    for node in module.body:
-        if isinstance(node, ast.FunctionDef) and node.name in {
-            "_truncate_progress_text", "to_public_progress", "_format_tool_display",
-            "_env_key_for_agent",
-        }:
-            wanted.append(node)
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in {"_PROGRESS_TRUE_VALUES", "_PROGRESS_KNOWN_AGENTS"}:
-                    wanted.append(node)
-                    break
-        if isinstance(node, ast.ClassDef) and node.name == "ProgressReporter":
-            wanted.append(node)
-    fragment = ast.Module(body=wanted, type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
-    namespace = {
-        "time": __import__("time"),
-        "hashlib": __import__("hashlib"),
-        "re": __import__("re"),
-        "os": __import__("os"),
-        "sys": __import__("sys"),
-        "TOOL_META": {},
-    }
-    exec(code, namespace)
-    return namespace["ProgressReporter"], namespace["to_public_progress"]
+    return ProgressReporter, to_public_progress
 
 
 class ProgressReporterTests(unittest.TestCase):

@@ -74,6 +74,11 @@ from my_novel_agent.novel_workspace import NovelWorkspaceError
 from my_novel_agent.novel_workspace import NovelWorkspaceManager
 from my_novel_agent.runtime_logging import list_session_logs
 from my_novel_agent.todo_board import TodoManager
+from my_novel_agent.skill_loader import SkillLoader
+from my_novel_agent.user_questions import UserQuestionManager
+from my_novel_agent.progress_reporter import ProgressReporter
+from my_novel_agent.progress_reporter import to_public_progress
+from my_novel_agent.lead_session import LeadSession
 from my_novel_agent.session_store import SessionStore
 from my_novel_agent.runtime_logging import render_session_view
 from my_novel_agent.runtime_logging import RuntimeLogger
@@ -768,120 +773,10 @@ def log_event(event: str, component: str, data=None):
         LOGGER.log(event, component, data)
 
 
-_PROGRESS_SENSITIVE_RE = re.compile(
-    r"(api[_-]?key|token|password|secret|authorization|auth)",
-    re.IGNORECASE,
-)
+from my_novel_agent.progress_reporter import _PROGRESS_KNOWN_AGENTS
 
-
-def _truncate_progress_text(text: str, max_chars: int) -> str:
-    raw = str(text or "").strip()
-    if max_chars <= 0:
-        max_chars = 120
-    if len(raw) <= max_chars:
-        return raw
-    overflow = len(raw) - max_chars
-    return raw[:max_chars] + f"... [truncated {overflow} chars; total={len(raw)}]"
-
-
-def _normalize_preserving_newlines(text: str) -> str:
-    """归一化空白但保留换行结构。"""
-    lines = text.splitlines()
-    return "\n".join(" ".join(line.split()) for line in lines if line.strip())
-
-
-def to_public_progress(summary: str, next_step: str, *, max_chars: int = 120, is_error: bool = False) -> dict:
-    sensitive_re = globals().get("_PROGRESS_SENSITIVE_RE")
-    if sensitive_re is None:
-        sensitive_re = re.compile(
-            r"(api[_-]?key|token|password|secret|authorization|auth)",
-            re.IGNORECASE,
-        )
-    clean_summary = sensitive_re.sub("[REDACTED]", str(summary or ""))
-    clean_next_step = sensitive_re.sub("[REDACTED]", str(next_step or ""))
-    clean_summary = " ".join(clean_summary.split())
-    # 多行内容（如 TodoWrite）保留换行结构
-    has_newlines = "\n" in clean_next_step
-    clean_next_step = _normalize_preserving_newlines(clean_next_step) if has_newlines else " ".join(clean_next_step.split())
-    if not is_error:
-        clean_summary = _truncate_progress_text(clean_summary, max_chars)
-        if not has_newlines:
-            clean_next_step = _truncate_progress_text(clean_next_step, max_chars)
-    return {"summary": clean_summary, "next_step": clean_next_step}
-
-
-_PROGRESS_TRUE_VALUES = {"1", "true", "on", "yes"}
-_PROGRESS_KNOWN_AGENTS = {"plan_agent", "writer_agent", "graph_agent"}
 _FOCUSABLE_AGENTS = {"lead"} | _PROGRESS_KNOWN_AGENTS
 _current_focus: str = "lead"
-
-
-def _env_key_for_agent(agent: str) -> str:
-    return f"NOVEL_AGENT_PROGRESS_{agent.upper().replace('-', '_')}"
-
-
-class ProgressReporter:
-    def __init__(
-        self,
-        *,
-        min_interval_sec: int = 0,
-        max_chars: int = 120,
-        now_fn=None,
-        emit_fn=None,
-    ):
-        self.max_chars = max(32, int(max_chars))
-        self._emit_fn = emit_fn or safe_print_text
-        self._enabled_agents: set[str] = {"lead"}
-        for agent_name in _PROGRESS_KNOWN_AGENTS:
-            val = os.environ.get(_env_key_for_agent(agent_name), "")
-            if val.strip().lower() in _PROGRESS_TRUE_VALUES:
-                self._enabled_agents.add(agent_name)
-
-    def is_agent_enabled(self, agent: str) -> bool:
-        return agent in self._enabled_agents
-
-    def emit_tool_start(self, agent: str, tool_name: str, tool_input: dict | None = None) -> None:
-        if agent not in self._enabled_agents:
-            return
-        display = _format_tool_display(tool_name, tool_input)
-        sys.stdout.write("\n")
-        self._emit_fn(f"[{agent}] {display}")
-
-    def emit(
-        self,
-        agent: str,
-        phase: str,
-        summary: str,
-        next_step: str,
-        *,
-        force: bool = False,
-        is_error: bool = False,
-        error_text: str = "",
-    ) -> bool:
-        if agent not in self._enabled_agents:
-            return False
-        payload = to_public_progress(
-            summary,
-            next_step,
-            max_chars=self.max_chars,
-            is_error=is_error,
-        )
-        if payload['next_step']:
-            line = f"[{agent}] {phase}: {payload['summary']} -> {payload['next_step']}"
-        else:
-            line = f"[{agent}] {phase}: {payload['summary']}"
-        if is_error and error_text:
-            line = line + "\n" + str(error_text)
-        self._emit_fn(line)
-        return True
-
-    def set_focus(self, agent: str) -> None:
-        """单 agent 模式：只显示指定 agent 的输出。"""
-        self._enabled_agents = {agent}
-
-    def set_focus_all(self) -> None:
-        """全量模式：恢复 lead + 所有已知队友。"""
-        self._enabled_agents = {"lead"} | _PROGRESS_KNOWN_AGENTS
 
 
 def _render_todo_progress(output: str) -> str:
@@ -1016,195 +911,6 @@ def emit_progress(
         is_error=is_error,
         error_text=error_text,
     )
-
-
-class UserQuestionManager:
-    def __init__(self, *, emit_fn=None, now_fn=None):
-        self._emit_fn = emit_fn or safe_print_text
-        self._now_fn = now_fn or time.time
-        self._lock = threading.RLock()
-        self._cond = threading.Condition(self._lock)
-        self._pending = {}
-        self._pending_order = []
-        self._seq = 0
-
-    def _next_id_locked(self) -> str:
-        self._seq += 1
-        return f"Q{self._seq:04d}"
-
-    def _normalize_options(self, options) -> list:
-        if not isinstance(options, list):
-            return []
-        normalized = []
-        for item in options:
-            text = str(item or "").strip()
-            if text:
-                normalized.append(text)
-        return normalized
-
-    def _build_entry_locked(self, agent: str, question: str, context: str = "", options: list = None) -> dict:
-        now = float(self._now_fn())
-        entry = {
-            "id": self._next_id_locked(),
-            "agent": str(agent or "").strip() or "unknown",
-            "question": str(question or "").strip(),
-            "context": str(context or "").strip(),
-            "options": self._normalize_options(options),
-            "created_at": now,
-            "status": "pending",
-            "answered_at": None,
-            "answer": "",
-            "source": "",
-        }
-        self._pending[entry["id"]] = entry
-        self._pending_order.append(entry["id"])
-        return entry
-
-    def _emit_pending_question(self, entry: dict):
-        lines = [
-            f"[ask_user] {entry['id']} @{entry['agent']}: {entry['question']}",
-        ]
-        if entry.get("context"):
-            lines.append(f"[ask_user] context: {entry['context']}")
-        options = list(entry.get("options") or [])
-        if options:
-            lines.append(f"[ask_user] 选项：")
-            for i, opt in enumerate(options, 1):
-                lines.append(f"  {i}. {opt}")
-        lines.append(
-            f"[ask_user] 回答方式：直接输入可答复唯一待答问题，或使用 /answer {entry['id']} <内容>"
-        )
-        for line in lines:
-            self._emit_fn(line)
-
-    def ask_direct(
-        self,
-        agent: str,
-        question: str,
-        context: str = "",
-        options: list = None,
-        input_fn=input,
-    ) -> dict:
-        question_text = str(question or "").strip()
-        if not question_text:
-            return {"ok": False, "error": "question_required"}
-        context_text = str(context or "").strip()
-        option_list = self._normalize_options(options)
-        prompt_lines = [f"[ask_user] @{str(agent or '').strip() or 'lead'}: {question_text}"]
-        if context_text:
-            prompt_lines.append(f"context: {context_text}")
-        if option_list:
-            prompt_lines.append("选项：")
-            for i, opt in enumerate(options, 1):
-                prompt_lines.append(f"  {i}. {opt}")
-        prompt_lines.append("answer> ")
-        answer = str(input_fn("\n".join(prompt_lines)))
-        return {
-            "ok": True,
-            "question_id": None,
-            "agent": str(agent or "").strip() or "lead",
-            "question": question_text,
-            "answer": answer,
-            "source": "interactive_prompt",
-        }
-
-    def ask_and_wait(
-        self,
-        agent: str,
-        question: str,
-        context: str = "",
-        options: list = None,
-    ) -> dict:
-        question_text = str(question or "").strip()
-        if not question_text:
-            return {"ok": False, "error": "question_required"}
-        with self._cond:
-            entry = self._build_entry_locked(agent, question_text, context=context, options=options)
-        self._emit_pending_question(entry)
-        with self._cond:
-            while entry.get("status") == "pending":
-                self._cond.wait()
-            return {
-                "ok": True,
-                "question_id": entry.get("id"),
-                "agent": entry.get("agent"),
-                "question": entry.get("question"),
-                "answer": entry.get("answer", ""),
-                "source": entry.get("source", ""),
-            }
-
-    def submit_answer(self, answer: str, question_id: str = "", source: str = "manual") -> dict:
-        answer_text = str(answer or "")
-        if not answer_text.strip():
-            return {"ok": False, "error": "answer_required"}
-        qid = str(question_id or "").strip()
-        src = str(source or "").strip() or "manual"
-        with self._cond:
-            if qid:
-                entry = self._pending.get(qid)
-                if not entry:
-                    return {"ok": False, "error": "question_not_found", "question_id": qid}
-            else:
-                pending_ids = [item for item in self._pending_order if item in self._pending]
-                if not pending_ids:
-                    return {"ok": False, "error": "no_pending_questions"}
-                if len(pending_ids) > 1:
-                    return {
-                        "ok": False,
-                        "error": "multiple_pending_questions",
-                        "pending_ids": pending_ids,
-                    }
-                qid = pending_ids[0]
-                entry = self._pending[qid]
-            entry["answer"] = answer_text
-            entry["source"] = src
-            entry["status"] = "answered"
-            entry["answered_at"] = float(self._now_fn())
-            self._pending.pop(qid, None)
-            self._pending_order = [item for item in self._pending_order if item != qid]
-            self._cond.notify_all()
-            return {
-                "ok": True,
-                "question_id": qid,
-                "agent": entry.get("agent"),
-                "question": entry.get("question"),
-                "answer": answer_text,
-                "source": src,
-            }
-
-    def pending_snapshot(self) -> list:
-        with self._lock:
-            items = []
-            for qid in self._pending_order:
-                entry = self._pending.get(qid)
-                if not entry:
-                    continue
-                items.append(
-                    {
-                        "id": entry.get("id"),
-                        "agent": entry.get("agent"),
-                        "question": entry.get("question"),
-                        "context": entry.get("context"),
-                        "options": list(entry.get("options") or []),
-                        "created_at": entry.get("created_at"),
-                    }
-                )
-            return items
-
-    def render_pending(self) -> str:
-        pending = self.pending_snapshot()
-        if not pending:
-            return "(no pending user questions)"
-        lines = []
-        for item in pending:
-            line = f"{item['id']} @{item['agent']}: {item['question']}"
-            if item.get("context"):
-                line = line + f" | context={item['context']}"
-            options = list(item.get("options") or [])
-            if options:
-                line = line + f" | options={' | '.join(options)}"
-            lines.append(line)
-        return "\n".join(lines)
 
 
 def build_agent_log_context(
@@ -1761,50 +1467,6 @@ def run_subagent(prompt: str, agent_type: str = "Explore", caller_name: str = ""
 
 
 # === SECTION: skills (s05) ===
-class SkillLoader:
-    def __init__(self, skills_dir: Path):
-        self.skills = {}
-        if skills_dir.exists():
-            for f in sorted(skills_dir.rglob("SKILL.md")):
-                text = f.read_text(encoding="utf-8")
-                match = re.match(r"^---\n(.*?)\n---\n(.*)", text, re.DOTALL)
-                meta, body = {}, text
-                if match:
-                    for line in match.group(1).strip().splitlines():
-                        if ":" in line:
-                            k, v = line.split(":", 1)
-                            meta[k.strip()] = v.strip()
-                    body = match.group(2).strip()
-                name = meta.get("name", f.parent.name)
-                # agent_callable 默认 true
-                if "agent_callable" not in meta:
-                    meta["agent_callable"] = "true"
-                self.skills[name] = {"meta": meta, "body": body}
-
-    def descriptions(self) -> str:
-        if not self.skills: return "(no skills)"
-        return "\n".join(f"  - {n}: {s['meta'].get('description', '-')}" for n, s in self.skills.items())
-
-    def metadata(self) -> list:
-        """返回 agent_callable=true 的 skill列表，用于 load_skill 工具。"""
-        return [
-            {"name": name, "description": skill["meta"].get("description", "-")}
-            for name, skill in self.skills.items()
-            if skill["meta"].get("agent_callable", "true").lower() == "true"
-        ]
-
-    def get_agent_target(self, name: str) -> str:
-        """获取 skill的目标 agent，未指定返回 None。"""
-        s = self.skills.get(name)
-        if not s: return None
-        return s["meta"].get("agent") or None
-
-    def load(self, name: str) -> str:
-        s = self.skills.get(name)
-        if not s: return f"Error: Unknown skill '{name}'. Available: {', '.join(self.skills.keys())}"
-        return f"<skill name=\"{name}\">\n{s['body']}\n</skill>"
-
-
 # === SECTION: compression (s06) ===
 def estimate_tokens(messages: list) -> int:
     return len(json.dumps(messages, default=str)) // 4
@@ -3260,7 +2922,7 @@ TASK_MGR = TaskManager()
 BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
-USER_QUESTIONS = UserQuestionManager()
+USER_QUESTIONS = UserQuestionManager(emit_fn=safe_print_text)
 set_user_questions(USER_QUESTIONS)
 
 # 动态注册 skill为斜杠命令
@@ -4028,6 +3690,7 @@ PROGRESS = ProgressReporter(
     max_chars=120,
     now_fn=time.time,
     emit_fn=safe_print_text,
+    format_tool_display=_format_tool_display,
 )
 
 from my_novel_agent.finalization_http_proxy import start_proxy_server
@@ -4364,75 +4027,6 @@ def should_inject_polling_guard(window: list, threshold: int = 3) -> bool:
     if len(window) < threshold:
         return False
     return all(t in POLLING_QUERY_TOOLS for t in window[-threshold:])
-
-
-class LeadSession:
-    """常驻 daemon 线程：idle/work 状态机，独占 history。"""
-
-    def __init__(self, bus: "MessageBus", history: list):
-        self._bus = bus
-        self._input_queue: queue.Queue = queue.Queue()
-        self._stop_event = threading.Event()
-        self._wake_event = bus.get_wake_event("lead_agent")
-        self._history = history
-        self._history_snapshot: list = list(history[-20:])
-        self._agent_loop_fn = agent_loop
-        self._on_round_end = None  # callback(history) for persistence
-        self._thread: threading.Thread = None
-
-    @property
-    def history_snapshot(self) -> list:
-        return list(self._history_snapshot)
-
-    def start(self):
-        self._thread = threading.Thread(target=self._run, daemon=True, name="lead-session")
-        self._thread.start()
-
-    def stop(self, timeout: float = 30):
-        self._stop_event.set()
-        self._wake_event.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
-
-    def submit_input(self, text: str):
-        self._input_queue.put(text)
-        self._wake_event.set()
-
-    def _run(self):
-        while not self._stop_event.is_set():
-            # IDLE
-            self._wake_event.wait(timeout=POLL_INTERVAL)
-            self._wake_event.clear()
-            if self._stop_event.is_set():
-                break
-            # WORK
-            self._do_work()
-
-    def _do_work(self):
-        while not self._stop_event.is_set():
-            turn_query = None
-            has_work = False
-            # 用户输入优先
-            try:
-                item = self._input_queue.get_nowait()
-                self._history.append({"role": "user", "content": item})
-                turn_query = item
-                has_work = True
-            except queue.Empty:
-                pass
-            # inbox 消息
-            if not has_work:
-                inbox = self._bus.read_inbox("lead_agent")
-                if inbox:
-                    for msg in inbox:
-                        self._history.append({"role": "user", "content": json.dumps(msg, ensure_ascii=False)})
-                    has_work = True
-            if not has_work:
-                break
-            self._agent_loop_fn(self._history, turn_query=turn_query)
-            self._history_snapshot = list(self._history[-20:])
-            if self._on_round_end:
-                self._on_round_end(self._history)
 
 
 def agent_loop(messages: list, turn_query: str = ""):
@@ -5688,7 +5282,7 @@ def main():
         SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
         history = []
     repl_prompt = create_repl_prompt()
-    lead_session = LeadSession(BUS, history)
+    lead_session = LeadSession(BUS, history, agent_loop_fn=agent_loop, poll_interval=POLL_INTERVAL)
 
     # 记忆游标初始化：恢复/新建会话时置于 history 末尾（恢复的消息上一进程已见过）
     if MEMORY_RUNTIME is not None:

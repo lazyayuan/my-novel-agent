@@ -15,7 +15,8 @@ from pathlib import Path
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
-from my_novel_agent.s_full import LeadSession, MessageBus, POLL_INTERVAL
+from my_novel_agent.lead_session import LeadSession
+from my_novel_agent.task_messaging import MessageBus
 
 
 class TestLeadSessionIdleWork(unittest.TestCase):

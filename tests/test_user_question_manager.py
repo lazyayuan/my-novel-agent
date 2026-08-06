@@ -1,31 +1,13 @@
-import ast
 import threading
 import time
 import unittest
-from pathlib import Path
 
-
-def _load_question_manager_class():
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    cls_node = next(
-        node for node in module.body if isinstance(node, ast.ClassDef) and node.name == "UserQuestionManager"
-    )
-    fragment = ast.Module(body=[cls_node], type_ignores=[])
-    code = compile(fragment, filename="s_full.py", mode="exec")
-    namespace = {
-        "threading": threading,
-        "time": time,
-    }
-    exec(code, namespace)
-    return namespace["UserQuestionManager"]
+from my_novel_agent.user_questions import UserQuestionManager
 
 
 class UserQuestionManagerTests(unittest.TestCase):
     def test_direct_prompt_returns_structured_answer(self):
-        manager_cls = _load_question_manager_class()
-        manager = manager_cls(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 100.0)
+        manager = UserQuestionManager(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 100.0)
 
         result = manager.ask_direct(
             "lead",
@@ -42,8 +24,7 @@ class UserQuestionManagerTests(unittest.TestCase):
         self.assertIsNone(result["question_id"])
 
     def test_background_question_waits_and_resumes_after_submit(self):
-        manager_cls = _load_question_manager_class()
-        manager = manager_cls(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 200.0)
+        manager = UserQuestionManager(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 200.0)
         holder = {}
 
         def worker():
@@ -71,8 +52,7 @@ class UserQuestionManagerTests(unittest.TestCase):
         self.assertEqual("slash_answer", holder["result"]["source"])
 
     def test_direct_answer_requires_question_id_when_multiple_pending(self):
-        manager_cls = _load_question_manager_class()
-        manager = manager_cls(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 300.0)
+        manager = UserQuestionManager(emit_fn=lambda *_args, **_kwargs: None, now_fn=lambda: 300.0)
         holders = []
 
         def worker(prompt: str):
