@@ -4,30 +4,13 @@ Tests verify that each agent's todos are independent:
 - Agent A's TodoWrite doesn't overwrite Agent B's todos
 - render()/has_open_items() only sees the specified agent's items
 """
-import ast
 import unittest
-from pathlib import Path
 
-
-def _load_todo_manager_class():
-    root = Path(__file__).resolve().parents[1]
-    source = (root / "src" / "my_novel_agent" / "s_full.py").read_text(encoding="utf-8")
-    module = ast.parse(source, filename="s_full.py")
-    for node in module.body:
-        if isinstance(node, ast.ClassDef) and node.name == "TodoManager":
-            fragment = ast.Module(body=[node], type_ignores=[])
-            code = compile(fragment, filename="s_full.py", mode="exec")
-            namespace = {}
-            exec(code, namespace)
-            return namespace["TodoManager"]
-    raise RuntimeError("TodoManager not found")
+from my_novel_agent.todo_board import TodoManager
 
 
 def _make_todo(content="task", status="pending", activeForm="working"):
     return {"content": content, "status": status, "activeForm": activeForm}
-
-
-TodoManager = _load_todo_manager_class()
 
 
 class TodoManagerUpdateTests(unittest.TestCase):
