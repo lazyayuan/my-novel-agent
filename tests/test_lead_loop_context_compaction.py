@@ -36,7 +36,7 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         if len(self.calls) >= len(self._responses):
             raise AssertionError("stream_messages_create 调用次数超出预设响应数")
         self.calls.append({
@@ -45,6 +45,7 @@ class _FakeStream:
             "messages": copy.deepcopy(messages),
             "tools": tools,
             "max_tokens": max_tokens,
+            "protected_prefix_messages": protected_prefix_messages,
         })
         return self._responses[len(self.calls) - 1]
 
@@ -67,6 +68,7 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
         self.events = []
         self.progress_calls = []
         self.observed_payloads = []
+        self.prompt_build_calls = []
         self.tool_handlers = {"noop": lambda **_kw: "done"}
         self.stream = _FakeStream([_FakeResponse()])
         self.patch_overrides = {}
@@ -79,9 +81,14 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
             self.observed_payloads.append(copy.deepcopy(payload))
             return {"input_estimate": 1000, "payload_units": 1}
 
+        def _build_prompt(*args, **kwargs):
+            self.prompt_build_calls.append(copy.deepcopy(kwargs))
+            novel_context = (kwargs.get("runtime_context") or {}).get("novel_context", "")
+            return f"lead system prompt{novel_context}"
+
         patches = {
             "stream_messages_create": self.stream,
-            "PROMPTS": types.SimpleNamespace(build=lambda *a, **k: "lead system prompt"),
+            "PROMPTS": types.SimpleNamespace(build=_build_prompt),
             "TEAM": types.SimpleNamespace(config={"team_name": "default"}),
             "BG": types.SimpleNamespace(drain=lambda: []),
             "BUS": types.SimpleNamespace(read_inbox=lambda name: [], set_reply_target=lambda *a: None),
@@ -137,6 +144,55 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
     def _events(self, name):
         return [p for (e, _c, p) in self.events if e == name]
 
+    def test_novel_context_is_a_request_only_first_user_message(self):
+        """大纲退出 system，临时置顶请求，但不写入持久 history。"""
+        messages = [{"role": "user", "content": "hello"}]
+
+        self._run(messages)
+
+        request_messages = self.stream.calls[0]["messages"]
+        self.assertEqual({"role": "user", "content": "ctx"}, request_messages[0])
+        self.assertEqual("hello", request_messages[1]["content"])
+        self.assertEqual(1, self.stream.calls[0]["protected_prefix_messages"])
+        self.assertNotIn("ctx", self.stream.calls[0]["system"])
+        self.assertNotIn("novel_context", self.prompt_build_calls[0]["runtime_context"])
+        self.assertEqual(request_messages, self.observed_payloads[0]["messages"])
+        self.assertEqual("hello", messages[0]["content"])
+        self.assertFalse(any(message.get("content") == "ctx" for message in messages))
+
+    def test_empty_novel_context_does_not_add_a_message(self):
+        self.patch_overrides["_get_novel_context"] = lambda: ""
+
+        self._run()
+
+        self.assertEqual("hello", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual(0, self.stream.calls[0]["protected_prefix_messages"])
+
+    def test_novel_context_reloads_without_accumulating_across_model_rounds(self):
+        self.stream = _FakeStream([
+            _FakeResponse("tool_use", [_tool_use("noop")]),
+            _FakeResponse("end_turn", [{"type": "text", "text": "完成"}]),
+        ])
+        self.patch_overrides["_get_novel_context"] = (
+            lambda: f"ctx-{len(self.stream.calls) + 1}"
+        )
+        messages = [{"role": "user", "content": "hello"}]
+
+        self._run(messages)
+
+        self.assertEqual("ctx-1", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("ctx-2", self.stream.calls[1]["messages"][0]["content"])
+        for call in self.stream.calls:
+            context_messages = [
+                message for message in call["messages"]
+                if str(message.get("content", "")).startswith("ctx-")
+            ]
+            self.assertEqual(1, len(context_messages))
+        self.assertFalse(any(
+            str(message.get("content", "")).startswith("ctx-")
+            for message in messages
+        ))
+
     def test_rule_compaction_applied_before_model_call(self):
         """tier=2 → 规则压缩先于模型调用，stream 与观测 payload 均为压缩后消息。"""
         self.stream = _FakeStream([_FakeResponse("end_turn", [{"type": "text", "text": "完成"}])])
@@ -158,8 +214,10 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
 
         self._run()
 
-        self.assertEqual("[compacted]", self.stream.calls[0]["messages"][0]["content"])
-        self.assertEqual("[compacted]", self.observed_payloads[0]["messages"][0]["content"])
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("[compacted]", self.stream.calls[0]["messages"][1]["content"])
+        self.assertEqual("ctx", self.observed_payloads[0]["messages"][0]["content"])
+        self.assertEqual("[compacted]", self.observed_payloads[0]["messages"][1]["content"])
         compaction = self._events("context_compaction")
         self.assertEqual(1, len(compaction))
         self.assertEqual(2, compaction[0]["tier"])
@@ -187,8 +245,9 @@ class LeadLoopContextCompactionTests(unittest.TestCase):
         self.assertEqual(1, len(auto_calls))
         self.assertEqual(
             "<compressed_context>handoff</compressed_context>",
-            self.stream.calls[0]["messages"][0]["content"],
+            self.stream.calls[0]["messages"][1]["content"],
         )
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
         compaction = self._events("context_compaction")
         self.assertEqual(1, len(compaction))
         self.assertEqual(3, compaction[0]["tier"])

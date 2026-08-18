@@ -491,6 +491,45 @@ Return JSON only.
         self.assertIn("Return JSON only.", prompt)
         self.assertIn("Role: finalizer", prompt)
 
+    def test_repository_lead_prompt_defines_coordination_contract(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
+            tools_provider=lambda ctx: [
+                {"name": "task_create", "description": "Create tasks.", "input_schema": {"properties": {}}},
+                {"name": "task_list", "description": "List tasks.", "input_schema": {"properties": {}}},
+                {"name": "send_message", "description": "Send message.", "input_schema": {"properties": {}}},
+                {"name": "idle", "description": "End turn.", "input_schema": {"properties": {}}},
+            ],
+            skills_provider=lambda: [],
+        )
+
+        prompt = runtime.build(
+            "lead",
+            agent_name="lead",
+            agent_role="lead",
+            runtime_context={"novel_context": "NOVEL_CONTEXT_MARKER"},
+        )
+
+        for marker in (
+            "协调循环：路由 → 建链 → 交接 → 收敛",
+            "一个 batch 只覆盖一个章节",
+            'send_message(blocking=true, to="graph_agent")',
+            "graph_actions.json 已写入并通过 dry-run",
+            "已派发",
+            "草案就绪",
+            "已落盘",
+        ):
+            self.assertIn(marker, prompt)
+        self.assertIn('"blocked_by_ref": [0]', prompt)
+        self.assertIn('"blocked_by_ref": [1]', prompt)
+        self.assertIn("`graph_agent` 负责图谱查询及 graph 草案", prompt)
+        self.assertNotIn("`graph_agent` 负责图谱查询及终稿落盘", prompt)
+        self.assertLess(prompt.index("协调循环：路由 → 建链 → 交接 → 收敛"), prompt.index("NOVEL_CONTEXT_MARKER"))
+        self.assertLess(prompt.index("NOVEL_CONTEXT_MARKER"), prompt.index("=== DYNAMIC_BOUNDARY ==="))
+
     def test_repository_graph_agent_prompt_includes_hard_graph_guidance(self):
         repo_root = Path(__file__).resolve().parents[1]
         runtime = PromptRuntime(
@@ -504,18 +543,118 @@ Return JSON only.
             skills_provider=lambda: [],
         )
 
-        graph_prompt = runtime.build("graph_agent", agent_name="graph_agent", agent_role="graph_agent")
+        graph_prompt = runtime.build(
+            "graph_agent",
+            agent_name="graph_agent",
+            agent_role="graph_agent",
+            runtime_context={
+                "graph_project_id": "test-project",
+                "novel_context": "NOVEL_CONTEXT_MARKER",
+            },
+        )
         plan_prompt = runtime.build("plan_agent", agent_name="plan_agent", agent_role="planner")
 
-        self.assertIn("graph-confirmed", graph_prompt)
-        self.assertIn("graph_read_cypher", graph_prompt)
-        self.assertIn("graph_contract_summary.KINDS", graph_prompt)
-        self.assertIn("kind 级属性采样", graph_prompt)
-        self.assertIn("kind 级关系采样", graph_prompt)
-        self.assertIn("CALL db.labels()", graph_prompt)
-        self.assertIn("不是默认全量 schema 步骤", graph_prompt)
-        self.assertIn("不得捏造节点 ID", graph_prompt)
+        for marker in (
+            "查询服务",
+            "终稿草案",
+            "test-project",
+            "graph-confirmed",
+            "graph_read_cypher",
+            "`project_id` 与 `$project_id`",
+            "kind 级属性采样",
+            "kind 级关系采样",
+            "CALL db.labels()",
+            "metadata 查询不是默认全量 schema 步骤",
+            "不带 `actions` 参数的 `dryrun_graph_actions()`",
+            '仅返回 `{"ok": true}`',
+            "没有声称变更已经落盘",
+        ):
+            self.assertIn(marker, graph_prompt)
+        self.assertNotIn("graph_contract_summary.KINDS", graph_prompt)
         self.assertNotIn("ask_graph_explorer", plan_prompt)
+        self.assertLess(graph_prompt.index("查询服务"), graph_prompt.index("NOVEL_CONTEXT_MARKER"))
+        self.assertLess(graph_prompt.index("NOVEL_CONTEXT_MARKER"), graph_prompt.index("=== DYNAMIC_BOUNDARY ==="))
+
+    def test_repository_plan_prompt_defines_evidence_to_outline_workflow(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
+            tools_provider=lambda ctx: [
+                {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
+                {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
+                {"name": "get_ledger_brief", "description": "Read ledgers.", "input_schema": {"properties": {}}},
+                {"name": "send_message", "description": "Send message.", "input_schema": {"properties": {}}},
+            ],
+            skills_provider=lambda: [],
+        )
+
+        prompt = runtime.build(
+            "plan_agent",
+            agent_name="plan_agent",
+            agent_role="planner",
+            runtime_context={"novel_context": "NOVEL_CONTEXT_MARKER"},
+        )
+
+        for marker in (
+            "既成事实与规划提案",
+            'get_ledger_brief(current_chapter="CH-###")',
+            "`questions` 与 `caller_context`",
+            'send_message(blocking=true, to="graph_agent")',
+            "planning/outlines/global.md",
+            "planning/outlines/volumes/VOL-###.md",
+            "planning/outlines/chapters/CH-###.md",
+            "回读验收",
+            "Ledger 推进",
+        ):
+            self.assertIn(marker, prompt)
+        self.assertNotIn("## 写入规则（仅writer_agent）", prompt)
+        self.assertNotIn("## 思维链", prompt)
+        self.assertLess(prompt.index("既成事实与规划提案"), prompt.index("NOVEL_CONTEXT_MARKER"))
+        self.assertLess(prompt.index("NOVEL_CONTEXT_MARKER"), prompt.index("=== DYNAMIC_BOUNDARY ==="))
+
+    def test_repository_writer_prompt_defines_draft_trial_handoff_workflow(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        runtime = PromptRuntime(
+            workdir=repo_root,
+            model="test-model",
+            prompts_dir=_PACKAGE_PROMPTS_DIR,
+            tools_provider=lambda ctx: [
+                {"name": "read_file", "description": "Read file.", "input_schema": {"properties": {}}},
+                {"name": "write_file", "description": "Write file.", "input_schema": {"properties": {}}},
+                {"name": "get_ledger_brief", "description": "Read ledgers.", "input_schema": {"properties": {}}},
+                {"name": "get_character_cards", "description": "Read cards.", "input_schema": {"properties": {}}},
+                {"name": "send_message", "description": "Send message.", "input_schema": {"properties": {}}},
+            ],
+            skills_provider=lambda: [],
+        )
+
+        prompt = runtime.build(
+            "writer_agent",
+            agent_name="writer_agent",
+            agent_role="writer",
+            runtime_context={"novel_context": "NOVEL_CONTEXT_MARKER"},
+        )
+
+        for marker in (
+            "范围闸门",
+            "完整章节",
+            "chapters/chapter_N.md",
+            "`questions` 和 `caller_context`",
+            "顶层索引 → 区间索引 → 必要章节原文",
+            "planning/finalizations/finalization.json",
+            "同一批中每个角色最多一个 update action",
+            "没有 Trial Apply 段",
+            "status: PASS",
+            "需要 graph_agent 处理的事实变化",
+        ):
+            self.assertIn(marker, prompt)
+        self.assertNotIn("使用 `update_ledgers` 进行账本变更", prompt)
+        self.assertNotIn("## 思维链", prompt)
+        self.assertNotIn("/finalize_apply CH-###", prompt)
+        self.assertLess(prompt.index("范围闸门"), prompt.index("NOVEL_CONTEXT_MARKER"))
+        self.assertLess(prompt.index("NOVEL_CONTEXT_MARKER"), prompt.index("=== DYNAMIC_BOUNDARY ==="))
 
     def test_read_file_sources_section_removed_from_all_agents(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -575,13 +714,17 @@ Return JSON only.
             skills_provider=lambda: [],
         )
 
-        for section_name in ("update_ledgers", "update_characters", "update_graph"):
+        expected_markers = {
+            "update_ledgers": ("文件形状", "old", "new", "Trial Apply", "硬边界"),
+            "update_characters": ("稳定性门槛", "old_content", "new_content", "Trial Apply", "硬边界"),
+            "update_graph": ("分层提取", "Action 拓扑", "old", "new", "主时间线", "草案自检"),
+        }
+        for section_name, markers in expected_markers.items():
             with self.subTest(section_name=section_name):
                 section = (sections_dir / f"{section_name}.md").read_text(encoding="utf-8")
                 self.assertGreater(len(section.strip()), 500)
-                self.assertIn("Few-shot", section)
-                self.assertIn("内部推理", section)
-                self.assertIn("禁止", section)
+                for marker in markers:
+                    self.assertIn(marker, section)
 
         graph_prompt = runtime.build("graph_agent", agent_name="graph_agent", agent_role="graph_agent")
         self.assertIn("write_file", graph_prompt)
@@ -589,9 +732,9 @@ Return JSON only.
         self.assertNotIn("write_ledger_finalization_draft", graph_prompt)
         self.assertNotIn("write_character_card_finalization_draft", graph_prompt)
         self.assertNotIn("write_graph_finalization_draft", graph_prompt)
-        self.assertIn("完整 Markdown", graph_prompt)
+        self.assertIn('"schema_version": 1', graph_prompt)
         self.assertIn("分层提取", graph_prompt)
-        for marker in ("文本层", "事件层", "实体层", "状态层", "认知层", "操盘映射层"):
+        for marker in ("文本层", "时间线层", "事件层", "实体层", "状态层", "认知层", "操盘映射层"):
             self.assertIn(marker, graph_prompt)
         for marker in (
             "TL-MAIN",

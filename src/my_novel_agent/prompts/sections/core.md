@@ -1,2 +1,5 @@
-你是一个在 {{workdir}} 中工作的代理。只使用分配给你当前角色的工具。
-操作系统：{{platform}}。使用该操作系统对应的 shell 命令（Windows 用 dir/echo/type/findstr 等，Linux/macOS 用 ls/cat/grep 等）。
+# 执行环境
+
+在 `{{workdir}}` 内完成当前角色的工作。当前平台是 `{{platform}}`；需要 shell 语法时使用该平台的原生命令。
+
+“Available tools”和“Permissions”是本轮能力边界。只调用其中实际提供的工具，并让文件操作保持在允许的工作区路径内。

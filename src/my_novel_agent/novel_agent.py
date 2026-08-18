@@ -581,22 +581,33 @@ def _is_prompt_too_long(error: BadRequestError) -> bool:
     return any(kw in msg for kw in _PROMPT_TOO_LONG_KEYWORDS)
 
 
-def _force_truncate_messages(messages: list, target_tokens: int) -> list:
-    """强行裁剪 messages 到 target_tokens 左右。保留最后 4 条 + 裁剪占位符。"""
+def _force_truncate_messages(
+    messages: list,
+    target_tokens: int,
+    protected_prefix_messages: int = 0,
+) -> list:
+    """强行裁剪 messages 到 target_tokens 左右，保留指定前缀和最后 4 条。"""
     PROTECTED_TAIL = 4
     if not messages or estimate_tokens(messages) <= target_tokens:
         return list(messages)
-    if len(messages) <= PROTECTED_TAIL:
-        return list(messages[-PROTECTED_TAIL:])
-    tail = list(messages[-PROTECTED_TAIL:])
-    head = list(messages[:-PROTECTED_TAIL])
-    while head and estimate_tokens(head + tail) > target_tokens:
+    prefix_count = min(len(messages), max(0, int(protected_prefix_messages or 0)))
+    prefix = list(messages[:prefix_count])
+    remainder = list(messages[prefix_count:])
+    if len(remainder) <= PROTECTED_TAIL:
+        return prefix + remainder
+    tail = list(remainder[-PROTECTED_TAIL:])
+    head = list(remainder[:-PROTECTED_TAIL])
+    while head and estimate_tokens(prefix + head + tail) > target_tokens:
         head.pop(0)
     placeholder = {"role": "user", "content": "[上下文已裁剪：早期对话记录已移除]"}
-    return [placeholder] + head + tail
+    return prefix + [placeholder] + head + tail
 
 
-def _apply_compaction(messages: list, attempt: int) -> Optional[list]:
+def _apply_compaction(
+    messages: list,
+    attempt: int,
+    protected_prefix_messages: int = 0,
+) -> Optional[list]:
     """根据 attempt 序号选择压缩策略，返回压缩后的 messages。全部失败返回 None。
 
     attempt 与策略的对应关系（无 fallthrough）：
@@ -623,7 +634,11 @@ def _apply_compaction(messages: list, attempt: int) -> Optional[list]:
             return result.messages
         # tier2 也无效果，强制裁剪
         print(f"[stream] 规则压缩无效果, 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
-        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        truncated = _force_truncate_messages(
+            messages,
+            _FORCE_TRUNCATE_TARGET,
+            protected_prefix_messages=protected_prefix_messages,
+        )
         after_tokens = estimate_tokens(truncated)
         print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
         return truncated
@@ -636,23 +651,41 @@ def _apply_compaction(messages: list, attempt: int) -> Optional[list]:
             print(f"[stream] tier2 压缩完成: {before_tokens} → {after_tokens} tokens (节省 {pct}%)")
             return result.messages
         print(f"[stream] tier2 压缩无效果, 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
-        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        truncated = _force_truncate_messages(
+            messages,
+            _FORCE_TRUNCATE_TARGET,
+            protected_prefix_messages=protected_prefix_messages,
+        )
         after_tokens = estimate_tokens(truncated)
         print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
         return truncated
     if attempt == 2:
         print(f"[stream] 强制裁剪到 ~{_FORCE_TRUNCATE_TARGET} tokens...")
-        truncated = _force_truncate_messages(messages, _FORCE_TRUNCATE_TARGET)
+        truncated = _force_truncate_messages(
+            messages,
+            _FORCE_TRUNCATE_TARGET,
+            protected_prefix_messages=protected_prefix_messages,
+        )
         after_tokens = estimate_tokens(truncated)
         print(f"[stream] 裁剪完成: {before_tokens} → {after_tokens} tokens")
         return truncated
     return None
 
 
-def _handle_api_error(e, attempt: int, compacted: list, is_prompt_too_long: bool):
+def _handle_api_error(
+    e,
+    attempt: int,
+    compacted: list,
+    is_prompt_too_long: bool,
+    protected_prefix_messages: int = 0,
+):
     """处理 API 错误，返回 (should_continue, new_compacted)。"""
     if is_prompt_too_long and attempt < _MAX_RETRIES:
-        new_compacted = _apply_compaction(compacted, attempt) or compacted
+        new_compacted = _apply_compaction(
+            compacted,
+            attempt,
+            protected_prefix_messages=protected_prefix_messages,
+        ) or compacted
         return True, new_compacted
     if attempt < _MAX_RETRIES:
         wait = _RETRY_BACKOFF_BASE * (attempt + 1)
@@ -662,7 +695,17 @@ def _handle_api_error(e, attempt: int, compacted: list, is_prompt_too_long: bool
     return False, compacted
 
 
-def stream_messages_create(*, model: str, system: str, messages: list, tools: list, max_tokens: int, print_stream: bool = True, agent: str = ""):
+def stream_messages_create(
+    *,
+    model: str,
+    system: str,
+    messages: list,
+    tools: list,
+    max_tokens: int,
+    print_stream: bool = True,
+    agent: str = "",
+    protected_prefix_messages: int = 0,
+):
     """调用 Anthropic API，含分层重试：prompt-too-long → 压缩重试，其他错误 → 退避重试。"""
     # --- 非流式路径 ---
     if not print_stream:
@@ -676,13 +719,25 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
             except KeyboardInterrupt:
                 return None
             except BadRequestError as e:
-                cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
+                cont, compacted = _handle_api_error(
+                    e,
+                    attempt,
+                    compacted,
+                    _is_prompt_too_long(e),
+                    protected_prefix_messages=protected_prefix_messages,
+                )
                 if cont:
                     continue
                 print("[stream] 所有重试均失败，返回 None")
                 return None
             except Exception as e:
-                cont, compacted = _handle_api_error(e, attempt, compacted, False)
+                cont, compacted = _handle_api_error(
+                    e,
+                    attempt,
+                    compacted,
+                    False,
+                    protected_prefix_messages=protected_prefix_messages,
+                )
                 if cont:
                     continue
                 print("[stream] 所有重试均失败，返回 None")
@@ -750,14 +805,26 @@ def stream_messages_create(*, model: str, system: str, messages: list, tools: li
                 return None
         except BadRequestError as e:
             _stream_flush()
-            cont, compacted = _handle_api_error(e, attempt, compacted, _is_prompt_too_long(e))
+            cont, compacted = _handle_api_error(
+                e,
+                attempt,
+                compacted,
+                _is_prompt_too_long(e),
+                protected_prefix_messages=protected_prefix_messages,
+            )
             if cont:
                 continue
             print("[stream] 所有重试均失败，返回 None")
             return None
         except Exception as e:
             _stream_flush()
-            cont, compacted = _handle_api_error(e, attempt, compacted, False)
+            cont, compacted = _handle_api_error(
+                e,
+                attempt,
+                compacted,
+                False,
+                protected_prefix_messages=protected_prefix_messages,
+            )
             if cont:
                 continue
             print("[stream] 所有重试均失败，返回 None")
@@ -2382,7 +2449,6 @@ class TeammateManager:
                     agent_role=role,
                     team_name=team_name,
                     runtime_context={
-                        "novel_context": _get_novel_context(),
                         "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
                     },
                 )
@@ -2396,7 +2462,7 @@ class TeammateManager:
                 if fixed_teammate:
                     request_payload = {
                         "system": sys_prompt,
-                        "messages": messages,
+                        "messages": _messages_with_novel_context(messages),
                         "tools": tools,
                         "max_tokens": _mot,
                     }
@@ -2412,7 +2478,12 @@ class TeammateManager:
                         rt.compaction_callbacks(
                             plan_factory=lambda msgs: plan_context_compaction_fn(
                                 model_id=model_id,
-                                payload={"system": sys_prompt, "messages": msgs, "tools": tools, "max_tokens": _mot},
+                                payload={
+                                    "system": sys_prompt,
+                                    "messages": _messages_with_novel_context(msgs),
+                                    "tools": tools,
+                                    "max_tokens": _mot,
+                                },
                                 max_output_tokens=_mot,
                                 scope=usage_scope,
                             ),
@@ -2432,13 +2503,15 @@ class TeammateManager:
                     _inject_memory_to_messages(messages, mem_block)
 
                 # 模型请求（共享流水线）
+                request_messages = _messages_with_novel_context(messages)
+                protected_prefix_messages = len(request_messages) - len(messages)
                 trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
                 seg_state["trace_request_id"] = trace_request_id
                 # 捕获每 agent 注入前 system/tools 供提取复用（缓存前缀同构）
                 _LAST_TEAM_SYSTEM_PROMPTS[name] = sys_prompt
                 _LAST_TEAM_TOOLS[name] = tools
                 raw, _ = execute_model_round(
-                    messages,
+                    request_messages,
                     ModelRoundInfra(
                         agent=name, log_category="team", model_id=model_id,
                         system_prompt=sys_prompt, tools=tools,
@@ -2449,7 +2522,10 @@ class TeammateManager:
                         log_event=log_event,
                         trace=TRACE,
                         stream_create=lambda **kw: stream_messages_create(
-                            **kw, print_stream=_resolve_stream_enabled(name), agent=name,
+                            **kw,
+                            print_stream=_resolve_stream_enabled(name),
+                            agent=name,
+                            protected_prefix_messages=protected_prefix_messages,
                         ),
                         normalize_response=_normalize_model_response,
                     ),
@@ -3248,7 +3324,7 @@ def tools_for_prompt(context: dict = None) -> list:
 
 
 def _load_novel_context() -> str:
-    """动态加载核心世界观和当前卷纲，用于注入系统提示词。"""
+    """动态加载核心世界观和当前卷纲，用于构造请求首消息。"""
     parts = []
 
     # 加载核心世界观
@@ -3297,6 +3373,14 @@ def _get_novel_context() -> str:
         _novel_context_mtime = current_mtime
 
     return _novel_context_cache
+
+
+def _messages_with_novel_context(messages: list) -> list:
+    """返回模型请求视图：最新大纲为独立首条消息，持久 history 保持不变。"""
+    novel_context = _get_novel_context().strip()
+    if not novel_context:
+        return list(messages)
+    return [{"role": "user", "content": novel_context}, *messages]
 
 
 PROMPTS = PromptRuntime(
@@ -3851,7 +3935,6 @@ def agent_loop(messages: list, turn_query: str = ""):
             agent_role="lead",
             team_name=TEAM.config.get("team_name", "default"),
             runtime_context={
-                "novel_context": _get_novel_context(),
                 "graph_project_id": ACTIVE_GRAPH_PROJECT_ID or "未配置",
             },
         )
@@ -3867,7 +3950,7 @@ def agent_loop(messages: list, turn_query: str = ""):
         # 压缩（tier 2/3 共享逻辑）
         request_payload = {
             "system": system_prompt,
-            "messages": messages,
+            "messages": _messages_with_novel_context(messages),
             "tools": lead_tool_schemas,
             "max_tokens": _mot,
         }
@@ -3883,7 +3966,12 @@ def agent_loop(messages: list, turn_query: str = ""):
             rt.compaction_callbacks(
                 plan_factory=lambda msgs: plan_context_compaction_fn(
                     model_id=model_id,
-                    payload={"system": system_prompt, "messages": msgs, "tools": lead_tool_schemas, "max_tokens": _mot},
+                    payload={
+                        "system": system_prompt,
+                        "messages": _messages_with_novel_context(msgs),
+                        "tools": lead_tool_schemas,
+                        "max_tokens": _mot,
+                    },
                     max_output_tokens=_mot,
                     scope=usage_scope,
                 ),
@@ -3901,17 +3989,24 @@ def agent_loop(messages: list, turn_query: str = ""):
             loop_state["memory_injected"] = True
 
         # 模型请求（共享流水线）
+        request_messages = _messages_with_novel_context(messages)
+        protected_prefix_messages = len(request_messages) - len(messages)
         trace_request_id = f"req_{uuid.uuid4().hex[:8]}"
         loop_state["trace_request_id"] = trace_request_id
 
         def _lead_stream(**kw):
-            result = stream_messages_create(**kw, print_stream=_resolve_stream_enabled("lead"), agent="lead")
+            result = stream_messages_create(
+                **kw,
+                print_stream=_resolve_stream_enabled("lead"),
+                agent="lead",
+                protected_prefix_messages=protected_prefix_messages,
+            )
             if result is None:
                 raise KeyboardInterrupt
             return result
 
         raw, _ = execute_model_round(
-            messages,
+            request_messages,
             ModelRoundInfra(
                 agent="lead", log_category="lead_loop", model_id=model_id,
                 system_prompt=system_prompt, tools=lead_tool_schemas,

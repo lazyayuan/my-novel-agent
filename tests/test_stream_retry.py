@@ -87,6 +87,23 @@ class ForceTruncateTests(unittest.TestCase):
         total = estimate_tokens(result)
         self.assertLessEqual(total, 2500)
 
+    def test_preserves_protected_prefix_before_trim_placeholder(self):
+        from my_novel_agent.novel_agent import _force_truncate_messages
+        outline = {"role": "user", "content": "outline"}
+        msgs = [outline] + [
+            {"role": "user", "content": f"msg-{i} " * 100}
+            for i in range(20)
+        ]
+
+        result = _force_truncate_messages(
+            msgs,
+            target_tokens=50,
+            protected_prefix_messages=1,
+        )
+
+        self.assertEqual(outline, result[0])
+        self.assertIn("已裁剪", result[1]["content"])
+
 
 class StreamRetryTests(unittest.TestCase):
     """测试 stream_messages_create 的重试行为（仅测试非流式路径 print_stream=False）。"""

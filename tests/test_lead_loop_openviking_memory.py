@@ -38,7 +38,7 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         if len(self.calls) >= len(self._responses):
             raise AssertionError("stream_messages_create 调用次数超出预设响应数")
         self.calls.append({
@@ -171,9 +171,10 @@ class LeadLoopOpenVikingMemoryTests(unittest.TestCase):
         self.assertEqual([], self.memory_runtime.used_calls)
         self.assertEqual(1, len(self.stream.calls))
         self.assertEqual("lead system prompt", self.stream.calls[0]["system"])
-        # 无注入：messages 仍是原始单条
-        self.assertEqual("hello", self.stream.calls[0]["messages"][0]["content"])
-        self.assertEqual(1, len(self.stream.calls[0]["messages"]))
+        # 无记忆注入：请求仅增加独立的大纲首消息，原始消息紧随其后
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("hello", self.stream.calls[0]["messages"][1]["content"])
+        self.assertEqual(2, len(self.stream.calls[0]["messages"]))
 
 
 class ResolveTurnQueryTextTests(unittest.TestCase):

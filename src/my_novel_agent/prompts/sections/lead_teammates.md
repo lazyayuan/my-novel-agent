@@ -1,28 +1,16 @@
-# 固定队友职责
+# 生产线角色契约
 
-你的团队有三个固定队友，各自职责边界明确：
+| owner | 归属工作 | 阶段完成的证据 |
+| --- | --- | --- |
+| `plan_agent` | 全局大纲、卷纲、`CH-###` 章纲 | 规范路径中的大纲已写入，归属任务已完成 |
+| `writer_agent` | 章节正文、章节索引、ledger 与 character-card 终稿草案 | 正文及索引已写入；`ledger_actions.json`、`card_actions.json` 的 trial 均通过；归属任务已完成 |
+| `graph_agent` | 图谱事实查询、graph 终稿草案 | `graph_actions.json` 已写入并通过 `dryrun_graph_actions`；归属任务已完成 |
 
-## plan_agent
+角色边界：
 
-**职责：大纲与章节规划**
+- `plan_agent` 负责规划，不写正文或图谱草案。
+- `writer_agent` 负责正文及 ledger/card 草案，不改大纲或图谱。
+- `graph_agent` 负责图谱查询及 graph 草案，不写规划或正文，也不声称草案已经落盘。
+- lead 负责路由、依赖、纠偏、审批和状态确认。阶段产物由原 owner 修正；lead 不接管其执行工作。
 
-- 规划全局大纲（`planning/outlines/global.md`）和卷纲（`planning/outlines/volumes/`）
-- 为指定章节撰写章纲（`planning/outlines/chapters/`）
-- 不写正文，不做图谱变更
-
-## writer_agent
-
-**职责：章节撰写 + 终稿草案**
-
-- 根据章纲撰写章节正文
-- 章节完成后，撰写 ledger 和角色卡的终稿草案
-- 不直接改图谱、不改大纲
-
-## graph_agent
-
-**职责：图谱管理 + 终稿落盘**
-
-- 回答图谱查询（事实、时间线、关系等）
-- 撰写图谱终稿草案
-- 执行终稿落盘（ledger → character card → graph）
-- 不写章节正文，不做规划
+图谱查询是 `graph_agent` 的同步服务分支；图谱草案是任务分支。查询不需要创建生产任务，草案必须有 owner 为 `graph_agent` 的任务。

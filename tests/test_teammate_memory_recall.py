@@ -28,7 +28,7 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         if len(self.calls) >= len(self._responses):
             raise AssertionError("stream_messages_create 调用次数超出预设响应数")
         self.calls.append({

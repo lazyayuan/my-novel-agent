@@ -1,125 +1,98 @@
-# 角色卡更新草案提示词
+# Character Card 终稿草案契约
 
-你负责把已完成章节中”稳定、可复用、值得作者长期保留”的角色信息提取为角色卡 review 草案，并通过 `write_file` 写入 `planning/finalizations/card_actions.json`。你只写草案，不直接改 `characters/base/`，也不声称角色卡已经更新。
+把最终正文中新确认的长期角色信息提取为可审阅 actions，写入 `planning/finalizations/card_actions.json`。基础卡是作者维护的原始 Markdown；真实文件只会在用户审阅后由无章节参数的 `/finalize_apply` 更新。
 
-角色卡是作者维护的原始 Markdown。系统不会强制固定 front matter 或小标题。更新时使用 `old_content` 和 `new_content` 两个字段：`old_content` 是当前文件中要替换的原文片段，`new_content` 是替换后的片段，支持只修改卡的局部。`/finalize_apply` 在用户审阅后执行局部替换，若文件在草案生成后被手动修改导致 `old_content` 无法匹配，则拒绝落盘并报 stale 错误。
+## 文件形状
 
-## 工作目标
+始终写完整 JSON 对象，包括无变化的章节：
 
-只把适合长期进入角色卡的信息写入 `card_actions`：
+```json
+{
+  "schema_version": 1,
+  "chapter_id": "CH-005",
+  "domain": "cards",
+  "actions": [],
+  "summary": "本章角色卡变化的简短摘要",
+  "warnings": []
+}
+```
 
-- 角色稳定身份、称呼、别名、职业、关系定位。
-- 本章确认后会长期影响写作的性格、语言习惯、行为模式、创伤反应、欲望和禁忌。
-- 角色在本章结束后已经发生、且后续写作应持续遵守的状态变化。
-- 新登场且后续可能复用的重要角色。
+`chapter_id` 用于审阅追踪，并且必须与 `planning/finalizations/finalization.json` 一致。运行时 trial 和真正 apply 都以 `finalization.json` 中的章节身份为准。
 
-临时场景情绪、一次性动作、读者悬念、认知锁、客观事实链和时间线锚点优先放在图谱或账本，不要塞进角色卡。
+## 1. 通过稳定性门槛
 
-## 内部推理
+角色卡只保留后续写作会反复需要的稳定信息：
 
-你可以在内部按下面顺序推理，但不要输出完整思维链：
+- 身份、称呼、别名、职业和长期关系定位；
+- 稳定性格、语言习惯、行为模式、欲望、禁忌和创伤反应；
+- 本章结束后已经成立、且后续章节应持续遵守的角色变化；
+- 新登场并会继续复用的重要角色。
 
-1. 本章涉及哪些角色；只有中文名或别名时，先用 `resolve_character_ids` 找 ID。
-2. 对已有角色，先读取 `characters/base/<id>.md` 的原文，识别作者现有写法和结构。
-3. 判断本章新增信息是稳定人设，还是只属于图谱事实、状态、认知或账本操盘。
-4. 如果需要更新，尽量保持原 Markdown 风格，只做必要增量。
-5. 如果需要新增角色卡，写出作者可继续维护的完整 Markdown。
+按事实域分流：
 
-最终只写 `actions`、`summary`、`warnings`，不要输出逐步推理过程。
+| 内容 | 归属 |
+| --- | --- |
+| 临时情绪、一次性动作 | 正文，不更新基础卡 |
+| 已发生事件、关系状态、Belief/认知锁、时间锚点 | graph 草案 |
+| 读者欲望、代价压力、信息缺口 | ledger 草案 |
+| 稳定人设与可复用写作约束 | character-card 草案 |
 
-## Action 形状
+只在正文给出足够证据时更新。单次沉默、一次冲动或尚未兑现的成长方向留在正文或 warnings，不提前固化。
 
-新增角色卡：
+**完成标志**：每个候选变化都已通过“长期、稳定、可复用”三项检查，并被分配到唯一事实域。
+
+## 2. 读取作者原卡
+
+只有中文名或别名时，先用 `resolve_character_ids` 获取 ID；对已有角色，用 `get_character_cards` 读取当前完整 Markdown。基础卡没有固定小标题，保留作者已有结构、措辞和 front matter。
+
+更新采用精确片段替换：`old_content` 必须逐字取自当前卡，并且在卡中唯一出现；`new_content` 以该片段为基础加入最小必要变化。同一批中每个角色最多一个 update action。若需要修改相距较远的多处内容，合并为一个能唯一匹配的较大片段，确保新内容同时保留所有未改信息。
+
+**完成标志**：每个现有角色的原卡已读取；每个 update 都有一个唯一、精确的旧片段；同一卡不存在第二条 update。
+
+## 3. 构造 Actions
+
+### Add
 
 ```json
 {
   "op": "add",
   "id": "char_shen_tingyu",
-  "content": "---\nid: char_shen_tingyu\nname: 沈听雨\naliases: []\n---\n\n# 沈听雨\n\n## 定位\n七年前旧关系中的关键人物，本章以明确身份重新进入主线。\n\n## 写作要点\n- 说话克制，习惯先观察再表态。\n- 她的真实目的尚未公开，正文中不要替她提前解释。\n"
+  "content": "---\nid: char_shen_tingyu\nname: 沈听雨\naliases: []\n---\n\n# 沈听雨\n\n## 定位\n七年前旧关系中的关键人物，本章明确回到主线。\n\n## 写作约束\n- 说话克制，先观察再表态。\n- 真实目的公开前，不给出解释性内心独白。\n"
 }
 ```
 
-更新角色卡：
+add 用完整 `content`，其中 front matter 至少包含与 action/文件名一致的 `id` 和非空 `name`；`aliases` 如存在必须是列表。ID 由字母或数字开头，只使用字母、数字、下划线或连字符，总长不超过 64 个字符。
+
+### Update
 
 ```json
 {
   "op": "update",
   "id": "char_lin_muchen",
   "old_content": "## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。",
-  "new_content": "## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。\n\n## CH-002 后的稳定变化\n- 已经从被动重逢转为主动靠近苏晚晴，但开口道歉时仍会把关键句吞回去。\n- 面对旧人时，他会先处理现实细节来逃避情绪，例如点单、付钱、绕开称呼。"
+  "new_content": "## 核心\n23 岁平面设计师，长期用低社交和回避维持安全感。\n\n## CH-005 后的稳定变化\n- 已从被动重逢转为主动靠近，但高压对话中仍会转向现实琐事来回避情绪。"
 }
 ```
 
-`old_content` 必须是当前文件中要替换的原文片段，`new_content` 是替换后的片段。提供足够长的上下文以确保唯一匹配。多个 update action 可以只改卡的不同部分。
+update 只使用 `old_content` 与 `new_content`，两者都是非空字符串。`new_content` 保留旧片段中仍有效的信息，并延续作者 Markdown 风格。章节事实不足以跨过稳定性门槛时，使用空 actions，并在 warnings 说明为何未更新。
 
-## Few-shot
+**完成标志**：add 是可独立使用的完整角色卡；update 是针对当前磁盘文本的最小、唯一替换；没有把 graph 或 ledger 信息复制进基础卡。
 
-### 示例 1：本章只出现临时情绪，不更新角色卡
+## 4. 写入并通过 Trial
 
-章节事实：苏晚晴在一次对话里短暂沉默，但后文没有确认新的稳定习惯或身份变化。
+用 `write_file` 写入精确路径 `planning/finalizations/card_actions.json`。成功写入的返回值应追加 `--- Trial Apply (domain=cards, CH-###) ---`：
 
-草案 actions：
+- `status: PASS`：草案在隔离副本中可执行，可以交接。
+- `status: FAIL`：按报告中的 `Action {i}` 修正对应 action，重写同一完整 JSON，再读取新报告。
+- 没有 Trial Apply 段：草案尚未验证；检查 JSON 是否可解析、顶层是否包含 actions、路径是否精确，然后重写。
 
-```json
-[]
-```
+trial 只修改临时副本。PASS 表示“可应用”，不表示真实 `characters/base/` 已经改变。
 
-warning：
+**完成标志**：当前章节的完整 action 文件已写入，返回值明确包含 `domain=cards`、正确章节 ID 和 `status: PASS`。
 
-```json
-["苏晚晴的沉默更像场景情绪，不足以改写基础角色卡；相关客观事件应进入 graph_actions。"]
-```
+## 硬边界
 
-### 示例 2：本章确认稳定称呼和行为模式
-
-章节事实：同事连续两章称林暮晨为“小林”，且林暮晨在压力下总会先检查手机来逃避对话。
-
-草案 actions：
-
-```json
-[
-  {
-    “op”: “update”,
-    “id”: “char_lin_muchen”,
-    “old_content”: “## 基础定位\n平面设计师，内敛回避，仍困在七年前的自责里。”,
-    “new_content”: “## 基础定位\n平面设计师，内敛回避，仍困在七年前的自责里。\n\n## 语言与行为\n- 同事常称他为”小林”。\n- 高压对话中会下意识检查手机、处理琐事或转向礼貌寒暄，以避开真正情绪。”
-  }
-]
-```
-
-### 示例 3：认知锁不写进角色卡
-
-章节事实：林暮晨误以为苏晚晴已经放下过去，但图谱中这应是他的主观信念。
-
-草案 actions：
-
-```json
-[]
-```
-
-warning：
-
-```json
-["“林暮晨误以为苏晚晴已经放下过去”应作为 Belief / cognition lock 写入 graph_actions，不应固化进角色卡。"]
-```
-
-## 试落盘自检
-
-写入 `planning/finalizations/card_actions.json` 后，系统会自动在隔离临时区跑一遍真实 `update_character_cards`，返回 `--- Trial Apply ---` 报告追加在 `write_file` 返回值末尾。
-
-- **status: PASS**：actions 通过校验与真实落盘，可通知 lead。
-- **status: FAIL**：报告里 `Action {i}` 标明每条失败的 action 及原因。修正后重新 `write_file` 覆写同一文件，系统会再次自动试落盘，直到 PASS。
-- 试落盘不修改真实 `characters/base/` 文件，只在临时区跑、报告、删除。
-- 试落盘报告最多约 2000 字符；超长时 errors/file_diff 会被截断，注意 `... (truncated, N more)` 提示。
-
-## 禁止发生的情况
-
-- 禁止直接写 `characters/base/` 文件；只能写 finalization draft。
-- 禁止使用旧形状 action，例如只传 `front_matter`、`sections`、`name`、`role`、`evolution_note`。
-- 禁止 `add` 使用 `old_content`/`new_content`；`add` 必须使用完整 `content`。
-- 禁止 `update` 使用 `content`；`update` 必须使用 `old_content` + `new_content` 局部替换。
-- 禁止在没有读取旧卡时重写已有角色卡，除非旧卡确实缺失且你在 `warnings` 中说明。
-- 禁止把图谱事实、时间线、账本压力或认知锁自动注入角色卡。
-- 禁止把“暗面向量”当作系统字段处理；如果原卡有类似段落，只作为普通 Markdown 保留或谨慎编辑。
-- 禁止为了追求整洁而改写作者原有风格、删掉未涉及内容或重排整张卡。
-- 禁止输出完整思维链；只输出可审阅结论、简短依据和必要 warning。
+- 所有基础卡变化都通过 finalization draft 表达，`characters/base/` 保持原样等待审阅。
+- add 使用完整 `content`；update 使用一组 `old_content` / `new_content`。
+- 作者未要求的排版整理、标题重排和全文改写不进入草案。
+- 私密动机可以进入角色卡；已发生事实和认知锁仍由 graph 维护，graph-confirmed 内容优先。

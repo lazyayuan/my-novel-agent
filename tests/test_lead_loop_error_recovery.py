@@ -36,7 +36,7 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         if len(self.calls) >= len(self._responses):
             raise AssertionError("stream_messages_create 调用次数超出预设响应数")
         self.calls.append({
@@ -243,7 +243,8 @@ class LeadLoopToolErrorRecoveryTests(unittest.TestCase):
         first = _FakeResponse("tool_use", [_tool_use("bash", {"command": "ok"}, "tool-1")])
         calls = []
 
-        def stream(*, model, system, messages, tools, max_tokens, print_stream=True, agent=""):
+        def stream(*, model, system, messages, tools, max_tokens, print_stream=True,
+                   agent="", protected_prefix_messages=0):
             calls.append({"model": model, "messages": copy.deepcopy(messages)})
             if len(calls) == 1:
                 return first

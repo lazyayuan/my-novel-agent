@@ -46,7 +46,7 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         self.calls.append({
             "model": model,
             "system": system,

@@ -31,13 +31,14 @@ class _FakeStream:
         self.calls = []
 
     def __call__(self, *, model, system, messages, tools, max_tokens,
-                 print_stream=True, agent=""):
+                 print_stream=True, agent="", protected_prefix_messages=0):
         self.calls.append({
             "model": model,
             "system": system,
             "messages": [dict(m) for m in messages],
             "tools": tools,
             "max_tokens": max_tokens,
+            "protected_prefix_messages": protected_prefix_messages,
         })
         idx = min(len(self.calls) - 1, len(self._responses) - 1)
         return self._responses[idx]
@@ -101,13 +102,19 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
         self.events = []
         self.stream = _FakeStream([_FakeResponse()])
         self.inbox_sequences = []
+        self.prompt_build_calls = []
 
         def _log_event(event, component, payload):
             self.events.append((event, component, payload))
 
+        def _build_prompt(*args, **kwargs):
+            self.prompt_build_calls.append(dict(kwargs))
+            novel_context = (kwargs.get("runtime_context") or {}).get("novel_context", "")
+            return f"teammate system prompt{novel_context}"
+
         self.patches = {
             "stream_messages_create": self.stream,
-            "PROMPTS": types.SimpleNamespace(build=lambda *a, **k: "teammate system prompt"),
+            "PROMPTS": types.SimpleNamespace(build=_build_prompt),
             "TRACE": None,
             "PROGRESS": None,
             "MCP_RUNTIME": None,
@@ -119,7 +126,7 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
             "is_fixed_teammate": lambda name: True,
             "build_agent_log_context": lambda *a, **k: {"agent_name": "writer-1"},
             "log_event": _log_event,
-            "_get_novel_context": lambda: "",
+            "_get_novel_context": lambda: "ctx",
             "current_model_id": lambda: "test-model",
             "max_output_tokens_for_model": lambda model: 4096,
             "context_window_for_model": lambda model: 100000,
@@ -157,6 +164,28 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
         """fixed teammate 不超时：work 一轮空 inbox，idle 第一轮收 shutdown_request 收尾。"""
         self.inbox_sequences = [[], [_SHUTDOWN_REQUEST]]
 
+    def test_novel_context_is_a_request_only_first_user_message(self):
+        self._use_fixed_idle_shutdown_inbox()
+
+        tm, _ = self._run()
+
+        request_messages = self.stream.calls[0]["messages"]
+        self.assertEqual({"role": "user", "content": "ctx"}, request_messages[0])
+        self.assertEqual("do work", request_messages[1]["content"])
+        self.assertEqual(1, self.stream.calls[0]["protected_prefix_messages"])
+        self.assertNotIn("ctx", self.stream.calls[0]["system"])
+        self.assertNotIn("novel_context", self.prompt_build_calls[0]["runtime_context"])
+        self.assertFalse(any(message.get("content") == "ctx" for message in tm.appended_history))
+
+    def test_empty_novel_context_does_not_add_a_message(self):
+        self._use_fixed_idle_shutdown_inbox()
+        self.patches["_get_novel_context"] = lambda: ""
+
+        self._run()
+
+        self.assertEqual("do work", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual(0, self.stream.calls[0]["protected_prefix_messages"])
+
     def test_fixed_teammate_applies_rule_compaction_before_model_call(self):
         """fixed teammate + tier=2 → 规则压缩改写 messages，summary_called=False。"""
         self._use_fixed_idle_shutdown_inbox()
@@ -181,7 +210,8 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
         self._run()
 
         self.assertEqual(1, len(self.stream.calls))
-        self.assertEqual("[compacted]", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("[compacted]", self.stream.calls[0]["messages"][1]["content"])
         self.assertEqual(2, rule_calls[0]["tier"])
         compactions = [p for e, _c, p in self.events if e == "context_compaction"]
         self.assertEqual(1, len(compactions))
@@ -208,8 +238,9 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
         self.assertEqual(1, len(self.stream.calls))
         self.assertEqual(
             "<compressed_context>handoff</compressed_context>",
-            self.stream.calls[0]["messages"][0]["content"],
+            self.stream.calls[0]["messages"][1]["content"],
         )
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
         self.assertEqual(1, len(auto_calls))
         compactions = [p for e, _c, p in self.events if e == "context_compaction"]
         self.assertEqual(1, len(compactions))
@@ -235,7 +266,8 @@ class TeammateLoopContextCompactionTests(unittest.TestCase):
         self._run()
 
         self.assertEqual(1, len(self.stream.calls))
-        self.assertEqual("do work", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("ctx", self.stream.calls[0]["messages"][0]["content"])
+        self.assertEqual("do work", self.stream.calls[0]["messages"][1]["content"])
         self.assertEqual([], rule_calls)
         self.assertEqual([], auto_calls)
         self.assertFalse(any(e == "context_compaction" for e, _c, _p in self.events))
