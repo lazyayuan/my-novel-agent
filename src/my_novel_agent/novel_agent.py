@@ -3009,10 +3009,6 @@ for _skill_name, _skill_info in SKILLS.skills.items():
     ))
 
 
-def _render_pending_questions() -> str:
-    return USER_QUESTIONS.render_pending()
-
-
 def _answer_result_text(result: dict) -> str:
     if not isinstance(result, dict):
         return "Error: invalid answer result"
@@ -3505,18 +3501,19 @@ start_proxy_server(
 )
 
 
+
+def _log_openviking_error(phase: str, error: str, **extra):
+    payload = {"phase": str(phase), "error": str(error)}
+    payload.update(extra)
+    log_event("openviking_error", "memory", payload)
+
+
 def _relative_workdir_path(path: Path) -> str:
     target = Path(path)
     try:
         return str(target.relative_to(WORKDIR))
     except Exception:
         return str(target)
-
-
-def _log_openviking_error(phase: str, error: str, **extra):
-    payload = {"phase": str(phase), "error": str(error)}
-    payload.update(extra)
-    log_event("openviking_error", "memory", payload)
 
 
 def _start_repl_session(*, session_id: str = "") -> dict:
@@ -3630,71 +3627,6 @@ def _request_openviking_commit(reason: str, *, allow_disabled: bool,
             reason=str(reason),
         )
     return result
-
-
-def _render_session_current() -> str:
-    if LOGGER is None:
-        return "session: (not started)"
-    lines = [
-        f"session_id: {LOGGER.session_id}",
-        f"log_file: {_relative_workdir_path(LOGGER.log_path) if LOGGER.log_path else '(none)'}",
-        f"openviking_session_id: {getattr(MEMORY_RUNTIME, 'session_id', '') or LOGGER.session_id}",
-    ]
-    if MEMORY_RUNTIME is not None:
-        lines.append(f"memory_enabled: {'on' if MEMORY_RUNTIME.enabled else 'off'}")
-        lines.append(f"memory_ready: {'yes' if MEMORY_RUNTIME.ready else 'no'}")
-    return "\n".join(lines)
-
-
-def _render_session_list() -> str:
-    items = list_session_logs(WORKDIR)
-    if not items:
-        return "(no sessions)"
-    # 从 SessionStore 获取名称
-    name_map = {}
-    if SESSION_STORE is not None:
-        for s in SESSION_STORE.list_sessions():
-            name_map[s["session_id"]] = s.get("name", "")
-    lines = []
-    for item in items:
-        marker = "*" if item.get("is_current") else " "
-        sid = item["session_id"]
-        name = name_map.get(sid, "")
-        name_suffix = f" — {name}" if name else ""
-        lines.append(f"{marker} {sid}{name_suffix}")
-    return "\n".join(lines)
-
-
-def _render_memory_status() -> str:
-    if MEMORY_RUNTIME is None:
-        return "OpenViking memory runtime unavailable."
-    if getattr(MEMORY_RUNTIME, "last_commit", {}).get("task_id"):
-        task_result = MEMORY_RUNTIME.refresh_commit_status()
-        if task_result.get("ok"):
-            log_event(
-                "openviking_commit_status",
-                "memory",
-                {
-                    "session_id": getattr(MEMORY_RUNTIME, "session_id", ""),
-                    "reason": "status_poll",
-                    **dict(task_result.get("result") or {}),
-                },
-            )
-        elif task_result.get("error"):
-            _log_openviking_error(
-                "task_status",
-                task_result.get("error"),
-                session_id=getattr(MEMORY_RUNTIME, "session_id", ""),
-            )
-    return MEMORY_RUNTIME.render_status()
-
-
-def _current_session_id() -> str:
-    return LOGGER.session_id if LOGGER is not None else ""
-
-
-def _current_log_path():
-    return LOGGER.log_path if LOGGER is not None else None
 
 
 def _resolve_turn_query_text(messages: list, turn_query: str) -> str:
@@ -4332,620 +4264,65 @@ def agent_loop(messages: list, turn_query: str = ""):
         close_usage_scope()
 
 
-def _handle_repl_root_commands(cmd: str, query: str, history: list):
-    global MODEL
-    if cmd == "/":
-        output = render_repl_command_help()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/", "output": output})
-        return "continue"
-    # /setup - 模型选择配置
-    if cmd.strip() in ("/setup", "/model setup"):
-        print("[setup] 模型配置", flush=True)
-
-        base_url = os.getenv("ANTHROPIC_BASE_URL", "")
-        api_key = os.getenv("ANTHROPIC_API_KEY", "")
-        if not base_url or not api_key:
-            print("[x] 缺少 ANTHROPIC_BASE_URL 或 ANTHROPIC_API_KEY，请先配置 .env。", flush=True)
-            return "continue"
-
-        print("正在从 API 获取可用模型列表...", flush=True)
-        result = ModelRuntime.fetch_models_from_api(base_url, api_key)
-        if isinstance(result, str):
-            print(f"[x] {result}", flush=True)
-            return "continue"
-        model_ids = result
-        print(f"可用模型（共 {len(model_ids)} 个）：", flush=True)
-        for i, mid in enumerate(model_ids, 1):
-            print(f"  {i}. {mid}", flush=True)
-        try:
-            choice = input("请输入模型编号（或直接输入模型 ID）: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("已取消。", flush=True)
-            return "continue"
-        if not choice:
-            print("已取消。", flush=True)
-            return "continue"
-        if choice.isdigit():
-            idx = int(choice)
-            if idx < 1 or idx > len(model_ids):
-                print(f"[x] 无效编号，请输入 1-{len(model_ids)}。", flush=True)
-                return "continue"
-            selected_model = model_ids[idx - 1]
-        else:
-            selected_model = choice
-        print(f"已选择: {selected_model}", flush=True)
-
-        msg = MODEL_RUNTIME.save_model_from_setup(selected_model)
-        MODEL = MODEL_RUNTIME.active_model_id()
-        print(msg, flush=True)
-        print("提示：运行 /novel new 初始化小说后，图谱 project_id 会自动配置。", flush=True)
-        log_event("repl_command", "repl", {"command": "/setup", "model": selected_model})
-        return "continue"
-
-    if cmd.startswith("/model"):
-        ok, output = execute_model_command(MODEL_RUNTIME, cmd)
-        safe_print_text(output)
-        log_event(
-            "repl_command" if ok else "repl_command_error",
-            "repl",
-            {
-                "command": cmd,
-                "ok": ok,
-                "output": output,
-                "active_model": current_model_id(),
-            },
-        )
-        return "continue"
-    if cmd == "/compact":
-        if history:
-            print("[manual compact via /compact]")
-            try:
-                history[:] = auto_compact(history)
-            except Exception as exc:
-                safe_print_text(f"/compact failed: {exc}")
-        log_event("repl_command", "repl", {"command": "/compact", "history_len": len(history)})
-        return "continue"
-    return None
+def _build_repl_ctx() -> "ReplCtx":
+    from my_novel_agent.repl_handlers import ReplCtx
+    return ReplCtx(
+        model=[MODEL],
+        current_focus=[_current_focus],
+        model_runtime=MODEL_RUNTIME,
+        novel_workspace=NOVEL_WORKSPACE,
+        logger=LOGGER,
+        session_store=SESSION_STORE,
+        memory_runtime=MEMORY_RUNTIME,
+        team=TEAM,
+        bus=BUS,
+        task_mgr=TASK_MGR,
+        mcp_runtime=MCP_RUNTIME,
+        skills=SKILLS,
+        finalization=FINALIZATION,
+        workdir=WORKDIR,
+        ledger_root=LEDGER_ROOT,
+        progress=PROGRESS,
+        focusable_agents=_FOCUSABLE_AGENTS,
+    )
 
 
-def _handle_repl_novel_workspace_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/novel status":
-        output = NOVEL_WORKSPACE.render_status()
-        safe_print_text(output)
-        log_event("repl_command", "novel_workspace", {"command": "/novel status", "output": output})
-        return "continue"
-    if cmd == "/novel list":
-        output = NOVEL_WORKSPACE.render_archive_list()
-        safe_print_text(output)
-        log_event("repl_command", "novel_workspace", {"command": "/novel list", "output": output})
-        return "continue"
-    if cmd.startswith("/novel new"):
-        raw = cmd.removeprefix("/novel new").strip()
-        project_id = ""
-        name = raw
-        if "--pid" in raw:
-            parts = raw.split("--pid", 1)
-            name = parts[0].strip()
-            project_id = parts[1].strip()
-        _memory_flush_before_replace("novel_new", _history)
-        try:
-            result = NOVEL_WORKSPACE.start_new_novel(
-                name=name,
-                project_id=project_id,
-                current_session_id=_current_session_id(),
-                current_log_path=_current_log_path(),
-            )
-            active = result["active"]
-            safe_print_text(
-                f"New novel ready: {active['name']}\n"
-                f"graph_project_id={active['graph_project_id']}\n"
-                "Current workspace was archived and cleared. Restart the novel agent process to continue."
-            )
-            log_event(
-                "repl_command",
-                "novel_workspace",
-                {
-                    "command": "/novel new",
-                    "name": active.get("name"),
-                    "graph_project_id": active.get("graph_project_id"),
-                    "archive_id": (result.get("archived_current") or {}).get("archive_id"),
-                },
-            )
-            log_event("session_end", "repl", {"reason": "novel_new", "archive_id": (result.get("archived_current") or {}).get("archive_id")})
-            return "break"
-        except NovelWorkspaceError as exc:
-            safe_print_text(f"Novel workspace error: {exc}")
-            log_event("repl_command_error", "novel_workspace", {"command": "/novel new", "error": str(exc)})
-            return "continue"
-    if cmd.startswith("/novel restore"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            output = "Usage: /novel restore <archive-id>"
-            safe_print_text(output)
-            log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": "invalid_usage"})
-            return "continue"
-        _memory_flush_before_replace("novel_restore", _history)
-        try:
-            result = NOVEL_WORKSPACE.restore_archive(
-                parts[2],
-                current_session_id=_current_session_id(),
-                current_log_path=_current_log_path(),
-            )
-            active = result["active"]
-            safe_print_text(
-                f"Archive restored: {parts[2]}\n"
-                f"name={active['name']} graph_project_id={active['graph_project_id']}\n"
-                "Current workspace was archived before restore. Restart the novel agent process to continue."
-            )
-            log_event(
-                "repl_command",
-                "novel_workspace",
-                {
-                    "command": "/novel restore",
-                    "archive_id": parts[2],
-                    "name": active.get("name"),
-                    "graph_project_id": active.get("graph_project_id"),
-                    "pre_restore_archive_id": (result.get("pre_restore_archive") or {}).get("archive_id"),
-                },
-            )
-            log_event("session_end", "repl", {"reason": "novel_restore", "archive_id": parts[2]})
-            return "break"
-        except NovelWorkspaceError as exc:
-            safe_print_text(f"Novel workspace error: {exc}")
-            log_event("repl_command_error", "novel_workspace", {"command": "/novel restore", "error": str(exc)})
-            return "continue"
-    return None
-
-
-def _handle_repl_session_commands(cmd: str, _query: str, history: list):
-    if cmd == "/session current":
-        output = _render_session_current()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/session current", "output": output})
-        return "continue"
-    if cmd == "/session list":
-        output = _render_session_list()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/session list", "output": output})
-        return "continue"
-    if cmd.startswith("/session show"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            output = "Usage: /session show <session-id>"
-            safe_print_text(output)
-            log_event("repl_command_error", "repl", {"command": "/session show", "error": "invalid_usage"})
-            return "continue"
-        try:
-            output = render_session_view(WORKDIR, parts[2])
-            safe_print_text(output)
-            log_event(
-                "repl_command",
-                "repl",
-                {"command": "/session show", "session_id": parts[2], "output": output},
-            )
-        except Exception as exc:
-            safe_print_text(str(exc))
-            log_event(
-                "repl_command_error",
-                "repl",
-                {"command": "/session show", "session_id": parts[2], "error": str(exc)},
-            )
-        return "continue"
-    if cmd.startswith("/session switch"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            safe_print_text("Usage: /session switch <session-id>")
-            log_event("repl_command_error", "repl", {"command": "/session switch", "error": "invalid_usage"})
-            return "continue"
-        target_id = parts[2].strip()
-        target_history, target_meta = SESSION_STORE.load(target_id)
-        if target_meta is None:
-            safe_print_text(f"会话 {target_id} 不存在。")
-            log_event("repl_command_error", "repl", {"command": "/session switch", "error": "not_found"})
-            return "continue"
-        old_id = LOGGER.session_id
-        # 保存当前会话历史和时间戳
-        if history:
-            SESSION_STORE.append_messages(old_id, [])
-        SESSION_STORE.update_meta(old_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
-        # 切换 session
-        _memory_flush_before_replace("session_switch", history)
-        history.clear()
-        history.extend(target_history)
-        if MEMORY_RUNTIME is not None:
-            MEMORY_RUNTIME.reset_cursor(history)
-        # 更新 RuntimeLogger 指向新会话
-        _start_repl_session(session_id=target_id)
-        # 逐个重启 teammates（保留新会话目录下的历史）
-        restart_results = []
-        for name in fixed_teammate_names():
-            result = TEAM.restart_teammate(name)
-            restart_results.append(result)
-        safe_print_text(f"[team] {'; '.join(restart_results)}")
-        log_event("teammates_restarted_on_switch", "team", {"results": restart_results})
-        _replay_history(history) if history else None
-        safe_print_text(f"[session] 已切换到会话 {target_id} ({target_meta.get('name', '?')}) — {len(history)} 条消息")
-        log_event("session_switch", "repl", {"from": old_id, "to": target_id, "history_len": len(history)})
-        return "continue"
-    if cmd == "/session new":
-        _memory_flush_before_replace("session_new", history)
-        log_event("session_end", "repl", {"reason": "session_new"})
-        SESSION_STORE.update_meta(LOGGER.session_id, last_active_at=datetime.now(_CST).isoformat(timespec="seconds"))
-        history.clear()
-        if MEMORY_RUNTIME is not None:
-            MEMORY_RUNTIME.reset_cursor(history)
-        _start_repl_session()
-        SESSION_STORE.create(LOGGER.session_id, name="(新会话)", model=current_model_id())
-        # 重启所有 fixed teammate，清空它们的对话历史
-        team_restart_result = TEAM.restart_fixed_teammates()
-        safe_print_text(f"[team] {team_restart_result}")
-        log_event("teammates_restarted", "team", {"result": team_restart_result})
-        output = _render_session_current()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/session new", "output": output})
-        return "continue"
-    return None
-
-
-def _handle_repl_memory_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/memory status":
-        output = _render_memory_status()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/memory status", "output": output})
-        return "continue"
-    if cmd == "/memory commit":
-        result = _request_openviking_commit("manual", allow_disabled=True, messages=_history)
-        if result.get("ok"):
-            output = json.dumps(result.get("result") or {}, ensure_ascii=False, indent=2)
-        else:
-            output = str(result.get("error") or result.get("skipped") or "memory commit skipped")
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/memory commit", "output": output})
-        return "continue"
-    if cmd == "/memory on":
-        if MEMORY_RUNTIME is not None:
-            MEMORY_RUNTIME.set_enabled(True)
-            if not MEMORY_RUNTIME.ready and LOGGER is not None:
-                retry = MEMORY_RUNTIME.start_session(LOGGER.session_id)
-                if retry.get("ok"):
-                    log_event(
-                        "openviking_session_ready",
-                        "memory",
-                        {
-                            "session_id": LOGGER.session_id,
-                            "path": getattr(MEMORY_RUNTIME, "path", ""),
-                        },
-                    )
-                elif retry.get("error"):
-                    _log_openviking_error(
-                        "session_ready",
-                        retry.get("error"),
-                        session_id=LOGGER.session_id,
-                        path=getattr(MEMORY_RUNTIME, "path", ""),
-                    )
-        output = _render_memory_status()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/memory on", "output": output})
-        return "continue"
-    if cmd == "/memory off":
-        if MEMORY_RUNTIME is not None:
-            MEMORY_RUNTIME.set_enabled(False)
-        output = _render_memory_status()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/memory off", "output": output})
-        return "continue"
-    return None
-
-
-def _handle_repl_questions_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/questions":
-        output = _render_pending_questions()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/questions", "output": output})
-        return "continue"
-    if cmd.startswith("/answer"):
-        parts = cmd.split(maxsplit=2)
-        if len(parts) != 3:
-            output = "Usage: /answer <question_id> <answer>"
-            safe_print_text(output)
-            log_event("repl_command_error", "repl", {"command": "/answer", "error": "invalid_usage"})
-            return "continue"
-        result = _submit_pending_answer(parts[2], question_id=parts[1], source="slash_answer")
-        output = _answer_result_text(result)
-        safe_print_text(output)
-        log_event(
-            "repl_command" if bool(result.get("ok")) else "repl_command_error",
-            "repl",
-            {"command": "/answer", "question_id": parts[1], "output": output},
-        )
-        return "continue"
-    return None
-
-
-def _handle_repl_runtime_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/mcp status":
-        output = MCP_RUNTIME.render_status()
-        safe_print_text(output)
-        log_event("repl_command", "repl", {"command": "/mcp status", "output": output})
-        return "continue"
-    if cmd == "/tasks":
-        task_output = TASK_MGR.list_all()
-        print(task_output)
-        log_event("repl_command", "repl", {"command": "/tasks", "output": task_output})
-        return "continue"
-    if cmd == "/team":
-        team_output = TEAM.list_all()
-        print(team_output)
-        log_event("repl_command", "repl", {"command": "/team", "output": team_output})
-        return "continue"
-    if cmd == "/inbox":
-        inbox_output = json.dumps(BUS.read_inbox("lead_agent"), indent=2, ensure_ascii=False)
-        print(inbox_output)
-        log_event("repl_command", "repl", {"command": "/inbox", "output": inbox_output})
-        return "continue"
-    return None
-
-
-def run_finalize_apply_all() -> str:
-    """整体落盘所有 domain 的 actions（ledger → cards → graph）。"""
-    if not FINALIZATION.has_pending_actions():
-        return json.dumps({"ok": True, "note": "无待落盘内容"}, ensure_ascii=False)
-    # 检查 graph_actions 是否为空，并获取详细诊断
-    graph_actions, graph_diagnostics = FINALIZATION.load_actions_with_diagnostics("graph")
-    if not graph_actions:
-        error_msg = "graph_actions 为空，请等待 graph_agent 完成图谱终稿落盘后再调用此工具"
-        if graph_diagnostics:
-            error_msg += "\n\n格式诊断:\n" + "\n".join(f"  - {d}" for d in graph_diagnostics)
-        return json.dumps({
-            "ok": False,
-            "error": error_msg
-        }, ensure_ascii=False)
-    plan = FINALIZATION.load_plan()
-    chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
-    ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
-    card_apply = lambda cid, ops: apply_character_card_updates(WORKDIR, cid, ops)
-    results = {}
-    for domain in ("ledger", "cards", "graph"):
-        r = FINALIZATION.apply_all(domain, ledger_apply=ledger_apply, card_apply=card_apply, graph_apply=apply_graph_actions)
-        results[domain] = r
-    all_ok = all(r["ok"] for r in results.values())
-    if all_ok:
-        FINALIZATION.clear_all()
-    log_event("finalize_apply_all", "chapter_finalization", {
-        "chapter_id": chapter_id,
-        "all_ok": all_ok,
-        "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": len(v.get("errors", []))} for k, v in results.items()},
-    })
-    return json.dumps({
-        "ok": all_ok,
-        "chapter_id": chapter_id,
-        "results": {k: {"ok": v["ok"], "applied": len(v.get("applied", [])), "errors": v.get("errors", [])} for k, v in results.items()},
-    }, ensure_ascii=False, indent=2)
-
-
-def _handle_repl_finalization_commands(cmd: str, _query: str, _history: list):
-    if cmd == "/finalize_apply" or cmd.startswith("/finalize_apply "):
-        parts = cmd.split()
-        if len(parts) != 1:
-            print("Usage: /finalize_apply")
-            log_event("repl_command_error", "chapter_finalization", {"command": "/finalize_apply", "error": "invalid_usage"})
-            return "continue"
-        if not FINALIZATION.has_pending_actions():
-            safe_print_text("无待落盘内容")
-            return "continue"
-        plan = FINALIZATION.load_plan()
-        chapter_id = plan.get("chapter_id", "UNKNOWN") if plan else "UNKNOWN"
-        ledger_apply = lambda cid, ops: apply_ledger_updates(LEDGER_ROOT, cid, ops)
-        card_apply = lambda cid, ops: apply_character_card_updates(WORKDIR, cid, ops)
-        results = {}
-        for domain in ("ledger", "cards", "graph"):
-            r = FINALIZATION.apply_all(domain, ledger_apply=ledger_apply, card_apply=card_apply, graph_apply=apply_graph_actions)
-            results[domain] = r
-        FINALIZATION.clear_all()
-        lines = []
-        for domain, r in results.items():
-            status = "ok" if r["ok"] else "failed"
-            lines.append(f"  {domain}: {status} (applied={len(r.get('applied', []))}, errors={len(r.get('errors', []))})")
-            for err in r.get("errors", []):
-                lines.append(f"    - {err}")
-        safe_print_text("finalize_apply 结果:\n" + "\n".join(lines))
-        log_event("finalize_apply", "chapter_finalization", {"chapter_id": chapter_id, "results": {k: {"ok": v["ok"]} for k, v in results.items()}})
-        return "continue"
-    return None
-
-
-def _handle_repl_checkpoint_commands(cmd: str, _query: str, _history: list):
-    """Handle /checkpoint commands for state snapshots."""
-    if not cmd.startswith("/checkpoint"):
-        return None
-
-    parts = cmd.split(maxsplit=2)
-    subcmd = parts[1] if len(parts) > 1 else ""
-    args = parts[2] if len(parts) > 2 else ""
-
-    manager = CheckpointManager(workdir=WORKDIR)
-
-    # Connect to graph store for graph backup/restore
-    try:
-        from novel_graph import NovelGraphStore
-        graph_store = NovelGraphStore.from_env()
-        manager.set_graph_store(graph_store)
-    except Exception:
-        pass  # Continue without graph support if connection fails
-
-    if subcmd == "create":
-        if not args:
-            safe_print_text("错误：请提供检查点名称。用法：/checkpoint create <name>")
-            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "missing_name"})
-            return "continue"
-        result = manager.create_checkpoint(args)
-        if result["ok"]:
-            safe_print_text(f"检查点已创建：{result['checkpoint_id']}")
-            log_event("repl_command", "checkpoint", {"command": cmd, "checkpoint_id": result["checkpoint_id"]})
-        else:
-            safe_print_text(f"创建检查点失败：{result.get('error', '未知错误')}")
-            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": result.get("error", "unknown")})
-        return "continue"
-
-    if subcmd == "list":
-        checkpoints = manager.list_checkpoints()
-        if not checkpoints:
-            safe_print_text("没有找到检查点。")
-        else:
-            lines = ["检查点列表："]
-            for cp in checkpoints:
-                lines.append(f"  {cp['checkpoint_id']}  名称={cp['name']}  类型={cp['type']}  文件数={cp['file_count']}")
-            safe_print_text("\n".join(lines))
-        log_event("repl_command", "checkpoint", {"command": cmd, "count": len(checkpoints)})
-        return "continue"
-
-    if subcmd == "restore":
-        if not args:
-            safe_print_text("错误：请提供检查点ID。用法：/checkpoint restore <checkpoint_id>")
-            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "missing_checkpoint_id"})
-            return "continue"
-        try:
-            backup_input = input("是否备份当前状态？(y/n): ").strip().lower()
-            backup_current = backup_input == 'y'
-            result = manager.restore_checkpoint(args, backup_current=backup_current)
-            if result["ok"]:
-                message = f"已回溯到检查点：{result['checkpoint_id']}"
-                if result.get("backup_checkpoint_id"):
-                    message += f"\n已创建备份：{result['backup_checkpoint_id']}"
-                safe_print_text(message)
-                log_event("repl_command", "checkpoint", {"command": cmd, "checkpoint_id": args, "backup": backup_current})
-            else:
-                safe_print_text(f"回溯失败：{result.get('error', '未知错误')}")
-                log_event("repl_command_error", "checkpoint", {"command": cmd, "error": result.get("error", "unknown")})
-        except ValueError as exc:
-            safe_print_text(f"回溯失败：{exc}")
-            log_event("repl_command_error", "checkpoint", {"command": cmd, "error": str(exc)})
-        return "continue"
-
-    safe_print_text(f"未知检查点命令：{subcmd}")
-    log_event("repl_command_error", "checkpoint", {"command": cmd, "error": "unknown_subcommand"})
-    return "continue"
-
-
-def _handle_repl_skill_commands(cmd: str, _query: str, _history: list):
-    """Handle direct skill name commands (e.g., /graph refinement)."""
-    # 处理直接 skill名称命令（如 /graph refinement）
-    if cmd.startswith("/") and not cmd.startswith("/skill"):
-        skill_name = cmd[1:].strip()  # 去掉前导 /
-        if skill_name in SKILLS.skills:
-            agent_target = SKILLS.get_agent_target(skill_name)
-            if agent_target:
-                # 有 agent 字段：创建任务给指定 agent
-                skill_content = SKILLS.load(skill_name)
-                try:
-                    result_json = TASK_MGR.create(
-                        subject=f"执行 skill: {skill_name}",
-                        context=skill_content,
-                        owner=agent_target,
-                    )
-                    task = json.loads(result_json)
-                    safe_print_text(f"已创建任务 #{task['id']}，{agent_target} 将自动执行 [{skill_name}]")
-                    log_event("repl_command", "skill", {
-                        "command": cmd, "skill_name": skill_name,
-                        "agent": agent_target, "task_id": task["id"],
-                    })
-                except Exception as exc:
-                    safe_print_text(f"创建任务失败：{exc}")
-                    log_event("repl_command_error", "skill", {"command": cmd, "error": str(exc)})
-            else:
-                # 无 agent 字段：打印 skill内容
-                result = SKILLS.load(skill_name)
-                safe_print_text(result)
-                log_event("repl_command", "skill", {"command": cmd, "skill_name": skill_name})
-            return "continue"
-
-    return None
-
-
-def _handle_repl_focus_command(cmd: str, query: str, history: list):
-    global _current_focus
-    if not cmd.startswith("/focus"):
-        return None
-    parts = cmd.split(None, 1)
-    if len(parts) < 2:
-        safe_print_text(f"当前视角: {_current_focus}\n可用: {', '.join(sorted(_FOCUSABLE_AGENTS))}")
-        return "continue"
-    target = parts[1].strip()
-    if target not in _FOCUSABLE_AGENTS:
-        safe_print_text(f"无效目标 '{target}'。可用: {', '.join(sorted(_FOCUSABLE_AGENTS))}")
-        return "continue"
-    if target == _current_focus:
-        safe_print_text(f"已在 {target} 视角。")
-        return "continue"
-    _current_focus = target
-    if target == "lead":
-        PROGRESS.set_focus_all()
-        os.system("cls" if sys.platform == "win32" else "clear")
-        assistant_msgs = [m for m in history if m.get("role") == "assistant"]
-        for msg in assistant_msgs[-10:]:
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict):
-                        btype = block.get("type", "")
-                        if btype == "text" and block.get("text", "").strip():
-                            print_formatted_text(ANSI(f"\033[36m{block['text']}\033[0m"))
-                        elif btype == "thinking" and block.get("thinking", "").strip():
-                            print_formatted_text(ANSI(f"\033[90m{block['thinking']}\033[0m"))
-                        elif btype == "tool_use":
-                            display = _format_tool_display(block.get("name", "?"), block.get("input"))
-                            print_formatted_text(ANSI(f"\033[33m[lead] {display}\033[0m"))
-            elif isinstance(content, str) and content.strip():
-                print_formatted_text(ANSI(f"\033[36m{content}\033[0m"))
-        safe_print_text("已切回 lead 视角。")
-    else:
-        PROGRESS.set_focus(target)
-        os.system("cls" if sys.platform == "win32" else "clear")
-        member_history = TEAM._load_member_history(target)
-        assistant_msgs = [m for m in member_history if m.get("role") == "assistant"]
-        for msg in assistant_msgs[-10:]:
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict):
-                        btype = block.get("type", "")
-                        if btype == "text" and block.get("text", "").strip():
-                            print_formatted_text(ANSI(f"\033[36m{block['text']}\033[0m"))
-                        elif btype == "thinking" and block.get("thinking", "").strip():
-                            print_formatted_text(ANSI(f"\033[90m{block['thinking']}\033[0m"))
-                        elif btype == "tool_use":
-                            display = _format_tool_display(block.get("name", "?"), block.get("input"))
-                            print_formatted_text(ANSI(f"\033[33m[{target}] {display}\033[0m"))
-            elif isinstance(content, str) and content.strip():
-                print_formatted_text(ANSI(f"\033[36m{content}\033[0m"))
-        safe_print_text(f"已切换到 {target} 视角。输入文本直接发送给 {target}，/focus lead 切回。")
-    log_event("focus_switch", "repl", {"target": target})
-    return "continue"
+_repl_ctx = None
 
 
 def _dispatch_repl_command(query: str, history: list):
-    cmd = query.strip()
-    if _current_focus != "lead" and not cmd.startswith("/focus"):
-        safe_print_text(f"当前在 {_current_focus} 视角，请切回 lead 视角后使用此命令。（/focus lead）")
-        return "continue"
-    handlers = (
-        _handle_repl_focus_command,
-        _handle_repl_root_commands,
-        _handle_repl_novel_workspace_commands,
-        _handle_repl_session_commands,
-        _handle_repl_memory_commands,
-        _handle_repl_questions_commands,
-        _handle_repl_runtime_commands,
-        _handle_repl_finalization_commands,
-        _handle_repl_checkpoint_commands,
-        _handle_repl_skill_commands,
-    )
-    for handler in handlers:
-        action = handler(cmd, query, history)
-        if action:
-            return action
-    return None
+    global _repl_ctx, MODEL, _current_focus
+    from my_novel_agent.repl_handlers import dispatch_repl_command
+    if _repl_ctx is None:
+        _repl_ctx = _build_repl_ctx()
+    else:
+        _repl_ctx.logger = LOGGER
+        _repl_ctx.memory_runtime = MEMORY_RUNTIME
+        _repl_ctx.model_runtime = MODEL_RUNTIME
+        _repl_ctx.session_store = SESSION_STORE
+    _repl_ctx.model[0] = MODEL
+    _repl_ctx.current_focus[0] = _current_focus
+    result = dispatch_repl_command(_repl_ctx, query, history)
+    MODEL = _repl_ctx.model[0]
+    _current_focus = _repl_ctx.current_focus[0]
+    return result
+
+
+# Thin wrappers for backward-compat (tests call these directly)
+def _handle_repl_focus_command(cmd, query, history):
+    global _current_focus
+    from my_novel_agent.repl_handlers import handle_focus_command
+    ctx = _build_repl_ctx()
+    ctx.current_focus[0] = _current_focus
+    result = handle_focus_command(ctx, cmd, query, history)
+    _current_focus = ctx.current_focus[0]
+    return result
+
+
+def _handle_repl_finalization_commands(cmd, query, history):
+    from my_novel_agent.repl_handlers import handle_finalization_commands
+    ctx = _build_repl_ctx()
+    return handle_finalization_commands(ctx, cmd, query, history)
 
 
 @contextlib.contextmanager
