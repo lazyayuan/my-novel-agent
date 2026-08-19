@@ -33,9 +33,11 @@ class _ModelCall:
         return response
 
 
-def _write_memory_file(memory_dir: Path, filename: str, *, name: str, description: str, mtype: str, body: str):
+def _write_memory_file(memory_dir: Path, filename: str, *, name: str, description: str,
+                       mtype: str, body: str, owner: str = ""):
     memory_dir.mkdir(parents=True, exist_ok=True)
-    text = f"---\nname: {name}\ndescription: {description}\ntype: {mtype}\n---\n\n{body}\n"
+    owner_line = f"memory_owner: {owner}\n" if owner else ""
+    text = f"---\nname: {name}\ndescription: {description}\ntype: {mtype}\n{owner_line}---\n\n{body}\n"
     (memory_dir / filename).write_text(text, encoding="utf-8")
 
 
@@ -124,6 +126,44 @@ class PrepareTurnTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(["real.md"], result["used_contexts"])
         self.assertIn("内容A", result["memory_block"])
+
+    def test_recall_is_limited_to_agent_and_shared_memories(self):
+        _write_memory_file(
+            self.runtime.memory_dir, "shared.md",
+            name="共享记忆", description="所有 agent 可见", mtype="project", body="共享内容",
+        )
+        _write_memory_file(
+            self.runtime.memory_dir, "writer.md",
+            name="写作记忆", description="writer 专属", mtype="project", body="写作内容",
+            owner="writer_agent",
+        )
+        _write_memory_file(
+            self.runtime.memory_dir, "lead.md",
+            name="lead 记忆", description="lead 专属", mtype="project", body="lead 内容",
+            owner="lead_agent",
+        )
+        _write_memory_file(
+            self.runtime.memory_dir, "invalid.md",
+            name="非法归属", description="不应可见", mtype="project", body="非法内容",
+            owner="reviewer",
+        )
+        model = _ModelCall([json.dumps({
+            "selected_memories": ["shared.md", "writer.md", "lead.md", "invalid.md"]
+        })])
+        runtime = FileMemoryRuntime(workdir=self.workdir, home=self.home, model_call=model)
+
+        result = runtime.prepare_turn("查询", agent="writer_agent")
+
+        self.assertEqual(["shared.md", "writer.md"], result["used_contexts"])
+        self.assertIn("共享内容", result["memory_block"])
+        self.assertIn("写作内容", result["memory_block"])
+        self.assertNotIn("lead 内容", result["memory_block"])
+        self.assertNotIn("非法内容", result["memory_block"])
+        prompt = model.calls[0]["messages"][-1]["content"]
+        self.assertIn("shared.md", prompt)
+        self.assertIn("writer.md", prompt)
+        self.assertNotIn("lead.md", prompt)
+        self.assertNotIn("invalid.md", prompt)
 
     def test_selection_capped_at_five(self):
         for i in range(7):
@@ -305,6 +345,77 @@ class CommitTests(unittest.TestCase):
         self.assertIn("[简洁回复偏好](concise-reply.md)", index)
         self.assertIn("[用户风格](user-style.md)", index)
 
+    def test_model_owner_is_written_and_missing_owner_is_shared(self):
+        model_response = json.dumps({"memories": [
+            {
+                "filename": "writer.md",
+                "type": "project",
+                "name": "写作记忆",
+                "description": "写作专属",
+                "content": "写作内容",
+                "memory_owner": "writer_agent",
+            },
+            {
+                "filename": "shared.md",
+                "type": "project",
+                "name": "共享记忆",
+                "description": "共享内容",
+                "content": "共享内容",
+            },
+        ]})
+        runtime = self._runtime([model_response])
+
+        self._commit_and_join(runtime, agent="writer_agent")
+
+        writer = (runtime.memory_dir / "writer.md").read_text(encoding="utf-8")
+        shared = (runtime.memory_dir / "shared.md").read_text(encoding="utf-8")
+        self.assertIn("memory_owner: writer_agent", writer)
+        self.assertNotIn("memory_owner:", shared)
+
+    def test_invalid_owner_is_sent_back_for_one_correction(self):
+        first = json.dumps({"memories": [{
+            "filename": "writer.md", "type": "project", "name": "写作记忆",
+            "description": "写作专属", "content": "写作内容", "memory_owner": "writer",
+        }]})
+        second = json.dumps({"memories": [{
+            "filename": "writer.md", "type": "project", "name": "写作记忆",
+            "description": "写作专属", "content": "写作内容", "memory_owner": "writer_agent",
+        }]})
+        runtime = self._runtime([first, second])
+
+        self._commit_and_join(runtime, agent="writer_agent")
+
+        self.assertEqual(2, len(runtime._model_call.calls))
+        correction_prompt = runtime._model_call.calls[1]["messages"][-1]["content"]
+        self.assertIn("memory_owner", correction_prompt)
+        self.assertIn("writer", correction_prompt)
+        self.assertIn("lead_agent", correction_prompt)
+        self.assertTrue((runtime.memory_dir / "writer.md").is_file())
+
+    def test_owner_invalid_after_correction_is_not_written_but_valid_item_is(self):
+        first = json.dumps({"memories": [{
+            "filename": "bad.md", "type": "project", "name": "坏记忆",
+            "description": "非法", "content": "不应落盘", "memory_owner": "reviewer",
+        }]})
+        second = json.dumps({"memories": [
+            {
+                "filename": "good.md", "type": "project", "name": "好记忆",
+                "description": "合法", "content": "应落盘", "memory_owner": "graph_agent",
+            },
+            {
+                "filename": "bad.md", "type": "project", "name": "坏记忆",
+                "description": "非法", "content": "不应落盘", "memory_owner": "reviewer",
+            },
+        ]})
+        runtime = self._runtime([first, second])
+
+        self._commit_and_join(runtime, agent="graph_agent")
+
+        self.assertTrue((runtime.memory_dir / "good.md").is_file())
+        self.assertFalse((runtime.memory_dir / "bad.md").exists())
+        self.assertEqual(1, runtime.last_commit["skipped"])
+        self.assertTrue(any(event == "memory_warning" for event, _, _ in self.events))
+
     def test_extraction_prompt_carries_transcript_system_and_manifest(self):
         _write_memory_file(
             self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory",
@@ -354,6 +465,28 @@ class CommitTests(unittest.TestCase):
         index = (memory_dir / "MEMORY.md").read_text(encoding="utf-8")
         self.assertEqual(1, index.count("concise-reply.md"))
         self.assertIn("更新后的描述", index)
+
+    def test_omitting_owner_when_updating_makes_memory_shared(self):
+        memory_dir = self.home / ".novel-agent" / "projects" / sanitize_project_key(str(self.workdir)) / "memory"
+        _write_memory_file(
+            memory_dir, "writer.md",
+            name="写作记忆", description="旧归属", mtype="project", body="旧内容",
+            owner="writer_agent",
+        )
+        model_response = json.dumps({"memories": [{
+            "filename": "writer.md",
+            "type": "project",
+            "name": "写作记忆",
+            "description": "更新后共享",
+            "content": "新内容",
+        }]})
+        runtime = self._runtime([model_response])
+
+        self._commit_and_join(runtime, agent="writer_agent")
+
+        updated = (memory_dir / "writer.md").read_text(encoding="utf-8")
+        self.assertNotIn("memory_owner:", updated)
+        self.assertIn("新内容", updated)
 
     def test_invalid_entries_are_skipped(self):
         model_response = json.dumps({"memories": [

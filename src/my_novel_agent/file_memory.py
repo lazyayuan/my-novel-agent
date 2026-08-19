@@ -20,6 +20,8 @@ import yaml
 
 
 MEMORY_TYPES = ("user", "feedback", "project", "reference")
+MEMORY_OWNER_FIELD = "memory_owner"
+MEMORY_OWNERS = ("lead_agent", "plan_agent", "writer_agent", "graph_agent")
 INDEX_FILENAME = "MEMORY.md"
 MAX_SELECTED_MEMORIES = 5
 # 召回候选上限：按 mtime 最新截断，防止清单过长挤占上下文
@@ -54,12 +56,14 @@ EXTRACTION_INSTRUCTION_TEMPLATE = """[记忆提取指令]
 4. 对照已有记忆清单：同一主题已存在时，复用其 filename 更新该文件，不要新建重复文件。
 5. 删除过时记忆：仅当新消息**明确推翻**某条已有记忆（用户撤回/纠正，或新事实与之直接矛盾）时，把它列入 removals 输出；拿不准时用更新而不是删除。
 6. 没有值得记录的内容时输出 {{"memories": []}}。
+7. 可选的 memory_owner 表示记忆归属，只能填写 lead_agent、plan_agent、writer_agent 或 graph_agent；
+   省略 memory_owner 或填写空值表示共享记忆。不要填写其他归属值。
 
 已有记忆清单：
 {manifest}
 
 只输出 JSON，格式：
-{{"memories": [{{"filename": "xxx.md", "type": "user|feedback|project|reference", "name": "简短名称", "description": "一行描述", "content": "记忆正文"}}], "removals": ["被推翻的已有记忆文件名.md"]}}"""
+{{"memories": [{{"filename": "xxx.md", "type": "user|feedback|project|reference", "name": "简短名称", "description": "一行描述", "content": "记忆正文", "memory_owner": "lead_agent|plan_agent|writer_agent|graph_agent（可选，省略表示共享）"}}], "removals": ["被推翻的已有记忆文件名.md"]}}"""
 
 
 def sanitize_project_key(workdir_text: str) -> str:
@@ -70,6 +74,12 @@ def default_memory_root(workdir, home=None) -> Path:
     home_path = Path(home) if home else Path.home()
     key = sanitize_project_key(str(Path(workdir)))
     return home_path / ".novel-agent" / "projects" / key / "memory"
+
+
+def _memory_agent_name(agent: str) -> str:
+    """将记忆运行时的 lead 别名归一化为消息总线使用的 agent 名。"""
+    normalized = str(agent or "").strip()
+    return "lead_agent" if normalized == "lead" else normalized
 
 
 def parse_memory_file(text: str) -> tuple[dict, str]:
@@ -194,7 +204,10 @@ class FileMemoryRuntime:
         if not self.enabled:
             return {"ok": False, "skipped": "disabled"}
         try:
-            entries = self._load_manifest()
+            entries = [
+                entry for entry in self._load_manifest()
+                if self._entry_visible_to_agent(entry, agent)
+            ]
         except Exception as exc:
             self.last_error = str(exc)
             return {"ok": False, "error": str(exc)}
@@ -316,6 +329,12 @@ class FileMemoryRuntime:
             return entries
         return self._scan_memory_files()
 
+    def _entry_visible_to_agent(self, entry: dict, agent: str) -> bool:
+        owner = str(entry.get(MEMORY_OWNER_FIELD) or "").strip()
+        if not owner:
+            return True
+        return owner in MEMORY_OWNERS and owner == _memory_agent_name(agent)
+
     def _load_index_entries(self) -> list:
         index_path = self.memory_dir / INDEX_FILENAME
         if not index_path.is_file():
@@ -337,6 +356,7 @@ class FileMemoryRuntime:
                 "name": str(meta.get("name") or match.group("name").strip()),
                 "description": str(meta.get("description") or match.group("desc").strip()),
                 "type": str(meta.get("type") or "memory"),
+                MEMORY_OWNER_FIELD: str(meta.get(MEMORY_OWNER_FIELD) or "").strip(),
             })
         return entries
 
@@ -351,6 +371,7 @@ class FileMemoryRuntime:
                 "name": str(meta.get("name") or path.stem),
                 "description": str(meta.get("description") or ""),
                 "type": str(meta.get("type") or "memory"),
+                MEMORY_OWNER_FIELD: str(meta.get(MEMORY_OWNER_FIELD) or "").strip(),
             })
         return entries
 
@@ -498,9 +519,14 @@ class FileMemoryRuntime:
                 return
             generation = slot["generation"]
             snapshot = [m for m in (messages or []) if isinstance(m, dict)]
-            entries = self._load_manifest()
+            entries = [
+                entry for entry in self._load_manifest()
+                if self._entry_visible_to_agent(entry, agent)
+            ]
             manifest_text = "\n".join(
-                f"- {entry['file']} — {entry['name']}：{entry['description']}" for entry in entries
+                f"- {entry['file']} — {entry['name']}：{entry['description']}"
+                f"（归属：{entry.get(MEMORY_OWNER_FIELD) or 'shared'}）"
+                for entry in entries
             ) or "（无）"
             instruction = EXTRACTION_INSTRUCTION_TEMPLATE.format(
                 today=datetime.date.today().isoformat(),
@@ -522,8 +548,30 @@ class FileMemoryRuntime:
                 call_kwargs["tools"] = tools
             raw = self._model_call(**call_kwargs)
             parsed = _parse_json_object(raw)
+            owner_errors = self._memory_owner_errors(parsed.get("memories") or [])
+            if owner_errors:
+                correction_call = dict(call_kwargs)
+                correction_call["messages"] = (
+                    list(call_kwargs["messages"])
+                    + [{"role": "assistant", "content": str(raw)}]
+                    + [{
+                        "role": "user",
+                        "content": (
+                            "你上一次输出包含非法的 memory_owner。请只修正这些归属值后重新输出完整 JSON，"
+                            "不要输出解释文字。允许值只有 lead_agent、plan_agent、writer_agent、graph_agent；"
+                            "省略或留空表示共享。校验错误：" + "; ".join(owner_errors)
+                        ),
+                    }]
+                )
+                correction_call["trace_meta"] = {
+                    **call_kwargs["trace_meta"],
+                    "correction": True,
+                }
+                raw = self._model_call(**correction_call)
+                parsed = _parse_json_object(raw)
+                owner_errors = self._memory_owner_errors(parsed.get("memories") or [])
             written, removed, skipped = self._apply_memory_actions(
-                parsed.get("memories") or [], removals=parsed.get("removals") or []
+                parsed.get("memories") or [], removals=parsed.get("removals") or [], agent=agent
             )
             # 提取期间会话被替换（generation 变化）则作废推进，避免游标越过新 history
             if generation == slot["generation"]:
@@ -534,6 +582,13 @@ class FileMemoryRuntime:
                 "written": written, "removed": removed, "skipped": skipped,
                 "reason": reason, "trailing": is_trailing, "window": new_count,
             })
+            if owner_errors:
+                self._emit("memory_warning", {
+                    "phase": "owner_validation",
+                    "errors": owner_errors,
+                    "reason": reason,
+                    "trailing": is_trailing,
+                })
         except Exception as exc:
             self.last_error = str(exc)
             self.last_commit = {"error": str(exc)}
@@ -542,10 +597,29 @@ class FileMemoryRuntime:
                 "reason": reason, "trailing": is_trailing,
             })
 
-    def _apply_memory_actions(self, items: list, removals: list = None) -> tuple[list, list, int]:
+    def _memory_owner_errors(self, items: list) -> list[str]:
+        errors = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or MEMORY_OWNER_FIELD not in item:
+                continue
+            owner = str(item.get(MEMORY_OWNER_FIELD) or "").strip()
+            if owner and owner not in MEMORY_OWNERS:
+                errors.append(
+                    f"memories[{index}].{MEMORY_OWNER_FIELD}={owner!r}"
+                )
+        return errors
+
+    def _apply_memory_actions(self, items: list, removals: list = None,
+                              agent: str = "lead") -> tuple[list, list, int]:
         written = []
         removed = []
         skipped = 0
+        all_entries = self._load_manifest()
+        visible_files = {
+            entry["file"] for entry in all_entries
+            if self._entry_visible_to_agent(entry, agent)
+        }
+        existing_files = {entry["file"] for entry in all_entries}
         for item in items:
             if not isinstance(item, dict):
                 skipped += 1
@@ -555,12 +629,23 @@ class FileMemoryRuntime:
             name = " ".join(str(item.get("name") or "").split())
             description = " ".join(str(item.get("description") or "").split())
             content = str(item.get("content") or "").strip()
-            if not filename or mtype not in MEMORY_TYPES or not name or not content:
+            owner = str(item.get(MEMORY_OWNER_FIELD) or "").strip()
+            if (
+                not filename
+                or mtype not in MEMORY_TYPES
+                or not name
+                or not content
+                or (owner and owner not in MEMORY_OWNERS)
+                or (filename in existing_files and filename not in visible_files)
+            ):
                 skipped += 1
                 continue
-            self._write_memory_file(filename, name=name, description=description, mtype=mtype, body=content)
+            self._write_memory_file(
+                filename, name=name, description=description, mtype=mtype,
+                body=content, owner=owner,
+            )
             written.append(filename)
-        known = {entry["file"] for entry in self._load_manifest()}
+        known = visible_files
         for name in removals or []:
             filename = self._safe_filename(name)
             if not filename or filename not in known:
@@ -582,9 +667,14 @@ class FileMemoryRuntime:
             return ""
         return name
 
-    def _write_memory_file(self, filename: str, *, name: str, description: str, mtype: str, body: str) -> None:
+    def _write_memory_file(self, filename: str, *, name: str, description: str,
+                           mtype: str, body: str, owner: str = "") -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
-        text = f"---\nname: {name}\ndescription: {description}\ntype: {mtype}\n---\n\n{body}\n"
+        owner_line = f"{MEMORY_OWNER_FIELD}: {owner}\n" if owner else ""
+        text = (
+            f"---\nname: {name}\ndescription: {description}\n"
+            f"type: {mtype}\n{owner_line}---\n\n{body}\n"
+        )
         (self.memory_dir / filename).write_text(text, encoding="utf-8")
 
     def _rebuild_index(self) -> None:
